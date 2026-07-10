@@ -205,6 +205,24 @@ router.patch("/cases/:caseId/tasks/:taskId", requireAuth, async (req: AuthReques
     return;
   }
 
+  // Block completing a task whose dependencies are not yet all completed
+  if (status === "completed") {
+    const deps = task.dependsOn ?? [];
+    if (deps.length > 0) {
+      const allTasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId));
+      const depTasks = allTasks.filter(at => deps.includes(at.id));
+      const stillBlocked = depTasks.some(dt => dt.status !== "completed");
+      if (stillBlocked) {
+        res.status(409).json({
+          error: "Cannot complete this task: prerequisite tasks are not yet completed",
+          blockedReason: "Waiting for prerequisite tasks to be completed",
+          blockedBy: depTasks.filter(dt => dt.status !== "completed").map(dt => ({ id: dt.id, title: dt.title, status: dt.status })),
+        });
+        return;
+      }
+    }
+  }
+
   const updates: Partial<typeof caseTasksTable.$inferInsert> = {};
   if (status !== undefined) updates.status = status;
   if (notes !== undefined) updates.notes = notes;
