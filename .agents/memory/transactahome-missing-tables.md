@@ -1,16 +1,18 @@
 ---
-name: TransactaHome missing raw-SQL tables
-description: bond_applications, lender_offers, clearance_requests exist outside Drizzle schema; auto-created by ensure-tables.ts on startup
+name: TransactaHome Drizzle-managed tables
+description: bond_applications, lender_offers, clearance_requests, case_issues are now in the Drizzle schema — no longer raw-SQL-only.
 ---
 
-# Raw-SQL Tables Outside Drizzle Schema
+# TransactaHome previously-raw-SQL tables
 
-Three tables are used via raw `db.execute(sql`...`)` and are not part of the Drizzle ORM schema in `lib/db/src/schema/`:
+## Rule
+`bond_applications`, `lender_offers`, `clearance_requests`, and `case_issues` are now declared in `lib/db/src/schema/transactions.ts` as proper Drizzle tables. Run `pnpm --filter @workspace/db push` (or `cd lib/db && pnpm push`) after schema changes to sync them to the database.
 
-- `bond_applications` — bond marketplace applications; used by `artifacts/api-server/src/routes/bond.ts`
-- `lender_offers` — individual lender responses to a bond application; used by the same bond route
-- `clearance_requests` — rates/levy clearance tracking; used by `artifacts/api-server/src/routes/cases.ts`
+**Why:** These tables were previously only created via `ensure-tables.ts` raw SQL — Drizzle had no knowledge of them, so schema drift was undetected and `db.select()` from joins would silently drop their columns.
 
-**Why:** These were added in a later iteration and not backfilled into the Drizzle schema. Adding them to the schema would require a migration step.
-
-**How to apply:** On every server startup, `artifacts/api-server/src/lib/ensure-tables.ts` runs `CREATE TABLE IF NOT EXISTS` for all three tables, called from `artifacts/api-server/src/index.ts`. Any change to these table shapes requires updating both `ensure-tables.ts` AND the raw SQL in the route files.
+**How to apply:**
+- When adding columns to these tables, add them to the Drizzle schema first, then run `drizzle-kit push`.
+- `ensure-tables.ts` now only contains `ALTER TABLE IF NOT EXISTS` guards for columns added to Drizzle-managed tables (`cases`, `case_tasks`) that pre-date the current schema.
+- `bond.ts` uses typed Drizzle queries (`db.select/insert/update` on `bondApplicationsTable`/`lenderOffersTable`). `cases.ts` clearance_requests routes still use raw SQL — that conversion is pending.
+- `interestRate` on `lenderOffersTable` is Drizzle `numeric()` which returns `string | null` — call `Number(o.interestRate)` before arithmetic or passing to `rankOffers()`.
+- `req.params.offerId` (and similar) is typed `string | string[]` by Express — always cast: `const offerId = req.params.offerId as string`.

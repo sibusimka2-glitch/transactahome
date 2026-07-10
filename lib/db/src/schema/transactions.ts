@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, integer, jsonb } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, integer, jsonb, bigint, numeric } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { listingsTable, viewingRequestsTable } from "./listings";
@@ -123,6 +123,69 @@ export const auditEventsTable = pgTable("audit_events", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const bondApplicationsTable = pgTable("bond_applications", {
+  id: text("id").primaryKey(),
+  caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
+  buyerId: text("buyer_id").notNull(),
+  loanAmount: bigint("loan_amount", { mode: "number" }).notNull(),
+  depositAmount: bigint("deposit_amount", { mode: "number" }).notNull().default(0),
+  propertyValue: bigint("property_value", { mode: "number" }).notNull(),
+  incomeMonthly: bigint("income_monthly", { mode: "number" }).notNull(),
+  expensesMonthly: bigint("expenses_monthly", { mode: "number" }).notNull(),
+  employmentType: text("employment_type").notNull().default("employed"),
+  employmentDurationMonths: integer("employment_duration_months").notNull().default(12),
+  termMonths: integer("term_months").notNull().default(240),
+  status: text("status", {
+    enum: ["submitted", "declined", "responses_received", "granted"],
+  }).notNull().default("submitted"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export const lenderOffersTable = pgTable("lender_offers", {
+  id: text("id").primaryKey(),
+  applicationId: text("application_id").notNull().references(() => bondApplicationsTable.id, { onDelete: "cascade" }),
+  caseId: text("case_id").notNull(),
+  lenderCode: text("lender_code").notNull(),
+  lenderName: text("lender_name").notNull(),
+  status: text("status").notNull(),
+  approvedAmount: bigint("approved_amount", { mode: "number" }),
+  interestRate: numeric("interest_rate", { precision: 6, scale: 4 }),
+  termMonths: integer("term_months"),
+  monthlyPayment: bigint("monthly_payment", { mode: "number" }),
+  conditions: text("conditions"),
+  declineReason: text("decline_reason"),
+  buyerAccepted: boolean("buyer_accepted").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const clearanceRequestsTable = pgTable("clearance_requests", {
+  id: text("id").primaryKey(),
+  caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
+  clearanceType: text("clearance_type").notNull(),
+  status: text("status").notNull().default("requested"),
+  figuresAmount: bigint("figures_amount", { mode: "number" }),
+  figuresReceivedAt: timestamp("figures_received_at", { withTimezone: true }),
+  paymentConfirmedAt: timestamp("payment_confirmed_at", { withTimezone: true }),
+  certificateUrl: text("certificate_url"),
+  certificateFileKey: text("certificate_file_key"),
+  municipalityReference: text("municipality_reference"),
+  notes: text("notes"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export const caseIssuesTable = pgTable("case_issues", {
+  id: text("id").primaryKey(),
+  caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
+  raisedByUserId: text("raised_by_user_id").notNull(),
+  title: text("title").notNull(),
+  description: text("description"),
+  status: text("status", { enum: ["open", "resolved", "closed"] }).notNull().default("open"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
 export const insertOfferSchema = createInsertSchema(offersTable).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertOffer = z.infer<typeof insertOfferSchema>;
 export type Offer = typeof offersTable.$inferSelect;
@@ -130,3 +193,7 @@ export type Case = typeof casesTable.$inferSelect;
 export type CaseTask = typeof caseTasksTable.$inferSelect;
 export type CaseDocument = typeof caseDocumentsTable.$inferSelect;
 export type AuditEvent = typeof auditEventsTable.$inferSelect;
+export type BondApplication = typeof bondApplicationsTable.$inferSelect;
+export type LenderOffer = typeof lenderOffersTable.$inferSelect;
+export type ClearanceRequest = typeof clearanceRequestsTable.$inferSelect;
+export type CaseIssue = typeof caseIssuesTable.$inferSelect;

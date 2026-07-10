@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
-import { db } from "@workspace/db";
+import { db, bondApplicationsTable, lenderOffersTable } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { eq, desc, asc } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { LENDER_PROVIDERS, rankOffers, type LenderApplication } from "../services/bond-marketplace";
 
@@ -11,12 +12,21 @@ const router: IRouter = Router();
 function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
 
 async function getApplication(caseId: string) {
-  const rows = qrows(await db.execute(sql`SELECT * FROM bond_applications WHERE case_id = ${caseId} ORDER BY created_at DESC LIMIT 1`));
+  const rows = await db
+    .select()
+    .from(bondApplicationsTable)
+    .where(eq(bondApplicationsTable.caseId, caseId))
+    .orderBy(desc(bondApplicationsTable.createdAt))
+    .limit(1);
   return rows[0] ?? null;
 }
 
 async function getOffers(applicationId: string) {
-  return qrows(await db.execute(sql`SELECT * FROM lender_offers WHERE application_id = ${applicationId} ORDER BY created_at ASC`));
+  return db
+    .select()
+    .from(lenderOffersTable)
+    .where(eq(lenderOffersTable.applicationId, applicationId))
+    .orderBy(asc(lenderOffersTable.createdAt));
 }
 
 // Fan-out to all lenders — runs as fire-and-forget after response is sent
@@ -44,21 +54,29 @@ async function fanOutToLenders(applicationId: string, caseId: string, app: Lende
 
   // Determine final status: if every lender declined, mark as 'declined' so the
   // buyer can resubmit; otherwise mark as 'responses_received'.
-  const offersAfterFanOut = qrows(await db.execute(sql`SELECT status FROM lender_offers WHERE application_id = ${applicationId}`));
-  const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every((o: any) => o.status === "declined");
+  const offersAfterFanOut = await db
+    .select({ status: lenderOffersTable.status })
+    .from(lenderOffersTable)
+    .where(eq(lenderOffersTable.applicationId, applicationId));
+
+  const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every(o => o.status === "declined");
   const finalStatus = allDeclined ? "declined" : "responses_received";
 
-  await db.execute(sql`
-    UPDATE bond_applications SET status = ${finalStatus}, updated_at = NOW()
-    WHERE id = ${applicationId}
-  `);
+  await db
+    .update(bondApplicationsTable)
+    .set({ status: finalStatus, updatedAt: new Date() })
+    .where(eq(bondApplicationsTable.id, applicationId));
 
   // Notify buyer
-  const [appRow] = qrows(await db.execute(sql`SELECT buyer_id FROM bond_applications WHERE id = ${applicationId}`));
-  if (appRow?.buyer_id) {
+  const [appRow] = await db
+    .select({ buyerId: bondApplicationsTable.buyerId })
+    .from(bondApplicationsTable)
+    .where(eq(bondApplicationsTable.id, applicationId));
+
+  if (appRow?.buyerId) {
     await db.execute(sql`
       INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
-      VALUES (gen_random_uuid()::text, ${appRow.buyer_id}, 'milestone',
+      VALUES (gen_random_uuid()::text, ${appRow.buyerId}, 'milestone',
         'Bond application results ready',
         'Your bond application has been assessed by multiple lenders. Review your offers now.',
         ${caseId}, ${`/cases/${caseId}`})
@@ -98,24 +116,27 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
 
   const applicationId = `ba-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-  await db.execute(sql`
-    INSERT INTO bond_applications (id, case_id, buyer_id, loan_amount, deposit_amount, property_value,
-      income_monthly, expenses_monthly, employment_type, employment_duration_months, term_months, status)
-    VALUES (
-      ${applicationId}, ${caseId}, ${req.userId!},
-      ${Number(loanAmount)}, ${Number(depositAmount)}, ${Number(propertyValue)},
-      ${Number(incomeMonthly)}, ${Number(expensesMonthly)},
-      ${employmentType ?? "employed"}, ${Number(employmentDurationMonths ?? 12)},
-      ${Number(termMonths ?? 240)}, 'submitted'
-    )
-  `);
+  await db.insert(bondApplicationsTable).values({
+    id: applicationId,
+    caseId,
+    buyerId: req.userId!,
+    loanAmount: Number(loanAmount),
+    depositAmount: Number(depositAmount ?? 0),
+    propertyValue: Number(propertyValue),
+    incomeMonthly: Number(incomeMonthly),
+    expensesMonthly: Number(expensesMonthly ?? 0),
+    employmentType: employmentType ?? "employed",
+    employmentDurationMonths: Number(employmentDurationMonths ?? 12),
+    termMonths: Number(termMonths ?? 240),
+    status: "submitted",
+  });
 
   // Fire-and-forget fan-out to lenders
   const lenderApp: LenderApplication = {
     applicationId, caseId,
-    loanAmount: Number(loanAmount), depositAmount: Number(depositAmount),
+    loanAmount: Number(loanAmount), depositAmount: Number(depositAmount ?? 0),
     propertyValue: Number(propertyValue), incomeMonthly: Number(incomeMonthly),
-    expensesMonthly: Number(expensesMonthly),
+    expensesMonthly: Number(expensesMonthly ?? 0),
     employmentType: employmentType ?? "employed",
     employmentDurationMonths: Number(employmentDurationMonths ?? 12),
     termMonths: Number(termMonths ?? 240),
@@ -150,46 +171,49 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
   }
 
   const rawOffers = await getOffers(application.id);
-  const ranked = rankOffers(rawOffers);
+  const ranked = rankOffers(rawOffers.map(o => ({
+    ...o,
+    interestRate: o.interestRate ? Number(o.interestRate) : null,
+  })));
 
   const offersPending = LENDER_PROVIDERS.length - rawOffers.length;
 
   // Compute recommendation: best approved offer by rate then monthly payment
-  const approvedOffers = rawOffers.filter((o: any) => o.status === "approved_in_principle");
+  const approvedOffers = rawOffers.filter(o => o.status === "approved_in_principle");
   let recommendedId: string | null = null;
   let recommendedReason: string | null = null;
   if (approvedOffers.length > 0) {
-    const sorted = [...approvedOffers].sort((a: any, b: any) => {
-      const rA = a.interest_rate ? Number(a.interest_rate) : 99;
-      const rB = b.interest_rate ? Number(b.interest_rate) : 99;
+    const sorted = [...approvedOffers].sort((a, b) => {
+      const rA = a.interestRate ? Number(a.interestRate) : 99;
+      const rB = b.interestRate ? Number(b.interestRate) : 99;
       if (rA !== rB) return rA - rB;
-      return (a.monthly_payment ?? 0) - (b.monthly_payment ?? 0);
+      return (a.monthlyPayment ?? 0) - (b.monthlyPayment ?? 0);
     });
     recommendedId = sorted[0].id;
-    const allSameRate = sorted.every((o: any) => Number(o.interest_rate) === Number(sorted[0].interest_rate));
+    const allSameRate = sorted.every(o => Number(o.interestRate) === Number(sorted[0].interestRate));
     recommendedReason = allSameRate ? "Lowest monthly instalment" : "Lowest effective rate";
   }
 
   res.json({
     application: {
       id: application.id,
-      caseId: application.case_id,
+      caseId: application.caseId,
       status: application.status,
-      loanAmount: application.loan_amount,
-      depositAmount: application.deposit_amount,
-      propertyValue: application.property_value,
-      incomeMonthly: application.income_monthly,
-      expensesMonthly: application.expenses_monthly,
-      termMonths: application.term_months,
-      submittedAt: application.created_at,
+      loanAmount: application.loanAmount,
+      depositAmount: application.depositAmount,
+      propertyValue: application.propertyValue,
+      incomeMonthly: application.incomeMonthly,
+      expensesMonthly: application.expensesMonthly,
+      termMonths: application.termMonths,
+      submittedAt: application.createdAt,
     },
-    offers: rawOffers.map((o: any) => ({
-      id: o.id, lenderCode: o.lender_code, lenderName: o.lender_name,
-      status: o.status, approvedAmount: o.approved_amount,
-      interestRate: o.interest_rate ? Number(o.interest_rate) : null,
-      termMonths: o.term_months, monthlyPayment: o.monthly_payment,
-      conditions: o.conditions, declineReason: o.decline_reason,
-      buyerAccepted: o.buyer_accepted, createdAt: o.created_at,
+    offers: rawOffers.map(o => ({
+      id: o.id, lenderCode: o.lenderCode, lenderName: o.lenderName,
+      status: o.status, approvedAmount: o.approvedAmount,
+      interestRate: o.interestRate ? Number(o.interestRate) : null,
+      termMonths: o.termMonths, monthlyPayment: o.monthlyPayment,
+      conditions: o.conditions, declineReason: o.declineReason,
+      buyerAccepted: o.buyerAccepted, createdAt: o.createdAt,
     })),
     rankedOffers: ranked.map((o: any) => o.lender_code ?? o.lenderCode),
     recommendedId,
@@ -202,7 +226,8 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
 // ─── POST /cases/:caseId/bond/accept/:offerId — buyer accepts a lender offer ──
 
 router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const { caseId, offerId } = req.params;
+  const caseId = req.params.caseId as string;
+  const offerId = req.params.offerId as string;
 
   const [party] = qrows(await db.execute(sql`
     SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!} AND role = 'buyer'
@@ -211,18 +236,33 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
     res.status(403).json({ error: "Only the buyer can accept a lender offer" }); return;
   }
 
-  const [offer] = qrows(await db.execute(sql`SELECT * FROM lender_offers WHERE id = ${offerId} AND case_id = ${caseId}`));
-  if (!offer) { res.status(404).json({ error: "Offer not found" }); return; }
+  const [offer] = await db
+    .select()
+    .from(lenderOffersTable)
+    .where(eq(lenderOffersTable.id, offerId));
+
+  if (!offer || offer.caseId !== caseId) { res.status(404).json({ error: "Offer not found" }); return; }
   if (offer.status !== "approved_in_principle") {
     res.status(400).json({ error: "Can only accept an approved-in-principle offer" }); return;
   }
 
   // Mark this offer as accepted, clear others
-  await db.execute(sql`UPDATE lender_offers SET buyer_accepted = TRUE WHERE id = ${offerId}`);
-  await db.execute(sql`UPDATE lender_offers SET buyer_accepted = FALSE WHERE application_id = ${offer.application_id} AND id != ${offerId}`);
+  await db
+    .update(lenderOffersTable)
+    .set({ buyerAccepted: true })
+    .where(eq(lenderOffersTable.id, offerId));
+
+  await db.execute(sql`
+    UPDATE lender_offers SET buyer_accepted = FALSE
+    WHERE application_id = ${offer.applicationId} AND id != ${offerId}
+  `);
 
   // Update bond application status and case bond status
-  await db.execute(sql`UPDATE bond_applications SET status = 'granted', updated_at = NOW() WHERE id = ${offer.application_id}`);
+  await db
+    .update(bondApplicationsTable)
+    .set({ status: "granted", updatedAt: new Date() })
+    .where(eq(bondApplicationsTable.id, offer.applicationId));
+
   await db.execute(sql`UPDATE cases SET bond_application_status = 'final_grant', updated_at = NOW() WHERE id = ${caseId}`);
 
   // Write audit event
@@ -230,29 +270,28 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
     INSERT INTO audit_events (id, case_id, event_type, description, milestone, stage, created_by)
     VALUES (
       gen_random_uuid()::text, ${caseId}, 'bond_granted',
-      ${'Bond granted by ' + offer.lender_name + ' at ' + offer.interest_rate + '% p.a. Instructing bond attorney.'},
+      ${'Bond granted by ' + offer.lenderName + ' at ' + offer.interestRate + '% p.a. Instructing bond attorney.'},
       TRUE, 'bond_application', ${req.userId!}
     )
   `);
 
   // Notify all parties
   const parties = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId}`));
-  const bondAtty = parties.find((p: any) => p.role === "bond_attorney" && p.user_id);
 
   await Promise.all(parties.filter((p: any) => p.user_id && p.user_id !== req.userId!).map((p: any) =>
     db.execute(sql`
       INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
       VALUES (gen_random_uuid()::text, ${p.user_id}, 'milestone',
         'Bond granted',
-        ${'Bond granted by ' + offer.lender_name + '. Proceeding to attorney instruction.'},
+        ${'Bond granted by ' + offer.lenderName + '. Proceeding to attorney instruction.'},
         ${caseId}, ${`/cases/${caseId}`})
     `)
   ));
 
   res.json({
-    offerId, lenderName: offer.lender_name, interestRate: Number(offer.interest_rate),
-    approvedAmount: offer.approved_amount, monthlyPayment: offer.monthly_payment,
-    message: `Bond accepted from ${offer.lender_name}. Bond attorney will be instructed to proceed.`,
+    offerId, lenderName: offer.lenderName, interestRate: Number(offer.interestRate),
+    approvedAmount: offer.approvedAmount, monthlyPayment: offer.monthlyPayment,
+    message: `Bond accepted from ${offer.lenderName}. Bond attorney will be instructed to proceed.`,
   });
 });
 
