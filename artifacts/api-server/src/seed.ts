@@ -723,6 +723,63 @@ async function seedSecondCase(
   return txCase2;
 }
 
+// ─── THIRD CASE (bond_application stage — for buyer journey testing) ──────────
+async function seedBondApplicationCase(
+  buyer1Id: string,
+  seller2Id: string,
+  listings: Awaited<ReturnType<typeof seedListings>>
+) {
+  console.log("⚖️  Seeding third transaction case (bond_application stage)…");
+
+  // Pick a different live listing from seller2
+  const liveSeller2Listings = listings.filter(l => l.sellerId === seller2Id && l.status === "live");
+  const listing = liveSeller2Listings[1] ?? liveSeller2Listings[0] ?? listings[3];
+
+  const [offer] = await db.insert(offersTable).values({
+    listingId: listing.id,
+    buyerId: buyer1Id,
+    sellerId: seller2Id,
+    version: 1,
+    status: "signed_seller",
+    offerPrice: ZAR(1_150_000),
+    depositAmount: ZAR(115_000),
+    financeType: "bond",
+    bondAmount: ZAR(1_035_000),
+    occupationDate: "2026-01-15",
+    suspensiveConditions: "Sale subject to buyer obtaining bond approval within 14 days of signature.",
+    has72HourClause: false,
+    signedDocumentUrl: "/mock-storage/otp-signed-bond-test.pdf",
+  }).returning();
+
+  const [txCase3] = await db.insert(casesTable).values({
+    listingId: listing.id,
+    offerId: offer.id,
+    status: "active",
+    stage: "bond_application",
+  }).returning();
+
+  await db.update(offersTable).set({ caseId: txCase3.id }).where(
+    // @ts-ignore
+    sql`${offersTable.id} = ${offer.id}`
+  );
+
+  await db.execute(sql`UPDATE listings SET status = 'under_offer' WHERE id = ${listing.id}`);
+  await db.execute(sql`UPDATE cases SET bond_application_status = 'submitted', suspensive_deadline = ${new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0]}::date WHERE id = ${txCase3.id}`);
+
+  await db.insert(casePartiesTable).values([
+    { caseId: txCase3.id, role: "buyer", userId: buyer1Id, name: "Michael van der Berg", email: "michael.van.der.berg@transactahome.dev", status: "active" },
+    { caseId: txCase3.id, role: "seller", userId: seller2Id, name: "Priya Patel", email: "priya.patel@transactahome.dev", status: "active" },
+  ]);
+
+  await db.insert(auditEventsTable).values([
+    { caseId: txCase3.id, eventType: "otp_signed", description: "OTP signed by all parties.", milestone: true, stage: "signed", createdBy: seller2Id, createdAt: new Date(Date.now() - 5 * 86400000) },
+    { caseId: txCase3.id, eventType: "stage_advanced", description: "Case advanced to bond application.", milestone: true, stage: "bond_application", createdBy: buyer1Id, createdAt: new Date(Date.now() - 3 * 86400000) },
+  ]);
+
+  console.log(`   ✔ Third case ${txCase3.id} at bond_application stage (for buyer journey testing)`);
+  return txCase3;
+}
+
 // ─── MAIN ─────────────────────────────────────────────────────────────────────
 async function main() {
   console.log("\n🌱 TransactaHome seed starting…\n");
@@ -737,6 +794,7 @@ async function main() {
   await seedViewings(buyer1.id, listings.map(l => l.id));
   await seedActiveCase(buyer1.id, seller1.id, attorney1.id, listings);
   await seedSecondCase(buyer1.id, seller2.id, attorney1.id, listings);
+  await seedBondApplicationCase(buyer1.id, seller2.id, listings);
 
   console.log("\n✅ Seed complete!\n");
   console.log("Demo accounts (password: Password1!):");
