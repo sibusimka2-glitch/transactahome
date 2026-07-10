@@ -29,7 +29,24 @@ import { createStageTasks } from "./cases";
 // Ensure the unique index exists before any test runs.
 // In production this is created by ensure-tables.ts on server startup;
 // tests run directly against the DB so we must guarantee it here too.
+//
+// If a prior test run crashed before afterEach could clean up, orphaned rows
+// may already violate the unique constraint.  We deduplicate (keeping the
+// oldest row per case_id+title pair) before attempting to create the index.
 beforeAll(async () => {
+  // Remove duplicate non-cancelled rows, keeping only the one with the
+  // smallest ctid (i.e. the physically oldest row).
+  await db.execute(sql`
+    DELETE FROM case_tasks
+    WHERE ctid NOT IN (
+      SELECT DISTINCT ON (case_id, title) ctid
+      FROM case_tasks
+      WHERE status != 'cancelled'
+      ORDER BY case_id, title, ctid
+    )
+    AND status != 'cancelled'
+  `);
+
   await db.execute(sql`
     CREATE UNIQUE INDEX IF NOT EXISTS case_tasks_case_id_title_active_unique
     ON case_tasks (case_id, title)
@@ -415,7 +432,69 @@ describe("createStageTasks", () => {
   });
 
   /**
-   * Test 5: Two concurrent calls for the same caseId+stage must not produce
+   * Test 5: bond_originator lane receives exactly one task_assigned notification
+   * when they are linked to a case and createStageTasks runs for
+   * "attorneys_appointed".
+   *
+   * attorneys_appointed has one bond_originator task:
+   *   "Issue guarantee instructions to bond attorney"
+   *
+   * We seed a bond_originator user, attach them as an active party, leave all
+   * other professional slots unfilled, and assert:
+   *   - createStageTasks returns 7 (all templates created)
+   *   - exactly 1 task_assigned notification exists for the bond_originator user
+   *   - no task_assigned notifications exist for any other user on this case
+   */
+  it("sends exactly one task_assigned notification to the bond_originator lane when they are linked to the case", async () => {
+    const sellerId = trackUser(await seedUser({ email: `sel5-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy5-${Date.now()}@test.invalid`, role: "buyer" }));
+    const boId     = trackUser(await seedUser({ email: `bo5-${Date.now()}@test.invalid`,  role: "bond_originator" }));
+
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    // Only bond_originator is filled; all other professional slots left unfilled.
+    await addParty(caseId, "bond_originator",   boId, "Bond Originator User");
+    await addParty(caseId, "seller",            null);
+    await addParty(caseId, "buyer",             null);
+    await addParty(caseId, "transfer_attorney", null);
+    await addParty(caseId, "bond_attorney",     null);
+
+    const count = await createStageTasks(caseId, "attorneys_appointed");
+
+    // attorneys_appointed has 7 task templates total
+    expect(count).toBe(7);
+
+    // Exactly 1 notification for the bond_originator user
+    const boNotifs = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.userId, boId),
+          eq(notificationsTable.type, "task_assigned"),
+          eq(notificationsTable.caseId, caseId),
+        ),
+      );
+
+    expect(boNotifs.length).toBe(1);
+    expect(boNotifs[0].message).toContain("guarantee instruction");
+
+    // No other task_assigned notifications on this case (all other slots unfilled)
+    const allCaseNotifs = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.caseId, caseId),
+          eq(notificationsTable.type, "task_assigned"),
+        ),
+      );
+
+    expect(allCaseNotifs.length).toBe(1);
+  });
+
+  /**
+   * Test 6: Two concurrent calls for the same caseId+stage must not produce
    * duplicate task rows or duplicate notifications.
    *
    * The DB-level UNIQUE INDEX on (case_id, title) combined with
