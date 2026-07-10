@@ -37,6 +37,16 @@ export async function ensureTables(): Promise<void> {
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS target_days INTEGER
   `);
 
+  // Partial unique index on (case_id, title) for case_tasks — prevents duplicate
+  // task rows if createStageTasks is called concurrently for the same case+stage,
+  // while still allowing re-insertion of the same titles after a stage regression
+  // (which marks the old rows as 'cancelled', removing them from the index).
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS case_tasks_case_id_title_active_unique
+    ON case_tasks (case_id, title)
+    WHERE status != 'cancelled'
+  `);
+
   // Create case_archives table for buyer-specific archival of lapsed/cancelled cases
   await db.execute(sql`
     CREATE TABLE IF NOT EXISTS case_archives (

@@ -17,19 +17,24 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-// Ensure raw-SQL tables (bond marketplace, clearances) exist on every startup
-ensureTables().catch(err => {
-  logger.warn({ err }, "Could not ensure auxiliary tables (non-fatal)");
-});
+// Ensure DB schema additions exist before accepting requests.
+// Awaited so that the partial unique index on case_tasks is guaranteed to be in
+// place before any route that calls createStageTasks can be reached.
+ensureTables()
+  .then(() => {
+    app.listen(port, (err) => {
+      if (err) {
+        logger.error({ err }, "Error listening on port");
+        process.exit(1);
+      }
 
-app.listen(port, (err) => {
-  if (err) {
-    logger.error({ err }, "Error listening on port");
+      logger.info({ port }, "Server listening");
+
+      // Run global SLA escalation chaser every 5 minutes
+      setInterval(() => runGlobalEscalationChaser().catch(err => logger.warn({ err }, "Escalation chaser error")), 5 * 60 * 1000);
+    });
+  })
+  .catch(err => {
+    logger.error({ err }, "Fatal startup error: could not ensure DB schema. Exiting.");
     process.exit(1);
-  }
-
-  logger.info({ port }, "Server listening");
-
-  // Run global SLA escalation chaser every 5 minutes
-  setInterval(() => runGlobalEscalationChaser().catch(err => logger.warn({ err }, "Escalation chaser error")), 5 * 60 * 1000);
-});
+  });

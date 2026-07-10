@@ -10,7 +10,7 @@
  * creates its own isolated case and cleans up afterwards.
  */
 
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, beforeAll } from "vitest";
 import {
   db,
   usersTable,
@@ -21,8 +21,21 @@ import {
   caseTasksTable,
   notificationsTable,
 } from "@workspace/db";
-import { eq, and, inArray, sql } from "drizzle-orm";
+import { eq, and, inArray, ne, sql } from "drizzle-orm";
 import { createStageTasks } from "./cases";
+
+// ─── One-time setup ───────────────────────────────────────────────────────────
+
+// Ensure the unique index exists before any test runs.
+// In production this is created by ensure-tables.ts on server startup;
+// tests run directly against the DB so we must guarantee it here too.
+beforeAll(async () => {
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS case_tasks_case_id_title_active_unique
+    ON case_tasks (case_id, title)
+    WHERE status != 'cancelled'
+  `);
+});
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -326,5 +339,132 @@ describe("createStageTasks", () => {
     // Each stage entry creates its own task rows and notifications.
     // We expect exactly 2 × firstCount — one set per stage entry, no extras.
     expect(notifsAfterSecond.length).toBe(firstCount * 2);
+  });
+
+  /**
+   * Test 4: After a stage regression, newly re-entered tasks must have their
+   * dependsOn wired to the new active row IDs — not to the cancelled row IDs
+   * from the first stage entry.
+   *
+   * Scenario:
+   *   1. Enter "lodgement" → creates "Lodge..." (no deps) and "Confirm..." (depends on "Lodge...")
+   *   2. Cancel both rows (simulating a regression).
+   *   3. Enter "lodgement" again → creates fresh active rows.
+   *   4. Assert: the new "Confirm..." task's depends_on = [new "Lodge..." id],
+   *      not [old cancelled "Lodge..." id].
+   */
+  it("wires depends_on to new active rows, not old cancelled duplicates, after stage re-entry", async () => {
+    const sellerId = trackUser(await seedUser({ email: `sel4b-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4b-${Date.now()}@test.invalid`, role: "buyer" }));
+    const taId     = trackUser(await seedUser({ email: `ta4b-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
+
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+    await addParty(caseId, "seller",            sellerId, "Seller");
+    await addParty(caseId, "transfer_attorney", taId,     "TA");
+
+    // First entry into lodgement
+    await createStageTasks(caseId, "lodgement");
+
+    // Capture the first-pass task IDs before cancellation
+    const firstPassTasks = await db
+      .select({ id: caseTasksTable.id, title: caseTasksTable.title })
+      .from(caseTasksTable)
+      .where(eq(caseTasksTable.caseId, caseId));
+    const firstLodgeId = firstPassTasks.find(t => t.title === "Lodge transfer documents at deeds office")?.id;
+    expect(firstLodgeId).toBeTruthy();
+
+    // Simulate regression: cancel all lodgement tasks
+    await db.execute(sql`
+      UPDATE case_tasks SET status = 'cancelled' WHERE case_id = ${caseId}
+    `);
+
+    // Second entry into lodgement
+    await createStageTasks(caseId, "lodgement");
+
+    // Fetch the new active "Confirm lodgement reference number" task
+    const [confirmTask] = await db
+      .select()
+      .from(caseTasksTable)
+      .where(
+        and(
+          eq(caseTasksTable.caseId, caseId),
+          sql`${caseTasksTable.title} = 'Confirm lodgement reference number'`,
+          ne(caseTasksTable.status, "cancelled"),
+        ),
+      );
+
+    expect(confirmTask).toBeTruthy();
+    expect(confirmTask.dependsOn).not.toBeNull();
+    expect(confirmTask.dependsOn!.length).toBe(1);
+
+    // The dependency must NOT point to the old cancelled Lodge row
+    expect(confirmTask.dependsOn![0]).not.toBe(firstLodgeId);
+
+    // The dependency must point to a new active Lodge row
+    const [newLodgeTask] = await db
+      .select()
+      .from(caseTasksTable)
+      .where(
+        and(
+          eq(caseTasksTable.caseId, caseId),
+          sql`${caseTasksTable.title} = 'Lodge transfer documents at deeds office'`,
+          ne(caseTasksTable.status, "cancelled"),
+        ),
+      );
+    expect(confirmTask.dependsOn![0]).toBe(newLodgeTask.id);
+  });
+
+  /**
+   * Test 5: Two concurrent calls for the same caseId+stage must not produce
+   * duplicate task rows or duplicate notifications.
+   *
+   * The DB-level UNIQUE INDEX on (case_id, title) combined with
+   * ON CONFLICT (case_id, title) DO NOTHING in the INSERT means that exactly
+   * one of the concurrent calls wins every slot.  The losing call inserts
+   * nothing and sends no notifications.
+   *
+   * We use Promise.all to fire both calls simultaneously, then assert:
+   *   - Total task rows == template count (not doubled)
+   *   - Total task_assigned notifications == expected single-run count (not doubled)
+   */
+  it("does not insert duplicate tasks or send duplicate notifications when called concurrently", async () => {
+    const sellerId = trackUser(await seedUser({ email: `sel4-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4-${Date.now()}@test.invalid`, role: "buyer" }));
+    const taId     = trackUser(await seedUser({ email: `ta4-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
+
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    await addParty(caseId, "seller",            sellerId, "Seller");
+    await addParty(caseId, "transfer_attorney", taId,     "TA");
+
+    // Fire two concurrent calls for the same caseId + stage
+    const [count1, count2] = await Promise.all([
+      createStageTasks(caseId, "lodgement"),
+      createStageTasks(caseId, "lodgement"),
+    ]);
+
+    // One call must have created both tasks; the other must have inserted nothing.
+    // Together they account for exactly the template count.
+    expect(count1 + count2).toBe(2); // lodgement has 2 task templates
+
+    // Exactly 2 task rows in the DB — not 4
+    const allTasks = await db
+      .select()
+      .from(caseTasksTable)
+      .where(eq(caseTasksTable.caseId, caseId));
+    expect(allTasks.length).toBe(2);
+
+    // Exactly 2 task_assigned notifications — not 4
+    // (transfer_attorney owns both lodgement tasks)
+    const allNotifs = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.caseId, caseId),
+          eq(notificationsTable.type, "task_assigned"),
+        ),
+      );
+    expect(allNotifs.length).toBe(2);
   });
 });

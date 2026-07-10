@@ -594,31 +594,72 @@ export async function createStageTasks(caseId: string, nextStage: string) {
   const templates = STAGE_TASKS[nextStage] ?? [];
   if (templates.length === 0) return 0;
 
-  // Use raw SQL to include target_days (not in Drizzle schema)
+  // Use raw SQL to include target_days (not in Drizzle schema).
+  // ON CONFLICT (case_id, title) DO NOTHING guards against duplicate inserts when
+  // two concurrent progress-stage calls arrive at the same time (e.g. double-click
+  // or race between admin and a party). The unique index on (case_id, title) is
+  // created by ensure-tables.ts at startup.
   const insertedIds: { id: string; title: string; lane: TaskLane }[] = [];
   for (const t of templates) {
     const id = crypto.randomUUID();
     const dueDate = t.daysUntilDue ? new Date(Date.now() + t.daysUntilDue * 86400000).toISOString() : null;
-    await db.execute(sql`
+    const result = await db.execute(sql`
       INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, due_date, target_days)
       VALUES (${id}, ${caseId}, ${t.title}, ${t.assignedRole}, ${t.lane}, ${t.description},
         'pending', '{}', ${dueDate}::timestamptz, ${t.daysUntilDue ?? null})
+      ON CONFLICT (case_id, title) WHERE status != 'cancelled' DO NOTHING
+      RETURNING id
     `);
-    insertedIds.push({ id, title: t.title, lane: t.lane });
+    // Only track this task if it was actually inserted; skip if a concurrent call
+    // already inserted the same (case_id, title) and the conflict was swallowed.
+    if (qrows(result).length > 0) {
+      insertedIds.push({ id, title: t.title, lane: t.lane });
+    }
   }
 
-  // Second pass: update dependsOn by resolving title → ID
-  const titleToId = Object.fromEntries(insertedIds.map(t => [t.title, t.id]));
-  for (let i = 0; i < templates.length; i++) {
-    const deps = (templates[i].dependsOnTitles ?? [])
-      .map(title => titleToId[title])
+  // If every task was already inserted by a concurrent call, bail out early —
+  // no dependsOn wiring or notifications to send.
+  if (insertedIds.length === 0) return 0;
+
+  // Second pass: wire dependsOn only for rows inserted by this call, but resolve
+  // dependency IDs from the full DB state so cross-call splits are handled correctly.
+  // (Under concurrent execution, call A may insert task X and call B may insert task Y;
+  // task Y may depend on task X, so call B needs X's DB id to wire correctly.)
+  const insertedTitleSet = new Set(insertedIds.map(t => t.title));
+  // Map title → id for rows inserted by THIS call (used as the UPDATE target so we
+  // never accidentally update a cancelled row from a previous stage entry).
+  const insertedTitleToId: Record<string, string> = Object.fromEntries(
+    insertedIds.map(t => [t.title, t.id]),
+  );
+  // Query active (non-cancelled) rows for this stage's titles in this case.
+  // Filtering to status != 'cancelled' ensures that when a stage is re-entered after
+  // regression, the dependency IDs we resolve point to the newly-inserted active rows
+  // and not to the old cancelled ones that share the same title.
+  // This also covers rows inserted by a concurrent call (cross-call split scenario).
+  const activeStageTitleRows = await db
+    .select({ id: caseTasksTable.id, title: caseTasksTable.title })
+    .from(caseTasksTable)
+    .where(and(
+      eq(caseTasksTable.caseId, caseId),
+      inArray(caseTasksTable.title, templates.map(t => t.title)),
+      ne(caseTasksTable.status, "cancelled"),
+    ));
+  const activeTitleToId: Record<string, string> = Object.fromEntries(
+    activeStageTitleRows.map(r => [r.title, r.id]),
+  );
+
+  for (const t of templates) {
+    if (!insertedTitleSet.has(t.title)) continue; // not inserted by this call
+    const rowId = insertedTitleToId[t.title]; // always this call's newly-inserted row
+    const deps = (t.dependsOnTitles ?? [])
+      .map(title => activeTitleToId[title]) // use active rows, never cancelled ones
       .filter(Boolean);
     if (deps.length === 0) continue;
-    // Build a PostgreSQL text array literal e.g. {uuid1,uuid2} so the ::text[] cast works correctly
+    // Build a PostgreSQL text array literal e.g. {uuid1,uuid2}
     const pgArrayLiteral = `{${deps.join(",")}}`;
     await db.execute(sql`
       UPDATE case_tasks SET depends_on = ${pgArrayLiteral}::text[]
-      WHERE id = ${insertedIds[i].id}
+      WHERE id = ${rowId}
     `);
   }
 
@@ -654,7 +695,7 @@ export async function createStageTasks(caseId: string, nextStage: string) {
     }
   }
 
-  return templates.length;
+  return insertedIds.length;
 }
 
 // ─── POST /cases/:caseId/progress-stage ───────────────────────────────────────
