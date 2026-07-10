@@ -2,7 +2,7 @@ import { useState, useEffect } from "react"
 import { useLocation } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
-import { useCreateListing } from "@workspace/api-client-react"
+import { useCreateListing, useGetSuburbStats } from "@workspace/api-client-react"
 import type { ListingFeatures } from "@workspace/api-client-react"
 import { uploadListingPhoto } from "@/lib/upload-utils"
 import { Button } from "@/components/ui/button"
@@ -14,7 +14,7 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select"
 import { Card, CardContent } from "@/components/ui/card"
-import { ChevronRight, ChevronLeft, CheckCircle2, Upload, X, Loader2, Home } from "lucide-react"
+import { ChevronRight, ChevronLeft, CheckCircle2, Upload, X, Loader2, Home, TrendingUp, Info } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 // ─── Step types ───────────────────────────────────────────────────────────────
@@ -413,9 +413,57 @@ function Step2({ data, errors, set, setFeature }: {
   set: <K extends keyof WizardData>(k: K, v: WizardData[K]) => void
   setFeature: (key: keyof ListingFeatures, val: boolean) => void
 }) {
+  const suburb = data.suburb.trim()
+  const { data: marketStats } = useGetSuburbStats(suburb, {
+    query: { enabled: !!suburb } as any,
+  })
+
   return (
     <>
       <h2 className="text-xl font-display font-bold">Pricing & features</h2>
+
+      {/* Price guidance banner */}
+      {marketStats && (
+        <div className="rounded-xl bg-primary/5 border border-primary/20 p-4 space-y-3">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-primary uppercase tracking-wider">
+            <TrendingUp className="h-3.5 w-3.5" />
+            {suburb} market insight
+          </div>
+          <div className="flex items-end gap-3">
+            <div>
+              <p className="text-[10px] text-muted-foreground uppercase">Typical low</p>
+              <p className="text-lg font-bold text-foreground">
+                R {Math.round((marketStats as any).medianSalePrice * 0.9 / 100).toLocaleString("en-ZA")}
+              </p>
+            </div>
+            <div className="flex-1 h-px border-t-2 border-dashed border-primary/30 mb-2" />
+            <div className="text-right">
+              <p className="text-[10px] text-muted-foreground uppercase">Typical high</p>
+              <p className="text-lg font-bold text-primary">
+                R {Math.round((marketStats as any).medianSalePrice * 1.1 / 100).toLocaleString("en-ZA")}
+              </p>
+            </div>
+          </div>
+          <div className="text-xs text-muted-foreground grid grid-cols-3 gap-3 pt-1 border-t border-primary/10">
+            <div>
+              <p className="font-medium text-foreground">{(marketStats as any).avgDaysOnMarket}d</p>
+              <p>Avg. days to sell</p>
+            </div>
+            <div>
+              <p className="font-medium text-foreground">{(marketStats as any).totalSales}</p>
+              <p>Recent sales</p>
+            </div>
+            <div>
+              <p className="font-medium text-foreground">{(marketStats as any).priceGrowthPct > 0 ? "+" : ""}{((marketStats as any).priceGrowthPct ?? 0).toFixed(1)}%</p>
+              <p>YoY growth</p>
+            </div>
+          </div>
+          <div className="flex items-start gap-1.5 text-[10px] text-muted-foreground">
+            <Info className="h-3 w-3 shrink-0 mt-0.5" />
+            Indicative estimates based on recent comparable sales. Not a formal valuation.
+          </div>
+        </div>
+      )}
 
       <Field label="Asking price (ZAR)" error={errors.askingPrice} required hint="Enter the full amount in rands — e.g. 1 500 000">
         <div className="relative">

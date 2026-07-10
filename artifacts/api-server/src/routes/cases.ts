@@ -234,6 +234,17 @@ const STAGE_PROGRESSION: Record<string, string> = {
   registration:         "closed",
 };
 
+// Which roles may manually advance each stage
+const STAGE_PERMITTED_ROLES: Record<string, string[]> = {
+  signed:                ["seller", "buyer", "admin"],
+  suspensive_conditions: ["buyer", "admin"],
+  bond_application:      ["seller", "admin"],
+  attorneys_appointed:   ["seller", "admin"],
+  compliance_clearances: ["seller", "transfer_attorney", "admin"],
+  lodgement:             ["seller", "transfer_attorney", "admin"],
+  registration:          ["seller", "transfer_attorney", "admin"],
+};
+
 type TaskLane = "seller" | "buyer" | "transfer_attorney" | "bond_attorney" | "admin";
 type TaskTemplate = { title: string; assignedRole: string; lane: TaskLane; description: string; daysUntilDue?: number };
 
@@ -290,6 +301,18 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
   const nextStage = STAGE_PROGRESSION[currentStage];
   if (!nextStage) {
     res.status(400).json({ error: `Cannot advance from stage "${currentStage}". Either this stage does not support manual progression or the case is already complete.` });
+    return;
+  }
+
+  // Role gate: only permitted roles may advance each stage
+  const myRole = party?.role ?? req.userRole ?? "";
+  const permittedRoles = STAGE_PERMITTED_ROLES[currentStage] ?? ["admin"];
+  if (req.userRole !== "admin" && !permittedRoles.includes(myRole)) {
+    res.status(403).json({
+      error: `Only ${permittedRoles.join(" or ")} can advance from the "${currentStage.replace(/_/g, " ")}" stage.`,
+      permittedRoles,
+      yourRole: myRole,
+    });
     return;
   }
 

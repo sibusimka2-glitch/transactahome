@@ -6,6 +6,8 @@ import {
   useGetListing,
   useGetComplianceScore,
   useUpdateListingStatus,
+  useGetViewingRequests,
+  useUpdateViewingRequest,
 } from "@workspace/api-client-react"
 import { PhotoUpload } from "@/components/listings/PhotoUpload"
 import { Button } from "@/components/ui/button"
@@ -13,10 +15,11 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import {
   CheckCircle2, AlertCircle, ChevronRight, Loader2,
-  FileText, Image, ArrowRight, Home, Eye,
+  FileText, Image, ArrowRight, Home, Eye, Calendar, X, Clock,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useQueryClient } from "@tanstack/react-query"
+import { useToast } from "@/hooks/use-toast"
 
 // ─── Status config ────────────────────────────────────────────────────────────
 
@@ -46,6 +49,95 @@ function StatusBadge({ status }: { status: string }) {
 
 function centsToZar(cents: number): string {
   return `R ${Math.round(cents / 100).toLocaleString("en-ZA")}`
+}
+
+// ─── Viewing requests section ─────────────────────────────────────────────────
+
+function ViewingRequestsSection({ listingId }: { listingId: string }) {
+  const { toast } = useToast()
+  const updateViewing = useUpdateViewingRequest()
+  const { data: viewings = [], isLoading, refetch } = useGetViewingRequests(listingId, {
+    query: { enabled: !!listingId } as any,
+  })
+
+  async function act(requestId: string, status: "confirmed" | "declined") {
+    try {
+      await updateViewing.mutateAsync({ requestId, data: { status } as any })
+      toast({ title: status === "confirmed" ? "Viewing confirmed!" : "Viewing declined" })
+      refetch()
+    } catch { toast({ variant: "destructive", title: "Action failed" }) }
+  }
+
+  const pending = viewings.filter((v: any) => v.status === "pending")
+  const confirmed = viewings.filter((v: any) => v.status === "confirmed")
+
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Calendar className="h-4 w-4 text-primary" />
+          Viewing Requests
+          {pending.length > 0 && (
+            <span className="ml-1 bg-primary text-primary-foreground text-[10px] font-bold rounded-full h-4 w-4 flex items-center justify-center">
+              {pending.length}
+            </span>
+          )}
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {isLoading ? (
+          <div className="flex items-center gap-2 text-muted-foreground text-sm">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />Loading…
+          </div>
+        ) : viewings.length === 0 ? (
+          <p className="text-sm text-muted-foreground">No viewing requests yet.</p>
+        ) : (
+          <div className="space-y-3">
+            {/* Pending */}
+            {pending.map((v: any) => (
+              <div key={v.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-sm font-semibold flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5 text-amber-600" />
+                      {new Date(v.preferredDate).toLocaleDateString("en-ZA", { weekday: "short", day: "numeric", month: "short" })}
+                      {" at "}{v.preferredTime}
+                    </p>
+                    {v.message && <p className="text-xs text-muted-foreground mt-0.5 italic">"{v.message}"</p>}
+                  </div>
+                  <span className={cn(
+                    "text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0",
+                    (v.buyerTier ?? 0) >= 2 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
+                  )}>
+                    Tier {v.buyerTier ?? 1}
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <Button size="sm" className="flex-1 h-7 text-xs" onClick={() => act(v.id, "confirmed")}>
+                    <CheckCircle2 className="h-3 w-3 mr-1" />Confirm
+                  </Button>
+                  <Button size="sm" variant="outline" className="flex-1 h-7 text-xs" onClick={() => act(v.id, "declined")}>
+                    <X className="h-3 w-3 mr-1" />Decline
+                  </Button>
+                </div>
+              </div>
+            ))}
+            {/* Confirmed */}
+            {confirmed.map((v: any) => (
+              <div key={v.id} className="rounded-lg border border-green-200 bg-green-50/30 p-3">
+                <p className="text-sm font-medium flex items-center gap-1.5 text-green-800">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {new Date(v.preferredDate).toLocaleDateString("en-ZA", { weekday: "short", day: "numeric", month: "short" })}
+                  {" at "}{v.preferredTime}
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">Confirmed</p>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
 }
 
 // ─── Compliance summary card ───────────────────────────────────────────────────
@@ -273,6 +365,9 @@ function ManageListingPage() {
 
         {/* Sidebar */}
         <div className="space-y-5">
+          {/* Viewing requests */}
+          <ViewingRequestsSection listingId={listingId!} />
+
           {/* Compliance */}
           <ComplianceSummary
             listingId={listingId!}

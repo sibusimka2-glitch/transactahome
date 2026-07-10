@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useParams, useLocation, Link } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
@@ -32,7 +32,7 @@ const DOCUMENT_TYPES = [
 
 function QualifyBuyerContent() {
   const { id: listingId } = useParams<{ id: string }>()
-  const { user } = useAuth()
+  const { user, refetchUser } = useAuth()
   const [, setLocation] = useLocation()
   const { toast } = useToast()
 
@@ -44,9 +44,47 @@ function QualifyBuyerContent() {
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState("")
 
+  // Polling for Tier 2 upgrade after submission
+  const [polling, setPolling] = useState(false)
+  const [tierUpgraded, setTierUpgraded] = useState(false)
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const pollCount = useRef(0)
+
   const tier = user?.verificationTier ?? 0
 
-  if (tier >= 2) {
+  // React to tier upgrade while polling
+  useEffect(() => {
+    if (polling && (user?.verificationTier ?? 0) >= 2) {
+      setTierUpgraded(true)
+      setPolling(false)
+      if (pollRef.current) clearInterval(pollRef.current)
+    }
+  }, [user?.verificationTier, polling])
+
+  // Start polling once we enter "done" state
+  useEffect(() => {
+    if (step !== "done") return
+    if (tier >= 2) { setTierUpgraded(true); return }
+
+    pollCount.current = 0
+    setPolling(true)
+  }, [step])
+
+  // Interval: fires every 3 s while polling is active
+  useEffect(() => {
+    if (!polling) return
+    pollRef.current = setInterval(() => {
+      pollCount.current += 1
+      refetchUser() // triggers re-render which fires the tier-watch useEffect above
+      if (pollCount.current >= 20) {
+        setPolling(false)
+        clearInterval(pollRef.current!)
+      }
+    }, 3000)
+    return () => { if (pollRef.current) clearInterval(pollRef.current) }
+  }, [polling, refetchUser])
+
+  if (tier >= 2 && !tierUpgraded) {
     return (
       <div className="container py-20 max-w-lg mx-auto text-center space-y-4">
         <CheckCircle2 className="h-16 w-16 text-primary mx-auto" />
@@ -74,7 +112,7 @@ function QualifyBuyerContent() {
         },
       })
       setStep("done")
-      toast({ title: "Proof of funds submitted", description: "Our team will review and upgrade your tier within 1 business day." })
+      toast({ title: "Proof of funds submitted", description: "Verifying your documents…" })
     } catch (err: any) {
       setError(err?.message ?? "Upload failed. Please try again.")
     } finally {
@@ -85,19 +123,56 @@ function QualifyBuyerContent() {
   if (step === "done") {
     return (
       <div className="container py-20 max-w-lg mx-auto text-center space-y-4">
-        <CheckCircle2 className="h-16 w-16 text-primary mx-auto" />
-        <h2 className="text-2xl font-bold">Document submitted!</h2>
-        <p className="text-muted-foreground">
-          Your proof of funds is under review. You'll be upgraded to Tier 2 within 1 business day, after which you can submit offers.
-        </p>
-        {listingId && (
-          <Button asChild variant="outline">
-            <Link href={`/listings/${listingId}`}>Back to Listing</Link>
-          </Button>
+        {tierUpgraded ? (
+          <>
+            <div className="h-20 w-20 bg-green-100 rounded-full flex items-center justify-center mx-auto">
+              <CheckCircle2 className="h-10 w-10 text-green-600" />
+            </div>
+            <h2 className="text-2xl font-bold">Tier 2 Unlocked!</h2>
+            <p className="text-muted-foreground">
+              You're financially verified. You can now make offers on any listing.
+            </p>
+            <div className="flex flex-col gap-3 max-w-sm mx-auto">
+              {listingId && (
+                <Button asChild>
+                  <Link href={`/listings/${listingId}/offer`}>Make an Offer</Link>
+                </Button>
+              )}
+              <Button variant="outline" asChild>
+                <Link href="/buyer-dashboard">Go to Dashboard</Link>
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="h-20 w-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto">
+              {polling ? (
+                <Loader2 className="h-10 w-10 text-primary animate-spin" />
+              ) : (
+                <CheckCircle2 className="h-10 w-10 text-primary" />
+              )}
+            </div>
+            <h2 className="text-2xl font-bold">Document Submitted!</h2>
+            <p className="text-muted-foreground">
+              {polling
+                ? "Reviewing your proof of funds… This usually takes less than 30 seconds."
+                : "Your proof of funds is under review. You'll be upgraded to Tier 2 within 1 business day."}
+            </p>
+            {polling && <p className="text-xs text-muted-foreground">This page will update automatically.</p>}
+            {!polling && (
+              <div className="flex flex-col gap-3 max-w-sm mx-auto">
+                {listingId && (
+                  <Button variant="outline" asChild>
+                    <Link href={`/listings/${listingId}`}>Back to Listing</Link>
+                  </Button>
+                )}
+                <Button asChild>
+                  <Link href="/buyer-dashboard">Go to Dashboard</Link>
+                </Button>
+              </div>
+            )}
+          </>
         )}
-        <Button asChild>
-          <Link href="/buyer-dashboard">Go to Dashboard</Link>
-        </Button>
       </div>
     )
   }
@@ -119,7 +194,6 @@ function QualifyBuyerContent() {
 
       {step === "info" && (
         <div className="space-y-6">
-          {/* Tier explanation */}
           <div className="grid grid-cols-1 gap-4">
             {[
               { tier: "Tier 0", label: "Public", description: "Browse listings, see approximate location", done: tier >= 0, current: tier === 0 },

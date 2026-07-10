@@ -1,20 +1,36 @@
 import { useLocation, Link } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
-import { useGetBuyerDashboard } from "@workspace/api-client-react"
+import { useGetBuyerDashboard, useUpdateViewingRequest } from "@workspace/api-client-react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Search, Home, FileText, ShieldCheck, Heart, ArrowRight, Eye, ShieldAlert } from "lucide-react"
+import { Badge } from "@/components/ui/badge"
+import { Search, Home, FileText, ShieldCheck, Heart, ArrowRight, Eye, ShieldAlert, Calendar, CheckCircle2, X } from "lucide-react"
+import { useToast } from "@/hooks/use-toast"
 
 function BuyerDashboardContent() {
   const { user, isAuthenticated } = useAuth()
   const [, setLocation] = useLocation()
+  const { toast } = useToast()
+  const queryClient = useQueryClient()
+  const updateViewing = useUpdateViewingRequest()
 
-  const { data: dashboard, isLoading } = useGetBuyerDashboard({
+  const { data: dashboard, isLoading, refetch: refetchDashboard } = useGetBuyerDashboard({
     query: { enabled: isAuthenticated } as any,
   })
 
   const tier = user?.verificationTier ?? 0
+
+  async function cancelViewing(requestId: string) {
+    try {
+      await updateViewing.mutateAsync({ requestId, data: { status: "cancelled" } as any })
+      toast({ title: "Viewing request cancelled" })
+      refetchDashboard()
+    } catch {
+      toast({ variant: "destructive", title: "Could not cancel viewing" })
+    }
+  }
 
   return (
     <div className="container py-8 space-y-8">
@@ -71,7 +87,7 @@ function BuyerDashboardContent() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         {[
           { icon: Heart, label: "Saved", value: dashboard?.savedListings?.length ?? 0 },
-          { icon: Eye, label: "Viewings", value: 0 },
+          { icon: Eye, label: "Viewings", value: dashboard?.pendingViewings?.length ?? 0 },
           { icon: FileText, label: "Active Cases", value: dashboard?.activeCases?.length ?? 0 },
           { icon: ShieldCheck, label: "Tier", value: `${tier}` },
         ].map(({ icon: Icon, label, value }) => (
@@ -154,6 +170,48 @@ function BuyerDashboardContent() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Pending viewings */}
+      {(dashboard?.pendingViewings ?? []).length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-lg flex items-center gap-2">
+              <Calendar className="h-5 w-5 text-primary" />
+              Pending Viewings
+            </CardTitle>
+            <CardDescription>Viewing requests awaiting seller confirmation</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-3">
+              {(dashboard?.pendingViewings ?? []).map((v: any) => (
+                <div key={v.id} className="flex items-center justify-between gap-3 p-3 rounded-lg border">
+                  <div>
+                    <p className="font-medium text-sm">
+                      {new Date(v.preferredDate).toLocaleDateString("en-ZA", { weekday: "short", day: "numeric", month: "short" })}
+                      {" at "}{v.preferredTime}
+                    </p>
+                    <p className="text-xs text-muted-foreground capitalize">
+                      {v.status === "pending" ? "Awaiting confirmation" : v.status}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="ghost" asChild>
+                      <Link href={`/listings/${v.listingId}`}><ArrowRight className="h-4 w-4" /></Link>
+                    </Button>
+                    <Button
+                      size="sm" variant="ghost"
+                      className="text-muted-foreground hover:text-destructive"
+                      onClick={() => cancelViewing(v.id)}
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
     </div>
   )
 }

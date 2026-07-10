@@ -1,13 +1,16 @@
 import { Link } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
-import { useGetSellerDashboard, useGetMyListings } from "@workspace/api-client-react"
+import { useGetSellerDashboard, useGetMyListings, useGetViewingRequests, useUpdateViewingRequest } from "@workspace/api-client-react"
 import type { Listing } from "@workspace/api-client-react"
+import { useQueryClient } from "@tanstack/react-query"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
+import { useToast } from "@/hooks/use-toast"
 import {
   Plus, Home, FileText, AlertTriangle, Eye, ArrowRight,
-  CheckCircle2, Circle, ChevronRight,
+  CheckCircle2, Circle, ChevronRight, Calendar, X, Clock,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -46,6 +49,64 @@ function StatusDot({ status }: { status: string }) {
       <span className={cn("h-2 w-2 rounded-full shrink-0", cfg.dot)} />
       {cfg.label}
     </span>
+  )
+}
+
+// ─── Per-listing viewing requests subcomponent ────────────────────────────────
+
+function ListingViewings({ listingId, suburb }: { listingId: string; suburb: string }) {
+  const { toast } = useToast()
+  const queryClient = useQueryClient()
+  const updateViewing = useUpdateViewingRequest()
+
+  const { data: viewings = [], isLoading, refetch } = useGetViewingRequests(listingId, {
+    query: { enabled: !!listingId } as any,
+  })
+
+  const pending = viewings.filter((v: any) => v.status === "pending")
+  if (isLoading || pending.length === 0) return null
+
+  async function act(requestId: string, status: "confirmed" | "declined") {
+    try {
+      await updateViewing.mutateAsync({ requestId, data: { status } as any })
+      toast({ title: status === "confirmed" ? "Viewing confirmed" : "Viewing declined" })
+      refetch()
+    } catch {
+      toast({ variant: "destructive", title: "Action failed" })
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mt-2">{suburb}</p>
+      {pending.map((v: any) => (
+        <div key={v.id} className="rounded-lg border p-3 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-sm font-medium flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 text-primary" />
+                {new Date(v.preferredDate).toLocaleDateString("en-ZA", { weekday: "short", day: "numeric", month: "short" })} · {v.preferredTime}
+              </p>
+              {v.message && <p className="text-xs text-muted-foreground mt-1 italic">"{v.message}"</p>}
+            </div>
+            <span className={cn(
+              "text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0",
+              (v.buyerTier ?? 0) >= 2 ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"
+            )}>
+              Tier {v.buyerTier ?? 1}
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <Button size="sm" className="flex-1 h-7 text-xs" onClick={() => act(v.id, "confirmed")}>
+              <CheckCircle2 className="h-3 w-3 mr-1" />Confirm
+            </Button>
+            <Button size="sm" variant="outline" className="flex-1 h-7 text-xs" onClick={() => act(v.id, "declined")}>
+              <X className="h-3 w-3 mr-1" />Decline
+            </Button>
+          </div>
+        </div>
+      ))}
+    </div>
   )
 }
 
@@ -280,6 +341,28 @@ function SellerDashboardContent() {
                   </CardContent>
                 </Card>
               ))}
+            </div>
+          )}
+
+          {/* Viewing requests (live listings only) */}
+          {myListings.filter(l => l.status === "live" || l.status === "under_offer").length > 0 && (
+            <div className="space-y-2 mt-4">
+              <h3 className="font-bold text-base flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-primary" />
+                Viewing Requests
+              </h3>
+              <div className="space-y-0">
+                {myListings
+                  .filter(l => l.status === "live" || l.status === "under_offer")
+                  .map(l => (
+                    <ListingViewings key={l.id} listingId={l.id} suburb={l.suburb} />
+                  ))}
+              </div>
+              <Button size="sm" variant="ghost" className="w-full text-xs text-muted-foreground" asChild>
+                <Link href={dashboard?.listings?.[0]?.id ? `/listings/${dashboard.listings[0].id}/manage` : "/dashboard"}>
+                  Manage in listing <ChevronRight className="h-3 w-3 ml-1" />
+                </Link>
+              </Button>
             </div>
           )}
 
