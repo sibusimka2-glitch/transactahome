@@ -23,7 +23,12 @@ import MakeOffer from '@/pages/listings/MakeOffer';
 import QualifyBuyer from '@/pages/listings/QualifyBuyer';
 import SignOffer from '@/pages/offers/SignOffer';
 import VerifyIdentity from '@/pages/buyer/VerifyIdentity';
+import VerifyFunds from '@/pages/buyer/VerifyFunds';
 import ComplianceChecklist from '@/pages/listings/Compliance';
+import FavoritesPage from '@/pages/Favorites';
+import ViewingsPage from '@/pages/Viewings';
+import MyOffersPage from '@/pages/MyOffers';
+import ProfilePage from '@/pages/Profile';
 
 const queryClient = new QueryClient();
 
@@ -56,6 +61,11 @@ function Router() {
         {/* Offer signing */}
         <Route path="/offers/:id/sign" component={SignOffer} />
         <Route path="/verify-identity" component={VerifyIdentity} />
+        <Route path="/verify-funds" component={VerifyFunds} />
+        <Route path="/favorites" component={FavoritesPage} />
+        <Route path="/viewings" component={ViewingsPage} />
+        <Route path="/offers" component={MyOffersPage} />
+        <Route path="/profile" component={ProfilePage} />
 
         {/* Fallback */}
         <Route component={NotFound} />

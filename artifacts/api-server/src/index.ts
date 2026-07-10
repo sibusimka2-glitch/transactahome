@@ -1,5 +1,6 @@
 import app from "./app";
 import { logger } from "./lib/logger";
+import { ensureTables } from "./lib/ensure-tables";
 
 const rawPort = process.env["PORT"];
 
@@ -14,6 +15,11 @@ const port = Number(rawPort);
 if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
+
+// Ensure raw-SQL tables (bond marketplace, clearances) exist on every startup
+ensureTables().catch(err => {
+  logger.warn({ err }, "Could not ensure auxiliary tables (non-fatal)");
+});
 
 app.listen(port, (err) => {
   if (err) {

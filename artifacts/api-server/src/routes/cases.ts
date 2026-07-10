@@ -789,7 +789,8 @@ router.get("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, re
     id: r.id, caseId: r.case_id, clearanceType: r.clearance_type,
     status: r.status, figuresAmount: r.figures_amount,
     figuresReceivedAt: r.figures_received_at, paymentConfirmedAt: r.payment_confirmed_at,
-    certificateUrl: r.certificate_url, municipalityReference: r.municipality_reference,
+    certificateUrl: r.certificate_url, certificateFileKey: r.certificate_file_key,
+    municipalityReference: r.municipality_reference,
     notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at,
   })));
 });
@@ -927,7 +928,8 @@ router.patch("/cases/:caseId/clearances/:requestId", requireAuth, async (req: Au
     id: updated.id, caseId: updated.case_id, clearanceType: updated.clearance_type,
     status: updated.status, figuresAmount: updated.figures_amount,
     figuresReceivedAt: updated.figures_received_at, paymentConfirmedAt: updated.payment_confirmed_at,
-    certificateUrl: updated.certificate_url, municipalityReference: updated.municipality_reference,
+    certificateUrl: updated.certificate_url, certificateFileKey: updated.certificate_file_key,
+    municipalityReference: updated.municipality_reference,
     notes: updated.notes, createdAt: updated.created_at, updatedAt: updated.updated_at,
   });
 });
