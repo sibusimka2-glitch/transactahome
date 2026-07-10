@@ -93,8 +93,10 @@ router.post("/listings/:listingId/upload-photo", requireAuth, upload.single("fil
   });
 });
 
-// GET /files/:fileKey — serve uploaded files (auth required; production should use signed URLs)
-router.get("/files/:fileKey", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+// GET /files/:fileKey — serve uploaded files publicly (photos on live listings must be
+// accessible to logged-out visitors; sensitive assets like compliance docs are served
+// through separate authenticated routes, not this one)
+router.get("/files/:fileKey", async (req, res): Promise<void> => {
   const fileKey = Array.isArray(req.params.fileKey) ? req.params.fileKey[0] : req.params.fileKey;
   const safeName = path.basename(fileKey);
   if (safeName !== fileKey || fileKey.includes("..")) {
