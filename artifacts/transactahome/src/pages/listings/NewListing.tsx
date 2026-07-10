@@ -61,17 +61,25 @@ const PROPERTY_TYPES = [
   { value: "cluster", label: "Cluster" },
   { value: "townhouse", label: "Townhouse" },
   { value: "estate", label: "Estate" },
-  { value: "vacant_land", label: "Vacant land" },
-  { value: "farm", label: "Farm" },
+  { value: "smallholding", label: "Smallholding / Farm" },
 ]
 
 const MARITAL_STATUSES = [
   { value: "single", label: "Single / Never married" },
-  { value: "married_in_community", label: "Married in community of property" },
-  { value: "married_out_of_community", label: "Married out of community of property (ANC)" },
+  { value: "married_cop", label: "Married in community of property" },
+  { value: "married_anc", label: "Married out of community of property (ANC)" },
+  { value: "married_accrual", label: "Married out of community — accrual system" },
   { value: "divorced", label: "Divorced" },
   { value: "widowed", label: "Widowed" },
 ]
+
+// Single source of truth: backend field name → wizard step index
+const FIELD_TO_STEP: Partial<Record<string, number>> = {
+  streetAddress: 0, suburb: 0, city: 0, propertyType: 0,
+  erfSize: 0, floorSize: 0, beds: 0, baths: 0, garages: 0,
+  askingPrice: 1, monthlyRates: 1, monthlyLevy: 1, maritalStatus: 1, features: 1,
+  description: 2,
+}
 
 const FEATURE_LIST: { key: keyof ListingFeatures; label: string }[] = [
   { key: "pool", label: "Swimming pool" },
@@ -126,20 +134,48 @@ function NewListingContent() {
 
   // ── Validation ──────────────────────────────────────────────────────────────
 
+  const VALID_PROPERTY_TYPE_VALUES = PROPERTY_TYPES.map((t) => t.value)
+
+  const validateStep = (s: number, d: WizardData): Partial<Record<keyof WizardData, string>> => {
+    const errs: Partial<Record<keyof WizardData, string>> = {}
+    if (s === 0) {
+      if (!d.streetAddress.trim()) errs.streetAddress = "Required"
+      if (!d.suburb.trim()) errs.suburb = "Required"
+      if (!d.city.trim()) errs.city = "Required"
+      if (!d.propertyType || !VALID_PROPERTY_TYPE_VALUES.includes(d.propertyType))
+        errs.propertyType = "Select a property type"
+      if (!d.erfSize || Number(d.erfSize) <= 0) errs.erfSize = "Required — enter erf/land size in m²"
+      if (d.beds === "" || isNaN(Number(d.beds)) || Number(d.beds) < 0) errs.beds = "Enter number of bedrooms"
+      if (d.baths === "" || isNaN(Number(d.baths)) || Number(d.baths) < 0) errs.baths = "Enter number of bathrooms"
+    }
+    if (s === 1) {
+      const cents = parseInt(d.askingPrice.replace(/\D/g, ""), 10)
+      if (!d.askingPrice.replace(/\D/g, "") || isNaN(cents) || cents <= 0)
+        errs.askingPrice = "Required — enter the asking price"
+    }
+    return errs
+  }
+
+  // Validate current step; merge result with existing errors from other steps
   const validate = (): boolean => {
-    const errs: typeof errors = {}
-    if (step === 0) {
-      if (!data.streetAddress.trim()) errs.streetAddress = "Required"
-      if (!data.suburb.trim()) errs.suburb = "Required"
-      if (!data.city.trim()) errs.city = "Required"
-      if (!data.beds || isNaN(Number(data.beds))) errs.beds = "Enter number of bedrooms"
-      if (!data.baths || isNaN(Number(data.baths))) errs.baths = "Enter number of bathrooms"
-    }
-    if (step === 1) {
-      if (!data.askingPrice.replace(/\D/g, "")) errs.askingPrice = "Required"
-    }
-    setErrors(errs)
-    return Object.keys(errs).length === 0
+    const stepErrs = validateStep(step, data)
+    setErrors((prev) => {
+      // Remove any previous errors that belong to this step, then add the new ones
+      const filtered = Object.fromEntries(
+        Object.entries(prev).filter(([f]) => (FIELD_TO_STEP[f] ?? -1) !== step)
+      ) as Partial<Record<keyof WizardData, string>>
+      return { ...filtered, ...stepErrs }
+    })
+    return Object.keys(stepErrs).length === 0
+  }
+
+  // Full pre-submit validation across all steps
+  const validateAll = (): { errs: Partial<Record<keyof WizardData, string>>; firstStep: number } => {
+    const allErrs = { ...validateStep(0, data), ...validateStep(1, data) }
+    const firstStep = Math.min(
+      ...Object.keys(allErrs).map((f) => FIELD_TO_STEP[f] ?? 99).filter((n) => n < 99)
+    )
+    return { errs: allErrs, firstStep: isFinite(firstStep) ? firstStep : 0 }
   }
 
   const next = () => { if (validate()) setStep((s) => Math.min(s + 1, STEPS.length - 1)) }
@@ -165,19 +201,28 @@ function NewListingContent() {
 
   const submit = async () => {
     setSubmitError("")
+
+    // Full pre-submit validation across all steps
+    const { errs, firstStep } = validateAll()
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs)
+      setStep(firstStep)
+      return
+    }
+
     try {
       const listing = await createListing.mutateAsync({
         data: {
-          streetAddress: data.streetAddress,
+          streetAddress: data.streetAddress || undefined,
           suburb: data.suburb,
           city: data.city,
           province: data.province || "Gauteng",
           propertyType: data.propertyType as any,
-          erfSize: Number(data.erfSize) || 0,
+          erfSize: Number(data.erfSize),
           floorSize: data.floorSize ? Number(data.floorSize) : undefined,
           beds: Number(data.beds),
           baths: Number(data.baths),
-          garages: Number(data.garages),
+          garages: Number(data.garages) || 0,
           askingPrice: parseZarToCents(data.askingPrice),
           monthlyRates: data.monthlyRates ? parseZarToCents(data.monthlyRates) : undefined,
           monthlyLevy: data.monthlyLevy ? parseZarToCents(data.monthlyLevy) : undefined,
@@ -199,7 +244,22 @@ function NewListingContent() {
 
       setLocation(`/listings/${listing.id}/manage`)
     } catch (e: any) {
-      setSubmitError(e?.message ?? "Could not create listing. Please try again.")
+      // Try to extract structured field errors from the 400 response
+      const apiData = (e as any)?.data
+      if (apiData?.fields && typeof apiData.fields === "object") {
+        const backendErrs: Partial<Record<keyof WizardData, string>> = {}
+        let lowestStep = 99
+        for (const [field, reason] of Object.entries(apiData.fields)) {
+          backendErrs[field as keyof WizardData] = reason as string
+          const s = FIELD_TO_STEP[field] ?? 99
+          if (s < lowestStep) lowestStep = s
+        }
+        setErrors(backendErrs)
+        setStep(lowestStep < 99 ? lowestStep : 0)
+        setSubmitError("Some fields need attention — please review the highlighted fields below.")
+      } else {
+        setSubmitError(e?.message ?? "Could not create listing. Please try again.")
+      }
     }
   }
 
@@ -248,7 +308,7 @@ function NewListingContent() {
           {step === 0 && <Step1 data={data} errors={errors} set={set} />}
           {step === 1 && <Step2 data={data} errors={errors} set={set} setFeature={setFeature} />}
           {step === 2 && <Step3 data={data} set={set} photoPreviews={photoPreviews} addPhotos={addPhotos} removePhoto={removePhoto} />}
-          {step === 3 && <Step4 data={data} photoPreviews={photoPreviews} submitError={submitError} isSubmitting={createListing.isPending} />}
+          {step === 3 && <Step4 data={data} photoPreviews={photoPreviews} submitError={submitError} fieldErrors={errors} onGoToStep={setStep} isSubmitting={createListing.isPending} />}
         </CardContent>
       </Card>
 
@@ -322,8 +382,8 @@ function Step1({ data, errors, set }: {
       </Field>
 
       <div className="grid grid-cols-2 gap-4">
-        <Field label="Erf size (m²)">
-          <Input type="number" placeholder="600" value={data.erfSize} onChange={(e) => set("erfSize", e.target.value)} />
+        <Field label="Erf size (m²)" error={errors.erfSize} required>
+          <Input type="number" min={1} placeholder="600" value={data.erfSize} onChange={(e) => set("erfSize", e.target.value)} />
         </Field>
         <Field label="Floor size (m²)">
           <Input type="number" placeholder="180" value={data.floorSize} onChange={(e) => set("floorSize", e.target.value)} />
@@ -494,14 +554,40 @@ function Step3({ data, set, photoPreviews, addPhotos, removePhoto }: {
 
 // ─── Step 4: Review & submit ──────────────────────────────────────────────────
 
-function Step4({ data, photoPreviews, submitError, isSubmitting }: {
+// field name → human-readable label for error display
+const FIELD_LABELS: Partial<Record<string, string>> = {
+  streetAddress: "Street address", suburb: "Suburb", city: "City",
+  propertyType: "Property type", erfSize: "Erf size", floorSize: "Floor size",
+  beds: "Bedrooms", baths: "Bathrooms", garages: "Garages",
+  askingPrice: "Asking price", monthlyRates: "Monthly rates",
+  monthlyLevy: "Monthly levy", maritalStatus: "Marital status",
+  description: "Description",
+}
+
+const FIELD_TO_STEP_LABEL: Record<number, string> = {
+  0: "Property basics", 1: "Pricing & features", 2: "Description & photos",
+}
+
+function Step4({ data, photoPreviews, submitError, fieldErrors, onGoToStep, isSubmitting }: {
   data: WizardData
   photoPreviews: { file: File; url: string }[]
   submitError: string
+  fieldErrors: Partial<Record<keyof WizardData, string>>
+  onGoToStep: (s: number) => void
   isSubmitting: boolean
 }) {
   const selectedFeatures = FEATURE_LIST.filter(({ key }) => data.features[key])
   const propertyTypeLabel = PROPERTY_TYPES.find((t) => t.value === data.propertyType)?.label ?? data.propertyType
+
+  // Group field errors by step (uses module-level FIELD_TO_STEP)
+  const errorsByStep: Record<number, Array<{ field: string; reason: string }>> = {}
+  for (const [field, reason] of Object.entries(fieldErrors)) {
+    if (!reason) continue
+    const s = FIELD_TO_STEP[field] ?? 0
+    if (!errorsByStep[s]) errorsByStep[s] = []
+    errorsByStep[s].push({ field, reason })
+  }
+  const hasFieldErrors = Object.keys(errorsByStep).length > 0
 
   return (
     <>
@@ -509,6 +595,33 @@ function Step4({ data, photoPreviews, submitError, isSubmitting }: {
       <p className="text-sm text-muted-foreground">
         Your listing will be saved as a <strong>Draft</strong>. You can complete compliance documents and go live from the management page.
       </p>
+
+      {/* Field-level error summary */}
+      {hasFieldErrors && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 space-y-3">
+          <p className="text-sm font-semibold text-destructive">
+            Please fix the following before submitting:
+          </p>
+          {Object.entries(errorsByStep).sort(([a], [b]) => Number(a) - Number(b)).map(([stepIdx, errs]) => (
+            <div key={stepIdx}>
+              <button
+                type="button"
+                onClick={() => onGoToStep(Number(stepIdx))}
+                className="text-xs font-bold text-primary underline underline-offset-2 mb-1 block hover:text-primary/80"
+              >
+                Step {Number(stepIdx) + 1}: {FIELD_TO_STEP_LABEL[Number(stepIdx)]} →
+              </button>
+              <ul className="space-y-0.5 pl-3">
+                {errs.map(({ field, reason }) => (
+                  <li key={field} className="text-xs text-destructive">
+                    <span className="font-medium">{FIELD_LABELS[field] ?? field}:</span> {reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="space-y-4 bg-muted/40 rounded-xl p-4">
         <ReviewRow label="Address" value={`${data.streetAddress}, ${data.suburb}, ${data.city}`} />
@@ -528,7 +641,7 @@ function Step4({ data, photoPreviews, submitError, isSubmitting }: {
         <ReviewRow label="Photos queued" value={`${photoPreviews.length} photo${photoPreviews.length !== 1 ? "s" : ""} will be uploaded`} />
       </div>
 
-      {submitError && (
+      {submitError && !hasFieldErrors && (
         <div className="p-3 rounded-lg bg-destructive/10 text-destructive text-sm">
           {submitError}
         </div>

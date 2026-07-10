@@ -90,8 +90,28 @@ router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<voi
     propertyType, erfSize, floorSize, beds, baths, garages, askingPrice,
     monthlyLevy, monthlyRates, description, features, maritalStatus, isSectionalTitle } = req.body;
 
-  if (!suburb || !city || !propertyType || !erfSize || !beds || baths === undefined || !askingPrice) {
-    res.status(400).json({ error: "Missing required listing fields" });
+  const VALID_PROPERTY_TYPES = ["freehold","sectional_title","estate","smallholding","cluster","townhouse"];
+  const VALID_MARITAL_STATUSES = ["single","married_anc","married_cop","married_accrual","divorced","widowed"];
+
+  type FieldErrors = Record<string, string>;
+  const fieldErrors: FieldErrors = {};
+
+  if (!suburb || !String(suburb).trim()) fieldErrors.suburb = "Required";
+  if (!city || !String(city).trim()) fieldErrors.city = "Required";
+  if (!propertyType) fieldErrors.propertyType = "Required";
+  else if (!VALID_PROPERTY_TYPES.includes(propertyType)) fieldErrors.propertyType = `Must be one of: ${VALID_PROPERTY_TYPES.join(", ")}`;
+  if (!erfSize && erfSize !== 0) fieldErrors.erfSize = "Required";
+  else if (isNaN(Number(erfSize)) || Number(erfSize) <= 0) fieldErrors.erfSize = "Must be a positive number";
+  if (!beds && beds !== 0) fieldErrors.beds = "Required";
+  else if (isNaN(Number(beds)) || Number(beds) < 0) fieldErrors.beds = "Must be a non-negative number";
+  if (baths === undefined || baths === null || baths === "") fieldErrors.baths = "Required";
+  else if (isNaN(Number(baths)) || Number(baths) < 0) fieldErrors.baths = "Must be a non-negative number";
+  if (!askingPrice && askingPrice !== 0) fieldErrors.askingPrice = "Required";
+  else if (isNaN(Number(askingPrice)) || Number(askingPrice) <= 0) fieldErrors.askingPrice = "Must be greater than zero";
+  if (maritalStatus && !VALID_MARITAL_STATUSES.includes(maritalStatus)) fieldErrors.maritalStatus = `Must be one of: ${VALID_MARITAL_STATUSES.join(", ")}`;
+
+  if (Object.keys(fieldErrors).length > 0) {
+    res.status(400).json({ error: "Validation failed", fields: fieldErrors });
     return;
   }
 
