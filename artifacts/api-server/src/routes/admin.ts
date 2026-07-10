@@ -175,8 +175,17 @@ router.patch("/admin/cases/:caseId/health", requireAuth, requireAdmin, async (re
 // ─── POST /admin/escalation-chaser ────────────────────────────────────────────
 // Triggers the global SLA escalation chaser immediately on demand.
 // Returns a count of cases with overdue tasks that were evaluated.
+// An in-memory lock prevents concurrent runs — a second POST while one is
+// in-flight returns 409 immediately.
+
+let escalationChaserRunning = false;
 
 router.post("/admin/escalation-chaser", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  if (escalationChaserRunning) {
+    res.status(409).json({ error: "Escalation chaser is already running. Please wait for it to finish." });
+    return;
+  }
+  escalationChaserRunning = true;
   try {
     // Count active cases with overdue tasks before running, so we can report
     const beforeCounts = qrows(await db.execute(sql`
@@ -218,6 +227,8 @@ router.post("/admin/escalation-chaser", requireAuth, requireAdmin, async (req: A
   } catch (err) {
     console.error("Escalation chaser trigger error:", err);
     res.status(500).json({ error: "Failed to run escalation chaser" });
+  } finally {
+    escalationChaserRunning = false;
   }
 });
 
