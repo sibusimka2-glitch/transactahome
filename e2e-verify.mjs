@@ -477,6 +477,24 @@ console.log("========================================\n");
 const { execSync } = await import("child_process");
 execSync("touch /tmp/e2e-start-marker");
 
+// ─── Reseed database so each run starts from a known-clean state ──────────────
+console.log("🌱 Reseeding database for clean run…");
+try {
+  execSync("pnpm --filter @workspace/api-server run seed 2>&1", {
+    cwd: "/home/runner/workspace",
+    encoding: "utf8",
+    stdio: "pipe",
+  });
+  console.log("   ✅ Database reseeded successfully\n");
+} catch (e) {
+  console.error("   ❌ Seed failed — aborting E2E run");
+  console.error(e.stdout ?? e.message);
+  process.exit(1);
+}
+
+// Brief pause to allow the API server to notice any schema changes applied by seed
+await new Promise(r => setTimeout(r, 1000));
+
 try {
   await runPathA();
   await runPathB();
@@ -485,10 +503,15 @@ try {
   failed++;
 }
 
-// TypeScript check (already verified clean at task start)
+// TypeScript check — rebuild lib/db first so project-reference .d.ts files are fresh
 console.log("\n═══════════════════════════════════════");
 console.log("TypeScript Clean Check");
 console.log("═══════════════════════════════════════");
+try {
+  execSync("npx tsc --build lib/db 2>&1", { cwd: "/home/runner/workspace", encoding: "utf8" });
+} catch (e) {
+  console.log("  ⚠️  lib/db rebuild warning:", e.stdout ?? e.message);
+}
 try {
   execSync("pnpm --filter @workspace/api-server run typecheck 2>&1", { cwd: "/home/runner/workspace", encoding: "utf8" });
   check("tsc --noEmit api-server", true);
