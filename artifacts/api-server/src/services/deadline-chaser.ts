@@ -12,6 +12,20 @@ import { eq, and, sql } from "drizzle-orm";
 
 const WARN_DAYS_BEFORE = 2;
 
+/**
+ * Deduplication windows for escalation notifications.
+ * Tune these to match the chaser schedule — keeping windows longer than the
+ * chaser interval prevents users from receiving the same alert on every run.
+ */
+const DEDUP_WINDOWS = {
+  /** How long before re-sending a 1× SLA reminder to the responsible party. */
+  responsiblePartyReminder: "24 hours",
+  /** How long before re-sending a 1.5× counterparty "at risk" notification. */
+  counterpartyAtRisk: "48 hours",
+  /** How long before re-sending an orphaned-case alert to admins. */
+  adminOrphanAlert: "24 hours",
+} as const;
+
 export interface DeadlineWarning {
   taskId: string;
   taskTitle: string;
@@ -135,7 +149,7 @@ export async function runGlobalEscalationChaser(): Promise<void> {
               WHERE user_id = ${admin.id}
                 AND case_id = ${task.case_id}
                 AND title = 'Orphaned case: no parties found'
-                AND created_at > NOW() - INTERVAL '24 hours'
+                AND created_at > NOW() - ${DEDUP_WINDOWS.adminOrphanAlert}::interval
               LIMIT 1
             `));
             if (alreadyNotified.length === 0) {
@@ -161,7 +175,7 @@ export async function runGlobalEscalationChaser(): Promise<void> {
           WHERE user_id = ${responsible.user_id}
             AND case_id = ${task.case_id}
             AND title = ${'SLA reminder: ' + task.title}
-            AND created_at > NOW() - INTERVAL '24 hours'
+            AND created_at > NOW() - ${DEDUP_WINDOWS.responsiblePartyReminder}::interval
           LIMIT 1
         `));
         if (already.length === 0) {
@@ -189,7 +203,7 @@ export async function runGlobalEscalationChaser(): Promise<void> {
               WHERE user_id = ${cp.user_id}
                 AND case_id = ${task.case_id}
                 AND title LIKE 'Transaction at risk%'
-                AND created_at > NOW() - INTERVAL '48 hours'
+                AND created_at > NOW() - ${DEDUP_WINDOWS.counterpartyAtRisk}::interval
               LIMIT 1
             `));
             if (already.length === 0) {
