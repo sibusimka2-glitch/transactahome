@@ -41,6 +41,19 @@ async function login(email, password = "Password1!") {
   return res.data.token ?? null;
 }
 
+/**
+ * Polls fn() every intervalMs until it returns truthy or timeoutMs elapses.
+ * Returns true if fn() succeeded within the timeout, false otherwise.
+ */
+async function pollUntil(fn, timeoutMs = 10000, intervalMs = 500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await fn()) return true;
+    await new Promise(r => setTimeout(r, intervalMs));
+  }
+  return false;
+}
+
 async function registerFreshBuyer(suffix = "") {
   console.log("\n📋 Registering fresh buyer account…");
   const email = `fresh.buyer.${Date.now()}${suffix}@test.dev`;
@@ -62,8 +75,14 @@ async function registerFreshBuyer(suffix = "") {
     selfieFileKey: "mock-selfie.jpg",
   }, token);
   check("Verification submitted", verRes.status === 200, JSON.stringify(verRes.data));
-  // Wait for mock auto-approval (3s delay in backend)
-  await new Promise(r => setTimeout(r, 4000));
+  // Poll until mock auto-approval updates verificationTier (up to 10 s)
+  console.log("   ⏳ Polling for identity verification approval…");
+  const verified = await pollUntil(async () => {
+    const me = await api("GET", "/api/users/me", null, token);
+    const tier = me.data?.verificationTier;
+    return tier != null && tier !== "unverified" && tier !== 0;
+  }, 10000, 500);
+  if (!verified) console.log("   ⚠️  Verification tier not updated within 10 s — proceeding anyway");
   return { token, userId: res.data.user?.id, email };
 }
 
@@ -193,9 +212,13 @@ async function runPathA() {
   check("POST /bond/apply 202", bondRes.status === 202, JSON.stringify(bondRes.data));
   check("lenderCount > 0", (bondRes.data?.lenderCount ?? 0) > 0);
 
-  // Wait for lenders to respond (fan-out is async)
-  console.log("   ⏳ Waiting for lender responses…");
-  await new Promise(r => setTimeout(r, 3000));
+  // Poll until all lender responses arrive (fan-out is async)
+  console.log("   ⏳ Polling for lender responses…");
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    return total > 0 && (s.data?.offers?.length ?? 0) >= total;
+  }, 10000, 500);
 
   // Step 14: Check lender offers
   console.log("\n📋 Step 14: Check lender offer marketplace…");
@@ -236,7 +259,11 @@ async function runPathA() {
 
   // Step 18: Check clearances auto-fired
   console.log("\n📋 Step 18: Verify municipality clearance request…");
-  await new Promise(r => setTimeout(r, 2000)); // let async clearance insert settle
+  // Poll until the async clearance insert is visible (up to 10 s)
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/clearances`, null, SELLER_TOKEN);
+    return (s.data?.length ?? 0) > 0;
+  }, 10000, 500);
   const clearRes = await api("GET", `/api/cases/${caseId}/clearances`, null, SELLER_TOKEN);
   check("GET /clearances 200", clearRes.status === 200, JSON.stringify(clearRes.data));
   check("Municipality clearance auto-created", (clearRes.data?.length ?? 0) > 0);
@@ -388,8 +415,12 @@ async function runPathB() {
   }, buyer.token);
   check("POST /bond/apply (B) 202", bondRes.status === 202, JSON.stringify(bondRes.data));
 
-  console.log("   ⏳ Waiting for lender responses (all should decline)…");
-  await new Promise(r => setTimeout(r, 3000));
+  console.log("   ⏳ Polling for lender responses (all should decline)…");
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    return total > 0 && (s.data?.offers?.length ?? 0) >= total;
+  }, 10000, 500);
 
   const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
   check("GET /bond (B) 200", bondStatus.status === 200);
