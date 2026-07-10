@@ -295,9 +295,33 @@ function SellerDashboardContent() {
             </Card>
           ) : (
             <div className="space-y-4">
-              {myListings.map((listing) => (
+              {myListings.filter(l => l.status !== "sold").map((listing) => (
                 <ListingCard key={listing.id} listing={listing} />
               ))}
+              {myListings.filter(l => l.status === "sold").length > 0 && (
+                <div className="mt-6 space-y-3">
+                  <h3 className="text-base font-bold flex items-center gap-2 text-muted-foreground">
+                    <CheckCircle2 className="h-4 w-4 text-green-600" />
+                    Completed Sales
+                  </h3>
+                  {myListings.filter(l => l.status === "sold").map(listing => (
+                    <Card key={listing.id} className="overflow-hidden border-green-200 bg-green-50/30">
+                      <div className="flex items-center gap-3 p-4">
+                        <div className="w-16 h-12 rounded bg-muted shrink-0 overflow-hidden">
+                          {listing.coverPhotoUrl
+                            ? <img src={listing.coverPhotoUrl} alt="" className="w-full h-full object-cover" />
+                            : <div className="w-full h-full flex items-center justify-center"><Home className="h-4 w-4 text-muted-foreground/30" /></div>}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="font-semibold text-sm">{listing.suburb}, {listing.city}</p>
+                          <p className="text-xs text-muted-foreground">{centsToZar(listing.askingPrice)}</p>
+                        </div>
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-green-100 text-green-800 font-semibold shrink-0">Sold</span>
+                      </div>
+                    </Card>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

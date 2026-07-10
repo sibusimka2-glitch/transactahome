@@ -1,11 +1,11 @@
+import { useState, useEffect } from "react"
 import { Link } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import { useGetCases } from "@workspace/api-client-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { Loader2, Briefcase, FileText, Clock, CheckCircle2, ArrowRight } from "lucide-react"
+import { Loader2, Briefcase, FileText, Clock, CheckCircle2, ArrowRight, Flag, AlertTriangle } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 const STAGE_LABELS: Record<string, string> = {
@@ -50,6 +50,70 @@ function StageBadge({ stage }: { stage: string }) {
     <span className={cn("px-2 py-0.5 rounded-full text-xs font-semibold", colors[stage] ?? "bg-muted text-muted-foreground")}>
       {STAGE_LABELS[stage] ?? stage}
     </span>
+  )
+}
+
+// ─── Issues queue ─────────────────────────────────────────────────────────────
+
+function IssuesQueue({ cases }: { cases: any[] }) {
+  const [allIssues, setAllIssues] = useState<Array<{ issue: any; caseSuburb: string; caseId: string }>>([])
+  const [loading, setLoading] = useState(true)
+
+  useEffect(() => {
+    if (cases.length === 0) { setLoading(false); return }
+    const token = localStorage.getItem("transactahome_token")
+    const headers = { Authorization: `Bearer ${token}` }
+    Promise.all(
+      cases.map(async (c: any) => {
+        try {
+          const res = await fetch(`/api/cases/${c.id}/issues`, { headers })
+          if (!res.ok) return []
+          const issues = await res.json()
+          return issues.filter((i: any) => i.status === "open").map((issue: any) => ({
+            issue, caseSuburb: c.listingSuburb ?? "Property", caseId: c.id,
+          }))
+        } catch { return [] }
+      })
+    ).then(results => {
+      setAllIssues(results.flat())
+      setLoading(false)
+    })
+  }, [cases.length])
+
+  if (loading || allIssues.length === 0) return null
+
+  return (
+    <Card className="mt-6">
+      <CardHeader className="pb-3">
+        <CardTitle className="text-base flex items-center gap-2">
+          <Flag className="h-4 w-4 text-amber-500" />
+          Open Issues
+          <span className="text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">{allIssues.length}</span>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <div className="space-y-2">
+          {allIssues.map(({ issue, caseSuburb, caseId }) => (
+            <div key={issue.id}
+              className="flex items-start gap-3 p-3 rounded-lg border border-amber-200 bg-amber-50/50 hover:bg-amber-50 transition-colors cursor-pointer"
+              onClick={() => { window.location.href = `/cases/${caseId}` }}>
+              <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-medium text-sm">{issue.title}</span>
+                  <span className="text-xs text-muted-foreground">{caseSuburb}</span>
+                </div>
+                {issue.description && <p className="text-xs text-muted-foreground mt-0.5 truncate">{issue.description}</p>}
+                <p className="text-[10px] text-amber-600 mt-0.5">
+                  {issue.raisedByName} · {new Date(issue.createdAt).toLocaleDateString("en-ZA")}
+                </p>
+              </div>
+              <ArrowRight className="h-4 w-4 text-muted-foreground shrink-0" />
+            </div>
+          ))}
+        </div>
+      </CardContent>
+    </Card>
   )
 }
 
@@ -131,6 +195,15 @@ function ProDashboardContent() {
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-medium text-sm">{c.listingSuburb || "Property"}</span>
                       <StageBadge stage={c.stage} />
+                      {c.healthStatus && c.healthStatus !== "on_track" && (
+                        <span className={cn(
+                          "px-2 py-0.5 rounded-full text-xs font-semibold flex items-center gap-1",
+                          c.healthStatus === "stalled" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
+                        )}>
+                          <AlertTriangle className="h-3 w-3" />
+                          {c.healthStatus === "stalled" ? "Stalled" : "At Risk"}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-3 mt-0.5 text-xs text-muted-foreground">
                       <span>{fmt(c.offerPrice ?? 0)}</span>
@@ -157,6 +230,9 @@ function ProDashboardContent() {
           )}
         </CardContent>
       </Card>
+
+      {/* Issues queue */}
+      {!isLoading && <IssuesQueue cases={activeCases} />}
     </div>
   )
 }

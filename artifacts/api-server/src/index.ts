@@ -1,6 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { ensureTables } from "./lib/ensure-tables";
+import { runGlobalEscalationChaser } from "./services/deadline-chaser";
 
 const rawPort = process.env["PORT"];
 
@@ -28,4 +29,7 @@ app.listen(port, (err) => {
   }
 
   logger.info({ port }, "Server listening");
+
+  // Run global SLA escalation chaser every 5 minutes
+  setInterval(() => runGlobalEscalationChaser().catch(err => logger.warn({ err }, "Escalation chaser error")), 5 * 60 * 1000);
 });

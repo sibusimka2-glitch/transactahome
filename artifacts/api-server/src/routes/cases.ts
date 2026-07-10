@@ -39,6 +39,7 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
     isBlocked,
     blockedReason: isBlocked ? "Waiting for prerequisite tasks to be completed" : null,
     createdAt: t.createdAt.toISOString(),
+    targetDays: (t as any).targetDays ?? (t as any).target_days ?? null,
   };
 }
 
@@ -70,6 +71,7 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
       myRole: myParty[0]?.role ?? req.userRole ?? "buyer",
       pendingTaskCount: Number(pendingTasks[0]?.count ?? 0),
       bondApplicationStatus: (c as any).bondApplicationStatus ?? "not_started",
+      healthStatus: (c as any).healthStatus ?? (c as any).health_status ?? "on_track",
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
     };
@@ -111,6 +113,8 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
     status: txCase.status,
     stage: txCase.stage,
     bondApplicationStatus: (txCase as any).bondApplicationStatus ?? "not_started",
+    healthStatus: (txCase as any).healthStatus ?? (txCase as any).health_status ?? "on_track",
+    suspensiveDeadline: (txCase as any).suspensiveDeadline ?? (txCase as any).suspensive_deadline ?? null,
     parties: parties.map(p => ({
       role: p.role, userId: p.userId ?? null, name: p.name,
       email: p.email ?? null, status: p.status,
@@ -529,33 +533,31 @@ async function createStageTasks(caseId: string, nextStage: string) {
   const templates = STAGE_TASKS[nextStage] ?? [];
   if (templates.length === 0) return 0;
 
-  // First pass: insert all tasks without dependsOn
-  const insertedTasks = await db.insert(caseTasksTable).values(
-    templates.map(t => ({
-      caseId,
-      title: t.title,
-      assignedRole: t.assignedRole,
-      lane: t.lane as any,
-      description: t.description,
-      status: "pending" as const,
-      dependsOn: [],
-      dueDate: t.daysUntilDue ? new Date(Date.now() + t.daysUntilDue * 86400000) : null,
-    }))
-  ).returning();
+  // Use raw SQL to include target_days (not in Drizzle schema)
+  const insertedIds: { id: string; title: string }[] = [];
+  for (const t of templates) {
+    const id = crypto.randomUUID();
+    const dueDate = t.daysUntilDue ? new Date(Date.now() + t.daysUntilDue * 86400000).toISOString() : null;
+    await db.execute(sql`
+      INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, due_date, target_days)
+      VALUES (${id}, ${caseId}, ${t.title}, ${t.assignedRole}, ${t.lane}, ${t.description},
+        'pending', '{}', ${dueDate}::timestamptz, ${t.daysUntilDue ?? null})
+    `);
+    insertedIds.push({ id, title: t.title });
+  }
 
   // Second pass: update dependsOn by resolving title → ID
-  const titleToId = Object.fromEntries(insertedTasks.map(t => [t.title, t.id]));
-  await Promise.all(
-    templates.map((template, i) => {
-      const deps = (template.dependsOnTitles ?? [])
-        .map(title => titleToId[title])
-        .filter(Boolean);
-      if (deps.length === 0) return Promise.resolve();
-      return db.update(caseTasksTable)
-        .set({ dependsOn: deps })
-        .where(eq(caseTasksTable.id, insertedTasks[i].id));
-    })
-  );
+  const titleToId = Object.fromEntries(insertedIds.map(t => [t.title, t.id]));
+  for (let i = 0; i < templates.length; i++) {
+    const deps = (templates[i].dependsOnTitles ?? [])
+      .map(title => titleToId[title])
+      .filter(Boolean);
+    if (deps.length === 0) continue;
+    await db.execute(sql`
+      UPDATE case_tasks SET depends_on = ${deps}::text[]
+      WHERE id = ${insertedIds[i].id}
+    `);
+  }
 
   return templates.length;
 }
@@ -588,6 +590,99 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
   }
 
   await db.update(casesTable).set({ stage: nextStage as any }).where(eq(casesTable.id, caseId));
+
+  // ─── Stage-specific side effects ─────────────────────────────────────────────
+
+  if (nextStage === "signed") {
+    // Set suspensive deadline: 14 days from today
+    const suspDeadline = new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0];
+    await db.execute(sql`UPDATE cases SET suspensive_deadline = ${suspDeadline}::date WHERE id = ${caseId}`);
+  }
+
+  if (nextStage === "compliance_clearances") {
+    // Auto-trigger rates clearance from municipality
+    const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, txCase.listingId));
+    const [reqUser] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!));
+    const providerResp = await municipalityProvider.requestFigures({
+      caseId,
+      clearanceType: "rates",
+      propertyAddress: (listing as any)?.streetAddress ?? listing?.suburb ?? "Property",
+      municipality: listing?.city ?? "Municipality",
+      ownerName: reqUser ? `${reqUser.firstName} ${reqUser.lastName}` : "Owner",
+    });
+    const ratesReqId = `cr-${Date.now()}-rates`;
+    await db.execute(sql`
+      INSERT INTO clearance_requests (id, case_id, clearance_type, status, municipality_reference, notes)
+      VALUES (${ratesReqId}, ${caseId}, 'rates', 'requested', ${providerResp.reference}, ${providerResp.message})
+      ON CONFLICT DO NOTHING
+    `);
+    // Schedule mock figures arrival
+    setTimeout(async () => {
+      try {
+        const figures = providerResp.estimatedFigures ?? 600000;
+        await db.execute(sql`
+          UPDATE clearance_requests
+          SET status = 'figures_received', figures_amount = ${figures},
+              figures_received_at = NOW(), updated_at = NOW()
+          WHERE id = ${ratesReqId}
+        `);
+        // Create attorney review task
+        const reviewTaskId = crypto.randomUUID();
+        await db.execute(sql`
+          INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, target_days)
+          VALUES (${reviewTaskId}, ${caseId}, 'Review rates clearance figures from municipality',
+            'transfer_attorney', 'transfer_attorney',
+            ${`Rates figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received. Review and confirm payment.`},
+            'pending', '{}', 3)
+          ON CONFLICT DO NOTHING
+        `);
+        // Notify transfer attorney
+        const [taParty] = qrows(await db.execute(sql`
+          SELECT * FROM case_parties
+          WHERE case_id = ${caseId} AND role = 'transfer_attorney' AND user_id IS NOT NULL
+        `));
+        if (taParty?.user_id) {
+          await db.execute(sql`
+            INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
+            VALUES (gen_random_uuid()::text, ${taParty.user_id}, 'milestone',
+              'Rates clearance figures received',
+              ${`Figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received. Please review and proceed.`},
+              ${caseId}, ${'/cases/' + caseId})
+          `);
+        }
+      } catch (e) { console.error("Auto-clearance routing error:", e); }
+    }, providerResp.responseDelayMs);
+  }
+
+  if (nextStage === "attorneys_appointed") {
+    // Notify seller to invite transfer attorney if slot is empty
+    const [existingTA] = qrows(await db.execute(sql`
+      SELECT id FROM case_parties WHERE case_id = ${caseId} AND role = 'transfer_attorney'
+    `));
+    if (!existingTA) {
+      const [sellerParty] = await db.select().from(casePartiesTable).where(
+        and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.role, "seller" as any))
+      );
+      if (sellerParty?.userId) {
+        await db.insert(notificationsTable).values({
+          userId: sellerParty.userId,
+          type: "milestone",
+          title: "Invite your transfer attorney",
+          message: "The OTP has been signed. Please invite your transfer attorney to the case to begin the transfer process.",
+          caseId, actionUrl: `/cases/${caseId}`,
+        });
+      }
+    }
+  }
+
+  if (nextStage === "closed") {
+    // Mark listing as sold
+    await db.update(listingsTable).set({ status: "sold" as any }).where(eq(listingsTable.id, txCase.listingId));
+    // Mark case as closed
+    await db.update(casesTable).set({ status: "closed" }).where(eq(casesTable.id, caseId));
+  }
+
+  // ─── End stage-specific side effects ─────────────────────────────────────────
 
   await db.insert(auditEventsTable).values({
     caseId, eventType: "stage_advanced",
@@ -701,6 +796,163 @@ router.post("/cases/:caseId/regress-stage", requireAuth, async (req: AuthRequest
     stage: previousStage,
     rejectionNote: note,
     message: `Case regressed to ${previousStage.replace(/_/g, " ")}. All affected tasks have been reopened.`,
+  });
+});
+
+// ─── POST /cases/:caseId/lapse — OTP lapse on suspensive condition failure ─────
+
+// Stages in which an OTP lapse is legally and logically valid (suspensive condition failure window)
+const LAPSE_ELIGIBLE_STAGES = new Set(["signed", "suspensive_conditions", "bond_application"]);
+
+router.post("/cases/:caseId/lapse", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId));
+  if (!txCase) { res.status(404).json({ error: "Case not found" }); return; }
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  const myRole = party?.role ?? req.userRole ?? "";
+  if (!["buyer", "seller", "admin"].includes(myRole)) {
+    res.status(403).json({ error: "Only the buyer or seller can lapse a case" }); return;
+  }
+
+  // Idempotency: already cancelled → return success without re-mutating
+  if (txCase.status === "cancelled") {
+    res.json({ caseId, status: "cancelled", message: "Case was already lapsed.", alreadyCancelled: true });
+    return;
+  }
+
+  // Guard: case must be active
+  if (txCase.status !== "active") {
+    res.status(409).json({
+      error: `Case cannot be lapsed because its status is '${txCase.status}'.`,
+      allowedStatuses: ["active"],
+    });
+    return;
+  }
+
+  // Guard: stage must be within the suspensive-condition failure window
+  if (!LAPSE_ELIGIBLE_STAGES.has(txCase.stage)) {
+    res.status(409).json({
+      error: `Case cannot be lapsed at stage '${txCase.stage}'. Lapse is only permitted during the suspensive condition window (signed, suspensive_conditions, bond_application).`,
+      eligibleStages: [...LAPSE_ELIGIBLE_STAGES],
+      currentStage: txCase.stage,
+    });
+    return;
+  }
+
+  // Mark case as cancelled
+  await db.execute(sql`
+    UPDATE cases SET status = 'cancelled', health_status = 'stalled', updated_at = NOW()
+    WHERE id = ${caseId} AND status = 'active'
+  `);
+
+  // Reset listing to live
+  await db.update(listingsTable).set({ status: "live" as any }).where(eq(listingsTable.id, txCase.listingId));
+
+  // Create deposit refund task
+  const refundTaskId = crypto.randomUUID();
+  await db.execute(sql`
+    INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, target_days)
+    VALUES (${refundTaskId}, ${caseId}, 'Process deposit refund to buyer',
+      'seller', 'seller',
+      'The OTP has lapsed due to suspensive condition failure. Arrange refund of buyer deposit held in trust.',
+      'pending', '{}', 7)
+  `);
+
+  // Write audit event
+  await db.insert(auditEventsTable).values({
+    caseId, eventType: "case_lapsed",
+    description: "Case lapsed: suspensive condition not met. OTP cancelled. Listing returned to live market.",
+    milestone: true, stage: txCase.stage, createdBy: req.userId!,
+  });
+
+  // Notify all parties
+  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
+  const toNotify = parties.filter(p => p.userId);
+  if (toNotify.length > 0) {
+    await db.insert(notificationsTable).values(
+      toNotify.map(p => ({
+        userId: p.userId!,
+        type: "milestone" as const,
+        title: "Transaction lapsed",
+        message: "The Offer to Purchase has lapsed. The suspensive condition was not met. The deposit will be refunded and the listing returns to the live market.",
+        caseId,
+        actionUrl: `/cases/${caseId}`,
+      }))
+    );
+  }
+
+  res.json({
+    caseId, status: "cancelled",
+    message: "Case lapsed. Listing returned to market. Deposit refund task created.",
+  });
+});
+
+// ─── GET /cases/:caseId/issues ────────────────────────────────────────────────
+
+router.get("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  const issues = qrows(await db.execute(sql`
+    SELECT ci.*, u.first_name, u.last_name FROM case_issues ci
+    LEFT JOIN users u ON ci.raised_by_user_id = u.id
+    WHERE ci.case_id = ${caseId}
+    ORDER BY ci.created_at DESC
+  `));
+
+  res.json(issues.map((i: any) => ({
+    id: i.id, caseId: i.case_id, title: i.title, description: i.description,
+    status: i.status, raisedByUserId: i.raised_by_user_id,
+    raisedByName: i.first_name ? `${i.first_name} ${i.last_name}` : null,
+    createdAt: i.created_at, updatedAt: i.updated_at,
+  })));
+});
+
+// ─── POST /cases/:caseId/issues ───────────────────────────────────────────────
+
+router.post("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  const { title, description } = req.body;
+  if (!title?.trim()) { res.status(400).json({ error: "title is required" }); return; }
+
+  const issueId = `issue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  await db.execute(sql`
+    INSERT INTO case_issues (id, case_id, raised_by_user_id, title, description, status)
+    VALUES (${issueId}, ${caseId}, ${req.userId!}, ${title.trim()}, ${description ?? null}, 'open')
+  `);
+
+  await db.insert(auditEventsTable).values({
+    caseId, eventType: "issue_raised",
+    description: `Issue raised: ${title.trim()}`,
+    milestone: false, createdBy: req.userId!,
+  });
+
+  // Notify all other parties
+  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
+  const toNotify = parties.filter(p => p.userId && p.userId !== req.userId);
+  if (toNotify.length > 0) {
+    await db.insert(notificationsTable).values(
+      toNotify.map(p => ({
+        userId: p.userId!,
+        type: "milestone" as const,
+        title: `Issue raised: ${title.trim()}`,
+        message: description ?? "A new issue has been flagged on this transaction. Please review.",
+        caseId,
+        actionUrl: `/cases/${caseId}`,
+      }))
+    );
+  }
+
+  res.status(201).json({
+    id: issueId, caseId, title: title.trim(),
+    description: description ?? null, status: "open",
   });
 });
 

@@ -69,4 +69,36 @@ export async function ensureTables(): Promise<void> {
     ALTER TABLE clearance_requests
     ADD COLUMN IF NOT EXISTS certificate_file_key TEXT
   `);
+
+  // Add bond_application_status (used by routes via raw SQL)
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS bond_application_status TEXT NOT NULL DEFAULT 'not_started'
+  `);
+
+  // Add health_status and suspensive_deadline to cases
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS health_status TEXT NOT NULL DEFAULT 'on_track'
+  `);
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS suspensive_deadline DATE
+  `);
+
+  // Add target_days to case_tasks
+  await db.execute(sql`
+    ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS target_days INTEGER
+  `);
+
+  // Create case_issues table
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS case_issues (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      raised_by_user_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
 }

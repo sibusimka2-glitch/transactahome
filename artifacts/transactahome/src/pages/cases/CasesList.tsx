@@ -5,7 +5,7 @@ import { useGetCases } from "@workspace/api-client-react"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Home, ArrowRight, Loader2, FileText, Clock } from "lucide-react"
+import { Home, ArrowRight, Loader2, FileText, Clock, AlertTriangle } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 const STAGE_LABELS: Record<string, string> = {
@@ -108,6 +108,15 @@ function CasesListContent() {
                           </p>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
+                          {(c as any).healthStatus && (c as any).healthStatus !== "on_track" && (
+                            <span className={cn(
+                              "px-2 py-0.5 rounded-full text-xs font-semibold flex items-center gap-1",
+                              (c as any).healthStatus === "stalled" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
+                            )}>
+                              <AlertTriangle className="h-3 w-3" />
+                              {(c as any).healthStatus === "stalled" ? "Stalled" : "At Risk"}
+                            </span>
+                          )}
                           <span className={cn("px-2.5 py-1 rounded-full text-xs font-semibold", STAGE_COLOR[c.stage ?? ""] ?? "bg-muted text-muted-foreground")}>
                             {STAGE_LABELS[c.stage ?? ""] ?? c.stage}
                           </span>

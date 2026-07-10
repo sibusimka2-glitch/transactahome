@@ -149,6 +149,22 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
 
   const offersPending = LENDER_PROVIDERS.length - rawOffers.length;
 
+  // Compute recommendation: best approved offer by rate then monthly payment
+  const approvedOffers = rawOffers.filter((o: any) => o.status === "approved_in_principle");
+  let recommendedId: string | null = null;
+  let recommendedReason: string | null = null;
+  if (approvedOffers.length > 0) {
+    const sorted = [...approvedOffers].sort((a: any, b: any) => {
+      const rA = a.interest_rate ? Number(a.interest_rate) : 99;
+      const rB = b.interest_rate ? Number(b.interest_rate) : 99;
+      if (rA !== rB) return rA - rB;
+      return (a.monthly_payment ?? 0) - (b.monthly_payment ?? 0);
+    });
+    recommendedId = sorted[0].id;
+    const allSameRate = sorted.every((o: any) => Number(o.interest_rate) === Number(sorted[0].interest_rate));
+    recommendedReason = allSameRate ? "Lowest monthly instalment" : "Lowest effective rate";
+  }
+
   res.json({
     application: {
       id: application.id,
@@ -162,7 +178,7 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
       termMonths: application.term_months,
       submittedAt: application.created_at,
     },
-    offers: rawOffers.map(o => ({
+    offers: rawOffers.map((o: any) => ({
       id: o.id, lenderCode: o.lender_code, lenderName: o.lender_name,
       status: o.status, approvedAmount: o.approved_amount,
       interestRate: o.interest_rate ? Number(o.interest_rate) : null,
@@ -171,6 +187,8 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
       buyerAccepted: o.buyer_accepted, createdAt: o.created_at,
     })),
     rankedOffers: ranked.map((o: any) => o.lender_code ?? o.lenderCode),
+    recommendedId,
+    recommendedReason,
     pendingResponses: offersPending,
     totalLenders: LENDER_PROVIDERS.length,
   });

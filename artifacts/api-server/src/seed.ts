@@ -33,6 +33,7 @@ import {
 } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { getComplianceItemsForListing } from "./lib/compliance-items";
+import { ensureTables } from "./lib/ensure-tables";
 
 const ZAR = (rands: number) => Math.round(rands * 100); // store as cents
 
@@ -636,9 +637,97 @@ async function seedActiveCase(
   return txCase;
 }
 
+// ─── SECOND CASE (registration stage — near closing) ──────────────────────────
+async function seedSecondCase(
+  buyer1Id: string,
+  seller2Id: string,
+  attorney1Id: string,
+  listings: Awaited<ReturnType<typeof seedListings>>
+) {
+  console.log("⚖️  Seeding second transaction case (registration stage)…");
+
+  // Use seller2's first listing that is live
+  const listing = listings.find(l => l.sellerId === seller2Id && l.status === "live") ?? listings[5];
+
+  const [offer] = await db.insert(offersTable).values({
+    listingId: listing.id,
+    buyerId: buyer1Id,
+    sellerId: seller2Id,
+    version: 1,
+    status: "signed_seller",
+    offerPrice: ZAR(1_950_000),
+    depositAmount: ZAR(195_000),
+    financeType: "bond",
+    bondAmount: ZAR(1_755_000),
+    occupationDate: "2025-10-01",
+    suspensiveConditions: "Sale subject to buyer obtaining bond approval within 14 days.",
+    has72HourClause: false,
+    signedDocumentUrl: "/mock-storage/otp-signed-case2.pdf",
+  }).returning();
+
+  const [txCase2] = await db.insert(casesTable).values({
+    listingId: listing.id,
+    offerId: offer.id,
+    status: "active",
+    stage: "registration",
+  }).returning();
+
+  await db.update(offersTable).set({ caseId: txCase2.id }).where(
+    // @ts-ignore
+    sql`${offersTable.id} = ${offer.id}`
+  );
+
+  // Set suspensive_deadline and health_status via raw SQL
+  await db.execute(sql`
+    UPDATE cases SET
+      suspensive_deadline = ${new Date(Date.now() + 21 * 86400000).toISOString().split("T")[0]}::date,
+      health_status = 'at_risk',
+      bond_application_status = 'final_grant'
+    WHERE id = ${txCase2.id}
+  `);
+
+  // Update listing to under_offer
+  await db.execute(sql`UPDATE listings SET status = 'under_offer' WHERE id = ${listing.id}`);
+
+  await db.insert(casePartiesTable).values([
+    { caseId: txCase2.id, role: "seller", userId: seller2Id, name: "Priya Patel", email: "priya.patel@transactahome.dev", status: "active" },
+    { caseId: txCase2.id, role: "buyer", userId: buyer1Id, name: "Michael van der Berg", email: "michael.van.der.berg@transactahome.dev", status: "active" },
+    { caseId: txCase2.id, role: "transfer_attorney", userId: attorney1Id, name: "Adv. Mokoena", email: "advocate.mokoena@transactahome.dev", status: "active" },
+  ]);
+
+  const now = new Date();
+  const past = (d: number) => new Date(now.getTime() - d * 86400000);
+  const future = (d: number) => new Date(now.getTime() + d * 86400000);
+
+  // Tasks: registration stage — one overdue to trigger health escalation
+  await db.execute(sql`
+    INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, due_date, target_days)
+    VALUES
+      (gen_random_uuid()::text, ${txCase2.id}, 'Confirm balance of purchase price transferred',
+       'transfer_attorney', 'transfer_attorney',
+       'Ensure guarantee or payment is in place for the balance.', 'completed', '{}',
+       ${past(5).toISOString()}::timestamptz, 14),
+      (gen_random_uuid()::text, ${txCase2.id}, 'Attend registration at Deeds Office',
+       'transfer_attorney', 'transfer_attorney',
+       'Transfer attorney to attend Deeds Office registration.', 'in_progress', '{}',
+       ${future(3).toISOString()}::timestamptz, 21)
+  `);
+
+  await db.insert(auditEventsTable).values([
+    { caseId: txCase2.id, eventType: "otp_signed", description: "OTP signed by all parties.", milestone: true, stage: "signed", createdBy: seller2Id, createdAt: past(45) },
+    { caseId: txCase2.id, eventType: "bond_granted", description: "Bond of R 1 755 000 granted by ABSA.", milestone: true, stage: "bond_application", createdBy: buyer1Id, createdAt: past(30) },
+    { caseId: txCase2.id, eventType: "stage_advanced", description: "Case advanced to registration.", milestone: true, stage: "registration", createdBy: attorney1Id, createdAt: past(5) },
+  ]);
+
+  console.log(`   ✔ Second case ${txCase2.id} at registration stage (at_risk)`);
+  return txCase2;
+}
+
 // ─── MAIN ─────────────────────────────────────────────────────────────────────
 async function main() {
   console.log("\n🌱 TransactaHome seed starting…\n");
+  // Ensure all auxiliary columns and tables exist before seeding
+  await ensureTables();
   await wipe();
   const { seller1, seller2, buyer1, buyer2, attorney1 } = await seedUsers();
   await seedMarketStats();
@@ -647,6 +736,7 @@ async function main() {
   await seedActivity(buyer1.id, listings.map(l => l.id));
   await seedViewings(buyer1.id, listings.map(l => l.id));
   await seedActiveCase(buyer1.id, seller1.id, attorney1.id, listings);
+  await seedSecondCase(buyer1.id, seller2.id, attorney1.id, listings);
 
   console.log("\n✅ Seed complete!\n");
   console.log("Demo accounts (password: Password1!):");

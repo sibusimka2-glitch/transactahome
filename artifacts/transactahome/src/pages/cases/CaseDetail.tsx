@@ -21,6 +21,7 @@ import {
   Loader2, ChevronLeft, CheckCircle2, Clock, Home, Upload, FileText, User2,
   Lock, AlertCircle, CheckSquare, ArrowRight, PenLine, ZapOff, Zap,
   UserPlus, Download, RefreshCw, RotateCcw, Building2, Waves,
+  Flag, AlertTriangle, Timer,
 } from "lucide-react"
 import BondMarketplace from "./BondMarketplace"
 import { cn } from "@/lib/utils"
@@ -85,6 +86,134 @@ function StageBadge({ stage }: { stage: string }) {
   }
   const label = STAGES.find(s => s.key === stage)?.label ?? stage
   return <span className={cn("px-2.5 py-1 rounded-full text-xs font-semibold", colors[stage] ?? "bg-muted text-muted-foreground")}>{label}</span>
+}
+
+// ─── Health badge ─────────────────────────────────────────────────────────────
+
+function HealthBadge({ healthStatus }: { healthStatus: string }) {
+  if (!healthStatus || healthStatus === "on_track") return null
+  const cfg = healthStatus === "stalled"
+    ? { label: "Stalled", cls: "bg-red-100 text-red-800 border-red-200" }
+    : { label: "At Risk", cls: "bg-amber-100 text-amber-800 border-amber-200" }
+  return (
+    <span className={cn("px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1 border", cfg.cls)}>
+      <AlertTriangle className="h-3 w-3" />{cfg.label}
+    </span>
+  )
+}
+
+// ─── Suspensive countdown ─────────────────────────────────────────────────────
+
+function SuspensiveCountdown({ deadline }: { deadline: string | null }) {
+  if (!deadline) return null
+  const daysLeft = Math.ceil((new Date(deadline).getTime() - Date.now()) / 86400000)
+  const expired = daysLeft < 0
+  const cls = expired || daysLeft <= 2
+    ? "bg-red-50 border-red-200 text-red-800"
+    : daysLeft <= 5
+    ? "bg-amber-50 border-amber-200 text-amber-800"
+    : "bg-blue-50 border-blue-200 text-blue-800"
+  return (
+    <div className={cn("flex items-center gap-2 rounded-lg border px-3 py-2 text-sm", cls)}>
+      <Timer className="h-4 w-4 shrink-0" />
+      <div>
+        <span className="font-semibold">Suspensive condition deadline: </span>
+        {expired
+          ? <span className="font-bold">Passed ({Math.abs(daysLeft)} days ago)</span>
+          : daysLeft === 0
+          ? <span className="font-bold">Due today</span>
+          : <span className="font-bold">{daysLeft} day{daysLeft !== 1 ? "s" : ""} remaining</span>}
+        <span className="ml-2 text-xs opacity-70">({new Date(deadline).toLocaleDateString("en-ZA")})</span>
+      </div>
+    </div>
+  )
+}
+
+// ─── Issues card ──────────────────────────────────────────────────────────────
+
+function IssuesCard({ caseId, myRole: _myRole }: { caseId: string; myRole: string }) {
+  const { toast } = useToast()
+  const [issues, setIssues] = useState<any[]>([])
+  const [showForm, setShowForm] = useState(false)
+  const [issueTitle, setIssueTitle] = useState("")
+  const [issueDesc, setIssueDesc] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+
+  function authHdr() {
+    const token = localStorage.getItem("transactahome_token")
+    return { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+  }
+
+  async function fetchIssues() {
+    try {
+      const res = await fetch(`/api/cases/${caseId}/issues`, { headers: authHdr() })
+      if (res.ok) setIssues(await res.json())
+    } catch { /* ignore */ }
+  }
+
+  useEffect(() => { fetchIssues() }, [caseId])
+
+  async function submitIssue() {
+    if (!issueTitle.trim()) { toast({ variant: "destructive", title: "Title required" }); return }
+    setSubmitting(true)
+    try {
+      const res = await fetch(`/api/cases/${caseId}/issues`, {
+        method: "POST", headers: authHdr(),
+        body: JSON.stringify({ title: issueTitle, description: issueDesc }),
+      })
+      if (!res.ok) throw new Error((await res.json()).error ?? "Failed")
+      toast({ title: "Issue raised", description: "All parties have been notified." })
+      setShowForm(false); setIssueTitle(""); setIssueDesc("")
+      fetchIssues()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Failed", description: err.message })
+    } finally { setSubmitting(false) }
+  }
+
+  const openIssues = issues.filter(i => i.status === "open")
+
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <div className="flex items-center justify-between">
+          <CardTitle className="text-base flex items-center gap-1.5">
+            <Flag className="h-4 w-4 text-amber-500" />
+            Issues
+            {openIssues.length > 0 && (
+              <span className="ml-1 text-xs bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full">{openIssues.length}</span>
+            )}
+          </CardTitle>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => setShowForm(v => !v)}>
+            <Flag className="h-3 w-3 mr-1" />Raise Issue
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {showForm && (
+          <div className="space-y-2 p-3 bg-muted/30 rounded-lg">
+            <Input placeholder="Issue title" value={issueTitle} onChange={e => setIssueTitle(e.target.value)} className="h-8 text-sm" />
+            <Textarea placeholder="Describe the issue (optional)" value={issueDesc} onChange={e => setIssueDesc(e.target.value)} rows={2} className="text-sm" />
+            <div className="flex gap-2">
+              <Button size="sm" onClick={submitIssue} disabled={submitting} className="flex-1">
+                {submitting ? <Loader2 className="h-3 w-3 animate-spin" /> : "Submit"}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setShowForm(false)}>Cancel</Button>
+            </div>
+          </div>
+        )}
+        {openIssues.length === 0 && !showForm
+          ? <p className="text-xs text-muted-foreground text-center py-2">No open issues.</p>
+          : openIssues.map(issue => (
+            <div key={issue.id} className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 space-y-1">
+              <p className="font-medium text-sm text-amber-900">{issue.title}</p>
+              {issue.description && <p className="text-xs text-amber-700">{issue.description}</p>}
+              <p className="text-[10px] text-amber-600">{issue.raisedByName} · {new Date(issue.createdAt).toLocaleDateString("en-ZA")}</p>
+            </div>
+          ))
+        }
+      </CardContent>
+    </Card>
+  )
 }
 
 // ─── Stage tracker ────────────────────────────────────────────────────────────
@@ -1115,6 +1244,7 @@ function CaseDetailContent() {
         <div>
           <div className="flex items-center gap-2 mb-2 flex-wrap">
             <StageBadge stage={txCase.stage} />
+            <HealthBadge healthStatus={(txCase as any).healthStatus ?? "on_track"} />
             <span className="text-xs text-muted-foreground capitalize">You: {myRole.replace(/_/g, " ")}</span>
           </div>
           <h1 className="text-2xl md:text-3xl font-display font-bold">
@@ -1134,11 +1264,54 @@ function CaseDetailContent() {
       </div>
 
       {/* Stage tracker */}
-      <Card className="mb-6 overflow-hidden">
+      <Card className="mb-4 overflow-hidden">
         <CardContent className="p-5">
           <StageTracker current={txCase.stage} />
         </CardContent>
       </Card>
+
+      {/* Suspensive countdown (during signed / bond stages) */}
+      {["signed", "suspensive_conditions", "bond_application"].includes(txCase.stage) && (txCase as any).suspensiveDeadline && (
+        <div className="mb-4">
+          <SuspensiveCountdown deadline={(txCase as any).suspensiveDeadline} />
+        </div>
+      )}
+
+      {/* Transfer attorney invite banner */}
+      {txCase.stage === "signed" && myRole === "seller" && !txCase.parties?.some((p: any) => p.role === "transfer_attorney") && (
+        <div className="mb-4 rounded-lg bg-amber-50 border border-amber-200 p-4 flex items-start gap-3">
+          <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="flex-1">
+            <p className="font-semibold text-amber-900 text-sm">Invite your transfer attorney</p>
+            <p className="text-xs text-amber-700 mt-0.5">The OTP is signed. Add your transfer attorney to begin the transfer process.</p>
+          </div>
+        </div>
+      )}
+
+      {/* Case Closed summary card */}
+      {txCase.stage === "closed" && (
+        <div className="mb-6 rounded-xl border-2 border-green-300 bg-green-50 p-6 space-y-3">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-6 w-6 text-green-600" />
+            <h2 className="text-xl font-bold text-green-900">Transfer Complete — Case Closed</h2>
+          </div>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
+            <div>
+              <p className="text-muted-foreground text-xs">Property</p>
+              <p className="font-semibold">{txCase.listing?.suburb}, {txCase.listing?.city}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground text-xs">Sale Price</p>
+              <p className="font-semibold text-primary">{txCase.currentOffer ? fmt(txCase.currentOffer.offerPrice) : "—"}</p>
+            </div>
+            <div>
+              <p className="text-muted-foreground text-xs">Closed</p>
+              <p className="font-semibold">{relDate(txCase.updatedAt)}</p>
+            </div>
+          </div>
+          <p className="text-xs text-green-700">The property has been registered in the buyer's name. This case is archived.</p>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Main */}
@@ -1229,6 +1402,26 @@ function CaseDetailContent() {
                   </div>
                 </div>
               ))}
+              {/* Unfilled professional roles */}
+              {["seller", "buyer", "admin"].includes(myRole) && (() => {
+                const filledRoles = new Set(txCase.parties?.map((p: any) => p.role) ?? [])
+                const required = [
+                  { role: "transfer_attorney", label: "Transfer Attorney" },
+                  { role: "bond_originator", label: "Bond Originator" },
+                  { role: "bond_attorney", label: "Bond Attorney" },
+                ]
+                return required.filter(r => !filledRoles.has(r.role)).map(r => (
+                  <div key={r.role} className="flex items-center gap-3 p-2 rounded-lg border border-dashed border-muted-foreground/30 bg-muted/20">
+                    <div className="h-8 w-8 rounded-full border-2 border-dashed border-muted-foreground/30 flex items-center justify-center shrink-0">
+                      <UserPlus className="h-3.5 w-3.5 text-muted-foreground/50" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs text-muted-foreground font-medium">{r.label}</p>
+                      <p className="text-[10px] text-muted-foreground/70">Slot unfilled</p>
+                    </div>
+                  </div>
+                ))
+              })()}
               <PartyInviteDialog caseId={caseId!} myRole={myRole} onDone={refresh} />
             </CardContent>
           </Card>
@@ -1288,6 +1481,9 @@ function CaseDetailContent() {
               )}
             </CardContent>
           </Card>
+
+          {/* Issues */}
+          <IssuesCard caseId={caseId!} myRole={myRole} />
 
           {/* Listing summary */}
           {txCase.listing && (

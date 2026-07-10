@@ -460,6 +460,95 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, onRefresh 
           <p>You have {approved.length} approvals. Accepting a lender offer will update your bond status and instruct your bond attorney to proceed.</p>
         </div>
       )}
+
+      {/* All lenders declined — show outcome options */}
+      {bondData?.application?.status === "responses_received" && approved.length === 0 && isBuyer && !anyAccepted && (
+        <BondDeclineOutcome
+          caseId={caseId}
+          onRevise={() => setBondData(null)}
+          onRefresh={onRefresh}
+          authHeaders={authHeaders}
+        />
+      )}
+    </div>
+  )
+}
+
+// ─── Bond decline outcome screen ──────────────────────────────────────────────
+
+function BondDeclineOutcome({ caseId, onRevise, onRefresh, authHeaders }: {
+  caseId: string
+  onRevise: () => void
+  onRefresh: () => void
+  authHeaders: () => Record<string, string>
+}) {
+  const { toast } = useToast()
+  const [lapsing, setLapsing] = useState(false)
+  const [showRevise, setShowRevise] = useState(false)
+
+  async function doLapse() {
+    setLapsing(true)
+    try {
+      const res = await fetch(`/api/cases/${caseId}/lapse`, { method: "POST", headers: authHeaders() })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "Failed")
+      toast({ title: "OTP lapsed", description: "The transaction has been cancelled. The listing is back on the market." })
+      onRefresh()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Failed to lapse", description: err.message })
+    } finally { setLapsing(false) }
+  }
+
+  return (
+    <div className="rounded-xl border-2 border-red-200 bg-red-50/50 p-5 space-y-4">
+      <div className="flex items-start gap-3">
+        <XCircle className="h-6 w-6 text-red-600 shrink-0 mt-0.5" />
+        <div>
+          <h3 className="font-bold text-red-900">All lenders declined</h3>
+          <p className="text-sm text-red-700 mt-0.5">No lender approved your application. You have two options:</p>
+        </div>
+      </div>
+
+      <div className="grid gap-3">
+        {/* Option 1: Revise & Resubmit */}
+        <div
+          className="rounded-lg border bg-white p-4 space-y-2 cursor-pointer hover:border-primary/40 transition-colors"
+          onClick={() => setShowRevise(true)}
+        >
+          <p className="font-semibold text-sm flex items-center gap-2">
+            <span className="h-5 w-5 rounded-full bg-primary text-primary-foreground text-xs flex items-center justify-center shrink-0">1</span>
+            Revise &amp; Resubmit
+          </p>
+          <p className="text-xs text-muted-foreground">Increase your deposit, adjust the term, or add a co-applicant and submit a new application to all lenders.</p>
+        </div>
+
+        {/* Option 2: Let OTP Lapse */}
+        <div className="rounded-lg border border-red-200 bg-red-50 p-4 space-y-2">
+          <p className="font-semibold text-sm flex items-center gap-2">
+            <span className="h-5 w-5 rounded-full bg-red-600 text-white text-xs flex items-center justify-center shrink-0">2</span>
+            Let the OTP Lapse
+          </p>
+          <p className="text-xs text-red-700">Cancel the transaction. The listing returns to the live market and the deposit is refunded to you.</p>
+          <Button size="sm" variant="destructive" onClick={doLapse} disabled={lapsing} className="w-full mt-2">
+            {lapsing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Let OTP Lapse"}
+          </Button>
+        </div>
+      </div>
+
+      {showRevise && (
+        <div className="rounded-lg border bg-white p-4 space-y-3">
+          <p className="font-semibold text-sm">Start a revised application</p>
+          <p className="text-xs text-muted-foreground">
+            Your previous application will be replaced. Try increasing your deposit or extending the loan term to improve affordability.
+          </p>
+          <div className="flex gap-2">
+            <Button size="sm" onClick={() => { onRevise(); setShowRevise(false) }} className="flex-1">
+              Start New Application
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setShowRevise(false)}>Cancel</Button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
