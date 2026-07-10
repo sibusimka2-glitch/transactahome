@@ -11,6 +11,7 @@ import notificationsRouter from "./notifications";
 import marketRouter from "./market";
 import dashboardRouter from "./dashboard";
 import uploadRouter from "./upload";
+import bondRouter from "./bond";
 
 const router: IRouter = Router();
 
@@ -26,5 +27,6 @@ router.use(notificationsRouter);
 router.use(marketRouter);
 router.use(dashboardRouter);
 router.use(uploadRouter);
+router.use(bondRouter);
 
 export default router;

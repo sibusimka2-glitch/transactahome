@@ -186,12 +186,14 @@ function BuyerDashboardContent() {
               {(dashboard?.pendingViewings ?? []).map((v: any) => (
                 <div key={v.id} className="flex items-center justify-between gap-3 p-3 rounded-lg border">
                   <div>
-                    <p className="font-medium text-sm">
+                    {v.suburb && <p className="font-semibold text-sm">{v.suburb}</p>}
+                    <p className="text-sm">
                       {new Date(v.preferredDate).toLocaleDateString("en-ZA", { weekday: "short", day: "numeric", month: "short" })}
                       {" at "}{v.preferredTime}
                     </p>
                     <p className="text-xs text-muted-foreground capitalize">
                       {v.status === "pending" ? "Awaiting confirmation" : v.status}
+                      {v.status === "confirmed" && v.confirmedDate && ` · Confirmed for ${v.confirmedDate}`}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">

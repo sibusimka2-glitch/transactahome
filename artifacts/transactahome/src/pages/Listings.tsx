@@ -111,18 +111,23 @@ function ListingCard({ listing, onClick }: { listing: any; onClick: () => void }
         <div className="font-bold text-xl text-primary mb-1">
           R {Math.round(listing.askingPrice / 100).toLocaleString("en-ZA")}
         </div>
-        <h3 className="font-bold font-display text-foreground mb-3 truncate flex items-center gap-1">
-          <MapPin className="h-4 w-4 text-muted-foreground shrink-0" />
-          {listing.suburb}, {listing.city}
+        <h3 className="font-bold font-display text-foreground mb-0.5 line-clamp-1">
+          {(listing as any).title || `${listing.beds}-bed ${listing.propertyType.replace(/_/g, " ")} in ${listing.suburb}`}
         </h3>
+        <p className="text-xs text-muted-foreground mb-2.5 flex items-center gap-1">
+          <MapPin className="h-3.5 w-3.5 shrink-0" />
+          {listing.suburb}, {listing.city}
+        </p>
         <div className="flex items-center gap-4 text-sm text-muted-foreground">
           <span className="flex items-center gap-1"><BedDouble className="h-4 w-4" />{listing.beds}</span>
           <span className="flex items-center gap-1"><Bath className="h-4 w-4" />{listing.baths}</span>
           {(listing.garages ?? 0) > 0 && (
             <span className="flex items-center gap-1"><CarFront className="h-4 w-4" />{listing.garages}</span>
           )}
-          {listing.erfSize && (
-            <span className="ml-auto font-mono text-xs">{listing.erfSize} m²</span>
+          {((listing as any).floorSize || listing.erfSize) && (
+            <span className="ml-auto font-mono text-xs">
+              {(listing as any).floorSize ? `${(listing as any).floorSize} m² floor` : `${listing.erfSize} m² erf`}
+            </span>
           )}
         </div>
       </CardContent>

@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { Link, useParams, useLocation } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
@@ -20,8 +20,9 @@ import { useToast } from "@/hooks/use-toast"
 import {
   Loader2, ChevronLeft, CheckCircle2, Clock, Home, Upload, FileText, User2,
   Lock, AlertCircle, CheckSquare, ArrowRight, PenLine, ZapOff, Zap,
-  UserPlus, Download, RefreshCw, RotateCcw,
+  UserPlus, Download, RefreshCw, RotateCcw, Building2, Waves,
 } from "lucide-react"
+import BondMarketplace from "./BondMarketplace"
 import { cn } from "@/lib/utils"
 
 // ─── Stage definitions ────────────────────────────────────────────────────────
@@ -141,6 +142,10 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
   const [showDecline, setShowDecline] = useState(false)
   const [declineReason, setDeclineReason] = useState("")
   const [counterPrice, setCounterPrice] = useState("")
+  const [counterDeposit, setCounterDeposit] = useState("")
+  const [counterFinanceType, setCounterFinanceType] = useState("bond")
+  const [counterBondAmount, setCounterBondAmount] = useState("")
+  const [counterOccupationDate, setCounterOccupationDate] = useState("")
   const [submitting, setSubmitting] = useState(false)
 
   if (!offer) return (
@@ -195,19 +200,30 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
     finally { setSubmitting(false) }
   }
 
+  function openCounter() {
+    setCounterPrice("")
+    setCounterDeposit(offer ? (offer.depositAmount / 100).toString() : "")
+    setCounterFinanceType(offer?.financeType ?? "bond")
+    setCounterBondAmount(offer?.bondAmount ? (offer.bondAmount / 100).toString() : "")
+    setCounterOccupationDate(offer?.occupationDate ?? "")
+    setShowCounter(true)
+  }
+
   async function doCounter() {
     const cents = Math.round(parseFloat(counterPrice.replace(/\s|,/g, "")) * 100)
     if (!cents || cents < 1000) { toast({ variant: "destructive", title: "Enter a valid price" }); return }
+    const depositCents = counterDeposit ? Math.round(parseFloat(counterDeposit.replace(/\s|,/g, "")) * 100) : offer.depositAmount
+    const bondCents = counterBondAmount ? Math.round(parseFloat(counterBondAmount.replace(/\s|,/g, "")) * 100) : (offer.bondAmount ?? undefined)
     setSubmitting(true)
     try {
       await counterOffer.mutateAsync({
         offerId: offer.id,
         data: {
           offerPrice: cents,
-          depositAmount: offer.depositAmount,
-          financeType: offer.financeType,
-          bondAmount: offer.bondAmount ?? undefined,
-          occupationDate: offer.occupationDate,
+          depositAmount: depositCents,
+          financeType: counterFinanceType || offer.financeType,
+          bondAmount: bondCents,
+          occupationDate: counterOccupationDate || offer.occupationDate,
           occupationalRent: offer.occupationalRent ?? undefined,
           fixturesList: offer.fixturesList ?? undefined,
           has72HourClause: offer.has72HourClause,
@@ -292,7 +308,7 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
               Accept Offer
             </Button>
           )}
-          <Button size="sm" variant="outline" onClick={() => setShowCounter(true)}>
+          <Button size="sm" variant="outline" onClick={openCounter}>
             Counter Offer
           </Button>
           {canSellerAct && (
@@ -305,17 +321,56 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
 
       {/* Counter dialog */}
       <Dialog open={showCounter} onOpenChange={setShowCounter}>
-        <DialogContent>
+        <DialogContent className="max-w-md">
           <DialogHeader><DialogTitle>Counter Offer</DialogTitle></DialogHeader>
-          <div className="space-y-4 py-2">
-            <p className="text-sm text-muted-foreground">Enter a new price. All other terms carry over from the current offer.</p>
+          <div className="space-y-4 py-2 max-h-[60vh] overflow-y-auto pr-1">
+            <p className="text-sm text-muted-foreground">Set a new price and adjust any other terms below. Pre-filled from the current offer.</p>
+
             <div className="space-y-1.5">
-              <Label htmlFor="counterPrice">Counter price (ZAR)</Label>
+              <Label htmlFor="counterPrice">Counter price (ZAR) <span className="text-destructive">*</span></Label>
               <div className="relative">
                 <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-medium">R</span>
                 <Input id="counterPrice" className="pl-7" value={counterPrice}
                   onChange={e => setCounterPrice(e.target.value)} placeholder="0" inputMode="numeric" />
               </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="counterDeposit">Deposit (ZAR)</Label>
+              <div className="relative">
+                <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-medium">R</span>
+                <Input id="counterDeposit" className="pl-7" value={counterDeposit}
+                  onChange={e => setCounterDeposit(e.target.value)} placeholder="0" inputMode="numeric" />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label>Finance type</Label>
+              <select
+                className="w-full h-9 rounded-md border bg-background px-3 text-sm"
+                value={counterFinanceType}
+                onChange={e => setCounterFinanceType(e.target.value)}
+              >
+                <option value="bond">Bond</option>
+                <option value="cash">Cash</option>
+              </select>
+            </div>
+
+            {counterFinanceType === "bond" && (
+              <div className="space-y-1.5">
+                <Label htmlFor="counterBondAmount">Bond amount (ZAR)</Label>
+                <div className="relative">
+                  <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-medium">R</span>
+                  <Input id="counterBondAmount" className="pl-7" value={counterBondAmount}
+                    onChange={e => setCounterBondAmount(e.target.value)} placeholder="0" inputMode="numeric" />
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="counterOccDate">Occupation date</Label>
+              <Input id="counterOccDate" type="date" value={counterOccupationDate}
+                onChange={e => setCounterOccupationDate(e.target.value)} />
             </div>
           </div>
           <DialogFooter>
@@ -798,6 +853,161 @@ const BOND_STATUS_COLORS: Record<string, string> = {
 
 const BOND_STATUS_ORDER = ["not_started", "submitted", "assessed", "granted_in_principle", "final_grant", "bond_attorney_instructed"]
 
+// ─── Clearances tab ───────────────────────────────────────────────────────────
+
+function ClearancesTab({ caseId, myRole }: { caseId: string; myRole: string }) {
+  const { toast } = useToast()
+  const [clearances, setClearances] = useState<any[]>([])
+  const [loading, setLoading] = useState(true)
+  const [requesting, setRequesting] = useState<string | null>(null)
+  const [actioning, setActioning] = useState<string | null>(null)
+
+  function authHdr() {
+    const token = localStorage.getItem("transactahome_token")
+    return { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+  }
+
+  async function fetchClearances() {
+    try {
+      const res = await fetch(`/api/cases/${caseId}/clearances`, { headers: authHdr() })
+      if (res.ok) setClearances(await res.json())
+    } catch { /* ignore */ }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => { fetchClearances() }, [caseId])
+
+  async function request(clearanceType: "rates" | "levy") {
+    setRequesting(clearanceType)
+    try {
+      const res = await fetch(`/api/cases/${caseId}/clearances`, {
+        method: "POST",
+        headers: authHdr(),
+        body: JSON.stringify({ clearanceType }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "Failed")
+      toast({ title: `${clearanceType} clearance requested`, description: data.message })
+      await fetchClearances()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Request failed", description: err.message })
+    } finally { setRequesting(null) }
+  }
+
+  async function doAction(requestId: string, action: string) {
+    setActioning(requestId + action)
+    try {
+      const res = await fetch(`/api/cases/${caseId}/clearances/${requestId}`, {
+        method: "PATCH",
+        headers: authHdr(),
+        body: JSON.stringify({ action }),
+      })
+      if (!res.ok) throw new Error((await res.json()).error ?? "Failed")
+      toast({ title: action === "confirm_payment" ? "Payment confirmed" : "Certificate uploaded" })
+      await fetchClearances()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Action failed", description: err.message })
+    } finally { setActioning(null) }
+  }
+
+  const CLEARANCE_STATUS_LABELS: Record<string, string> = {
+    requested: "Figures requested",
+    figures_received: "Figures received — confirm payment",
+    payment_confirmed: "Payment confirmed — upload certificate",
+    certificate_uploaded: "Certificate uploaded ✓",
+    cancelled: "Cancelled",
+  }
+
+  const hasRates = clearances.some(c => c.clearanceType === "rates")
+  const hasLevy = clearances.some(c => c.clearanceType === "levy")
+  const canAct = ["seller", "transfer_attorney", "admin"].includes(myRole)
+
+  if (loading) return <div className="flex justify-center py-8"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">
+        Request rates and levy clearance figures from the municipality. Once figures are received,
+        confirm payment and upload the issued clearance certificate.
+      </p>
+
+      {/* Request buttons */}
+      {canAct && (
+        <div className="flex gap-2 flex-wrap">
+          {!hasRates && (
+            <Button size="sm" variant="outline" onClick={() => request("rates")} disabled={!!requesting}>
+              {requesting === "rates" ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <CheckSquare className="h-3.5 w-3.5 mr-1.5" />}
+              Request Rates Clearance
+            </Button>
+          )}
+          {!hasLevy && (
+            <Button size="sm" variant="outline" onClick={() => request("levy")} disabled={!!requesting}>
+              {requesting === "levy" ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <CheckSquare className="h-3.5 w-3.5 mr-1.5" />}
+              Request Levy Clearance
+            </Button>
+          )}
+        </div>
+      )}
+
+      {clearances.length === 0 && !canAct && (
+        <div className="text-center py-8 text-muted-foreground">
+          <p className="text-sm">No clearance requests have been made yet.</p>
+        </div>
+      )}
+
+      {/* Clearance request cards */}
+      {clearances.map(c => (
+        <Card key={c.id} className={cn(
+          "border-l-4",
+          c.status === "certificate_uploaded" ? "border-l-green-500" :
+          c.status === "figures_received" ? "border-l-amber-400" :
+          c.status === "requested" ? "border-l-blue-400" : "border-l-border"
+        )}>
+          <CardContent className="p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="font-semibold text-sm capitalize">{c.clearanceType} Clearance</p>
+              <span className="text-xs text-muted-foreground">{CLEARANCE_STATUS_LABELS[c.status] ?? c.status}</span>
+            </div>
+
+            {c.municipalityReference && (
+              <p className="text-xs text-muted-foreground">Ref: {c.municipalityReference}</p>
+            )}
+            {c.figuresAmount && (
+              <div className="text-sm">
+                <span className="text-muted-foreground">Figures: </span>
+                <span className="font-semibold">R {Math.round(c.figuresAmount / 100).toLocaleString("en-ZA")}</span>
+              </div>
+            )}
+            {c.notes && c.status === "requested" && (
+              <p className="text-xs text-muted-foreground italic">{c.notes}</p>
+            )}
+
+            {/* Actions */}
+            {canAct && (
+              <div className="flex gap-2 flex-wrap pt-1">
+                {c.status === "figures_received" && (
+                  <Button size="sm" onClick={() => doAction(c.id, "confirm_payment")}
+                    disabled={actioning === c.id + "confirm_payment"}>
+                    {actioning === c.id + "confirm_payment" ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3 mr-1" />}
+                    Confirm Payment
+                  </Button>
+                )}
+                {c.status === "payment_confirmed" && (
+                  <Button size="sm" variant="outline" onClick={() => doAction(c.id, "upload_certificate")}
+                    disabled={actioning === c.id + "upload_certificate"}>
+                    {actioning === c.id + "upload_certificate" ? <Loader2 className="h-3 w-3 animate-spin" /> : <Upload className="h-3 w-3 mr-1" />}
+                    Upload Certificate
+                  </Button>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ))}
+    </div>
+  )
+}
+
 function BondStatusCard({ caseId, stage, myRole, currentStatus, onDone }: { caseId: string; stage: string; myRole: string; currentStatus: string; onDone: () => void }) {
   const { toast } = useToast()
   const [updating, setUpdating] = useState(false)
@@ -937,6 +1147,8 @@ function CaseDetailContent() {
             <TabsList className="w-full justify-start mb-4 h-auto flex-wrap gap-1">
               <TabsTrigger value="offer">Offer</TabsTrigger>
               <TabsTrigger value="tasks">Tasks</TabsTrigger>
+              <TabsTrigger value="bond"><Building2 className="h-3.5 w-3.5 mr-1.5" />Bond</TabsTrigger>
+              <TabsTrigger value="clearances"><Waves className="h-3.5 w-3.5 mr-1.5" />Clearances</TabsTrigger>
               <TabsTrigger value="timeline">Timeline</TabsTrigger>
               <TabsTrigger value="documents">Documents</TabsTrigger>
             </TabsList>
@@ -956,6 +1168,27 @@ function CaseDetailContent() {
               <Card>
                 <CardHeader><CardTitle className="text-base">Tasks</CardTitle></CardHeader>
                 <CardContent><TasksTab caseId={caseId!} myRole={myRole} /></CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="bond">
+              <Card>
+                <CardHeader><CardTitle className="text-base flex items-center gap-2"><Building2 className="h-4 w-4" />Bond Marketplace</CardTitle></CardHeader>
+                <CardContent>
+                  <BondMarketplace
+                    caseId={caseId!}
+                    myRole={myRole}
+                    offerPrice={txCase.currentOffer?.offerPrice ?? 0}
+                    onRefresh={refresh}
+                  />
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="clearances">
+              <Card>
+                <CardHeader><CardTitle className="text-base">Rates &amp; Levy Clearances</CardTitle></CardHeader>
+                <CardContent><ClearancesTab caseId={caseId!} myRole={myRole} /></CardContent>
               </Card>
             </TabsContent>
 

@@ -64,6 +64,37 @@ function ScoreRing({ score, canPublish }: { score: number; canPublish: boolean }
   )
 }
 
+// ─── Blocked items summary ─────────────────────────────────────────────────────
+
+function BlockedItemsSummary({ items }: { items: { key: string; label: string; status: string }[] }) {
+  const blocked = items.filter(i => i.required && !["triage_passed", "attorney_confirmed", "uploaded"].includes(i.status))
+  if (blocked.length === 0) return null
+  return (
+    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2 mb-8">
+      <p className="text-sm font-semibold text-amber-900 flex items-center gap-2">
+        <AlertCircle className="h-4 w-4 shrink-0" />
+        {blocked.length} item{blocked.length !== 1 ? "s" : ""} need attention before go-live
+      </p>
+      <ul className="space-y-1.5">
+        {blocked.map(item => {
+          const cfg = statusConfig(item.status)
+          const reason =
+            item.status === "triage_flagged" ? "Document was flagged — replace or await attorney review" :
+            item.status === "not_started" ? "Not uploaded yet" :
+            item.status === "uploaded" ? "Awaiting AI triage" :
+            item.status
+          return (
+            <li key={item.key} className="text-xs text-amber-800 flex items-start gap-2">
+              <span className="shrink-0 mt-0.5">{cfg.icon}</span>
+              <span><span className="font-medium">{item.label}</span> — {reason}</span>
+            </li>
+          )
+        })}
+      </ul>
+    </div>
+  )
+}
+
 // ─── Compliance item card ──────────────────────────────────────────────────────
 
 function ComplianceCard({
@@ -272,6 +303,9 @@ function ComplianceChecklist() {
         </div>
         {!isLoading && <ScoreRing score={score} canPublish={canPublish} />}
       </div>
+      {!isLoading && !isError && !canPublish && (checklist?.items ?? []).length > 0 && (
+        <BlockedItemsSummary items={(checklist!.items as any)} />
+      )}
 
       {/* Loading / error states */}
       {isLoading && (

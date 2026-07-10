@@ -5,3 +5,4 @@
 - [TransactaHome UI patterns](transactahome-ui-patterns.md) — Radix Select rejects value=""; refetchUser() is typed void so don't await its return value
 - [TransactaHome offers signing](transactahome-offers-signing.md) — "fully_signed" terminal state; proposedBy column for accept auth; accept requires status=pending
 - [TransactaHome regress-stage](transactahome-regress-stage.md) — lodgement only; reopens title-matched tasks for current+target stages only (not all tasks)
+- [TransactaHome db.execute patterns](transactahome-db-execute.md) — QueryResult needs qrows() helper; case_documents uses storage_key not file_key; bond accept must scope offer by case_id

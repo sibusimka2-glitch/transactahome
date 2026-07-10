@@ -366,37 +366,43 @@ function SellerDashboardContent() {
             </div>
           )}
 
-          {/* Compliance alerts */}
-          {myListings.some(
-            (l) =>
-              (l.status === "draft" || l.status === "pending_compliance") &&
-              (l.complianceScore ?? 0) < 100,
-          ) && (
+          {/* Compliance alerts — real blocked items from API */}
+          {(dashboard?.complianceAlerts ?? []).length > 0 && (
             <div className="space-y-3 mt-6">
               <h3 className="font-bold text-base flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-500" />
-                Compliance actions
+                Compliance actions needed
               </h3>
-              {myListings
-                .filter(
-                  (l) =>
-                    (l.status === "draft" || l.status === "pending_compliance") &&
-                    (l.complianceScore ?? 0) < 100,
-                )
-                .map((l) => (
-                  <Card key={l.id} className="border-amber-200 bg-amber-50/50">
-                    <CardContent className="p-3">
-                      <p className="text-xs font-semibold text-amber-800">
-                        {l.suburb} — {l.complianceScore ?? 0}% complete
-                      </p>
-                      <Button size="sm" variant="link" className="p-0 h-auto text-xs text-amber-700 mt-1" asChild>
-                        <Link href={`/listings/${l.id}/compliance`}>
-                          Upload documents <ChevronRight className="h-3 w-3 ml-0.5" />
-                        </Link>
-                      </Button>
-                    </CardContent>
-                  </Card>
-                ))}
+              {(dashboard!.complianceAlerts as any[]).map((alert: any) => (
+                <Card key={alert.listingId} className="border-amber-200 bg-amber-50/50">
+                  <CardContent className="p-3 space-y-2">
+                    <p className="text-xs font-bold text-amber-900">
+                      {alert.suburb} — {alert.blockedItems.length} issue{alert.blockedItems.length !== 1 ? "s" : ""} blocking go-live
+                    </p>
+                    <ul className="space-y-1">
+                      {(alert.blockedItems as any[]).slice(0, 3).map((item: any) => (
+                        <li key={item.key} className="text-xs text-amber-800 flex items-start gap-1.5">
+                          <span className="mt-0.5 h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0 mt-1" />
+                          <span>
+                            <span className="font-medium">{item.label}</span>
+                            {item.reason && <span className="text-amber-700"> — {item.reason}</span>}
+                          </span>
+                        </li>
+                      ))}
+                      {alert.blockedItems.length > 3 && (
+                        <li className="text-xs text-amber-700 ml-3">
+                          +{alert.blockedItems.length - 3} more issue(s)
+                        </li>
+                      )}
+                    </ul>
+                    <Button size="sm" variant="link" className="p-0 h-auto text-xs text-amber-700 mt-1" asChild>
+                      <Link href={`/listings/${alert.listingId}/compliance`}>
+                        Fix compliance issues <ChevronRight className="h-3 w-3 ml-0.5" />
+                      </Link>
+                    </Button>
+                  </CardContent>
+                </Card>
+              ))}
             </div>
           )}
         </div>

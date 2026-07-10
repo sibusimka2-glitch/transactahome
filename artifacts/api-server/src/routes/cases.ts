@@ -4,9 +4,13 @@ import { eq, and, sql, inArray, ne } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import path from "path";
 import fs from "fs";
+import { assembleAndDeliverFicaPacks } from "../services/fica-assembler";
+import { checkAndChaseDeadlines } from "../services/deadline-chaser";
+import { municipalityProvider } from "../services/municipality-provider";
 
 const router: IRouter = Router();
 const uploadDir = path.join(process.cwd(), "uploads");
+function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -609,6 +613,11 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
     );
   }
 
+  // Auto-trigger FICA assembly when advancing to attorneys_appointed
+  if (nextStage === "attorneys_appointed") {
+    setImmediate(() => assembleAndDeliverFicaPacks(caseId, req.userId!).catch(console.error));
+  }
+
   res.json({ caseId, previousStage: currentStage, stage: nextStage, tasksCreated });
 });
 
@@ -753,6 +762,173 @@ router.patch("/cases/:caseId/bond-application", requireAuth, async (req: AuthReq
     bondApplicationStatus: status,
     validStatuses: BOND_APP_STATUSES,
     message: `Bond application status updated to: ${status.replace(/_/g, " ")}`,
+  });
+});
+
+// ─── GET /cases/:caseId/check-deadlines ──────────────────────────────────────
+
+router.get("/cases/:caseId/check-deadlines", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const result = await checkAndChaseDeadlines(caseId);
+  res.json(result);
+});
+
+// ─── GET /cases/:caseId/clearances ────────────────────────────────────────────
+
+router.get("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  const rows = await db.execute(sql`
+    SELECT * FROM clearance_requests WHERE case_id = ${caseId} ORDER BY created_at ASC
+  `);
+  res.json(qrows(rows).map(r => ({
+    id: r.id, caseId: r.case_id, clearanceType: r.clearance_type,
+    status: r.status, figuresAmount: r.figures_amount,
+    figuresReceivedAt: r.figures_received_at, paymentConfirmedAt: r.payment_confirmed_at,
+    certificateUrl: r.certificate_url, municipalityReference: r.municipality_reference,
+    notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at,
+  })));
+});
+
+// ─── POST /cases/:caseId/clearances ───────────────────────────────────────────
+
+router.post("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  const { clearanceType, propertyAddress, municipality } = req.body;
+  if (!clearanceType || !["rates", "levy"].includes(clearanceType)) {
+    res.status(400).json({ error: "clearanceType must be 'rates' or 'levy'" }); return;
+  }
+
+  // Check not already requested
+  const [existing] = qrows(await db.execute(sql`
+    SELECT id FROM clearance_requests WHERE case_id = ${caseId} AND clearance_type = ${clearanceType} AND status != 'cancelled'
+  `));
+  if (existing) {
+    res.status(409).json({ error: `A ${clearanceType} clearance request already exists`, requestId: existing.id }); return;
+  }
+
+  // Get listing info for municipality provider
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId));
+  const [listing] = txCase ? await db.select().from(listingsTable).where(eq(listingsTable.id, txCase.listingId)) : [];
+  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!));
+
+  // Call municipality provider
+  const providerResponse = await municipalityProvider.requestFigures({
+    caseId,
+    clearanceType: clearanceType as "rates" | "levy",
+    propertyAddress: propertyAddress ?? listing?.streetAddress ?? "Property",
+    municipality: municipality ?? listing?.city ?? "Municipality",
+    ownerName: user ? `${user.firstName} ${user.lastName}` : "Owner",
+  });
+
+  const requestId = `cr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  await db.execute(sql`
+    INSERT INTO clearance_requests (id, case_id, clearance_type, status, municipality_reference, notes)
+    VALUES (${requestId}, ${caseId}, ${clearanceType}, 'requested', ${providerResponse.reference}, ${providerResponse.message})
+  `);
+
+  // Write audit event
+  await db.insert(auditEventsTable).values({
+    caseId, eventType: "clearance_requested",
+    description: `${clearanceType.charAt(0).toUpperCase() + clearanceType.slice(1)} clearance figures requested. Reference: ${providerResponse.reference}`,
+    milestone: false, stage: txCase?.stage ?? "compliance_clearances", createdBy: req.userId!,
+  });
+
+  // Simulate async municipality response — figures arrive after a delay
+  const delayMs = providerResponse.responseDelayMs;
+  setTimeout(async () => {
+    try {
+      const figures = providerResponse.estimatedFigures ?? 5000_00;
+      await db.execute(sql`
+        UPDATE clearance_requests
+        SET status = 'figures_received', figures_amount = ${figures},
+            figures_received_at = NOW(), updated_at = NOW()
+        WHERE id = ${requestId}
+      `);
+      // Notify seller
+      if (party.userId) {
+        await db.insert(notificationsTable).values({
+          userId: party.userId!,
+          type: "milestone",
+          title: `${clearanceType.charAt(0).toUpperCase() + clearanceType.slice(1)} clearance figures received`,
+          message: `Clearance figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received from the municipality. Please confirm payment.`,
+          caseId, actionUrl: `/cases/${caseId}`,
+        });
+      }
+    } catch (e) { console.error("Clearance figures simulation error:", e); }
+  }, delayMs);
+
+  res.status(201).json({
+    requestId, clearanceType, status: "requested",
+    municipalityReference: providerResponse.reference,
+    message: providerResponse.message,
+    estimatedFigures: providerResponse.estimatedFigures,
+    dueByDate: providerResponse.dueByDate,
+  });
+});
+
+// ─── PATCH /cases/:caseId/clearances/:requestId ───────────────────────────────
+
+router.patch("/cases/:caseId/clearances/:requestId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const { requestId } = req.params;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  const [existing] = qrows(await db.execute(sql`SELECT * FROM clearance_requests WHERE id = ${requestId} AND case_id = ${caseId}`));
+  if (!existing) { res.status(404).json({ error: "Clearance request not found" }); return; }
+
+  const { action, certificateUrl, certificateFileKey, figuresAmount, notes } = req.body;
+
+  if (action === "confirm_payment") {
+    await db.execute(sql`
+      UPDATE clearance_requests
+      SET status = 'payment_confirmed', payment_confirmed_at = NOW(), updated_at = NOW()
+      WHERE id = ${requestId}
+    `);
+  } else if (action === "upload_certificate") {
+    // certificateUrl is optional here — a stub marks intent; a real upload flow can provide it
+    const urlToStore = certificateUrl ?? `/clearances/${requestId}/certificate-pending`;
+    await db.execute(sql`
+      UPDATE clearance_requests
+      SET status = 'certificate_uploaded', certificate_url = ${urlToStore},
+          certificate_file_key = ${certificateFileKey ?? null}, updated_at = NOW()
+      WHERE id = ${requestId}
+    `);
+  } else if (action === "update_figures") {
+    await db.execute(sql`
+      UPDATE clearance_requests
+      SET figures_amount = ${Number(figuresAmount)}, notes = ${notes ?? existing.notes},
+          figures_received_at = NOW(), status = 'figures_received', updated_at = NOW()
+      WHERE id = ${requestId}
+    `);
+  } else {
+    res.status(400).json({ error: "action must be 'confirm_payment', 'upload_certificate', or 'update_figures'" });
+    return;
+  }
+
+  const [updated] = qrows(await db.execute(sql`SELECT * FROM clearance_requests WHERE id = ${requestId}`));
+
+  await db.insert(auditEventsTable).values({
+    caseId, eventType: "clearance_updated",
+    description: `${existing.clearance_type} clearance: ${action.replace(/_/g, " ")}`,
+    milestone: action === "upload_certificate", stage: "compliance_clearances", createdBy: req.userId!,
+  });
+
+  res.json({
+    id: updated.id, caseId: updated.case_id, clearanceType: updated.clearance_type,
+    status: updated.status, figuresAmount: updated.figures_amount,
+    figuresReceivedAt: updated.figures_received_at, paymentConfirmedAt: updated.payment_confirmed_at,
+    certificateUrl: updated.certificate_url, municipalityReference: updated.municipality_reference,
+    notes: updated.notes, createdAt: updated.created_at, updatedAt: updated.updated_at,
   });
 });
 

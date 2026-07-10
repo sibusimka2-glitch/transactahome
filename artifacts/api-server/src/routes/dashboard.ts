@@ -1,13 +1,15 @@
 import { Router, type IRouter } from "express";
-import { db, listingsTable, casesTable, casePartiesTable, caseTasksTable, notificationsTable, offersTable, savedSearchesTable, favoritesTable, viewingRequestsTable, verificationRecordsTable, usersTable } from "@workspace/db";
+import { db, listingsTable, casesTable, casePartiesTable, caseTasksTable, notificationsTable, offersTable, savedSearchesTable, favoritesTable, viewingRequestsTable, verificationRecordsTable, usersTable, complianceItemsTable } from "@workspace/db";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 
 const router: IRouter = Router();
 
+const PUBLISH_STATUSES = new Set(["triage_passed", "attorney_confirmed", "uploaded"]);
+
 // GET /dashboard/seller
 router.get("/dashboard/seller", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const [listings, cases, alerts] = await Promise.all([
+  const [listings, cases] = await Promise.all([
     db.select().from(listingsTable).where(eq(listingsTable.sellerId, req.userId!)).orderBy(sql`${listingsTable.updatedAt} DESC`).limit(10),
     (async () => {
       const parties = await db.select({ caseId: casePartiesTable.caseId }).from(casePartiesTable).where(and(eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.role, "seller")));
@@ -15,8 +17,55 @@ router.get("/dashboard/seller", requireAuth, async (req: AuthRequest, res): Prom
       if (!caseIds.length) return [];
       return db.select().from(casesTable).where(and(inArray(casesTable.id, caseIds), eq(casesTable.status, "active"))).orderBy(sql`${casesTable.updatedAt} DESC`).limit(5);
     })(),
-    [] as string[], // compliance alerts placeholder
   ]);
+
+  // ── Real compliance alerts: batch-fetch all blocking items for seller's listings ──
+  const listingIds = listings.map(l => l.id);
+  const complianceAlerts: { listingId: string; suburb: string; blockedItems: { key: string; label: string; status: string; reason: string | null }[] }[] = [];
+
+  if (listingIds.length > 0) {
+    const allItems = await db.select().from(complianceItemsTable)
+      .where(and(inArray(complianceItemsTable.listingId, listingIds), eq(complianceItemsTable.required, true)));
+    const byListing = new Map<string, typeof allItems>();
+    for (const item of allItems) {
+      const existing = byListing.get(item.listingId) ?? [];
+      existing.push(item);
+      byListing.set(item.listingId, existing);
+    }
+    for (const listing of listings) {
+      const items = byListing.get(listing.id) ?? [];
+      const blocked = items.filter(i => !PUBLISH_STATUSES.has(i.status)).map(i => ({
+        key: i.key,
+        label: i.label,
+        status: i.status,
+        reason: i.visionTriageMessage ?? (
+          i.status === "triage_flagged" ? `${i.label} was flagged — needs replacement or attorney review` :
+          i.status === "not_started" ? `${i.label} has not been uploaded yet` :
+          null
+        ),
+      }));
+      if (blocked.length > 0) {
+        complianceAlerts.push({ listingId: listing.id, suburb: listing.suburb, blockedItems: blocked });
+      }
+    }
+  }
+
+  // ── Real viewing requests with buyer info ──
+  const pendingViewings = listingIds.length > 0
+    ? await db.select({
+        viewing: viewingRequestsTable,
+        suburb: listingsTable.suburb,
+        buyerFirstName: usersTable.firstName,
+        buyerLastName: usersTable.lastName,
+        buyerTier: usersTable.verificationTier,
+      })
+      .from(viewingRequestsTable)
+      .innerJoin(listingsTable, eq(viewingRequestsTable.listingId, listingsTable.id))
+      .innerJoin(usersTable, eq(viewingRequestsTable.buyerId, usersTable.id))
+      .where(and(inArray(viewingRequestsTable.listingId, listingIds), eq(viewingRequestsTable.status, "pending")))
+      .orderBy(sql`${viewingRequestsTable.createdAt} ASC`)
+      .limit(20)
+    : [];
 
   const activeCaseSummaries = await Promise.all(cases.map(async c => {
     const [offer] = await db.select({ offerPrice: offersTable.offerPrice }).from(offersTable).where(eq(offersTable.id, c.offerId));
@@ -36,16 +85,14 @@ router.get("/dashboard/seller", requireAuth, async (req: AuthRequest, res): Prom
     ? await db.select().from(caseTasksTable).where(and(inArray(caseTasksTable.caseId, caseIds), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`, eq(caseTasksTable.lane, "seller"))).orderBy(sql`${caseTasksTable.dueDate} ASC`).limit(10)
     : [];
 
-  const viewingCount = await db.select({ count: sql<number>`count(*)` }).from(viewingRequestsTable)
-    .innerJoin(listingsTable, eq(viewingRequestsTable.listingId, listingsTable.id))
-    .where(and(eq(listingsTable.sellerId, req.userId!), eq(viewingRequestsTable.status, "pending")));
-
   const recentOffers = await db.select().from(offersTable).where(eq(offersTable.sellerId, req.userId!)).orderBy(sql`${offersTable.createdAt} DESC`).limit(5);
 
   const sellerListingSummaries = listings.map(l => ({
     id: l.id, status: l.status, suburb: l.suburb, city: l.city, propertyType: l.propertyType,
     beds: l.beds, baths: l.baths, garages: l.garages, askingPrice: l.askingPrice,
     coverPhotoUrl: l.coverPhotoUrl ?? null, hasTour: l.hasTour, erfSize: l.erfSize,
+    complianceScore: l.complianceScore ?? 0,
+    title: (l as any).title ?? `${l.beds}-bedroom ${l.propertyType.replace(/_/g, " ")} in ${l.suburb}`,
   }));
 
   res.json({
@@ -54,11 +101,27 @@ router.get("/dashboard/seller", requireAuth, async (req: AuthRequest, res): Prom
     pendingTasks: pendingTasks.map(t => ({
       id: t.id, caseId: t.caseId, title: t.title, description: t.description ?? null,
       assignedRole: t.assignedRole, status: t.status, lane: t.lane,
+      notes: t.notes ?? null,
       dueDate: t.dueDate?.toISOString() ?? null, completedAt: t.completedAt?.toISOString() ?? null,
       dependsOn: t.dependsOn ?? [], isBlocked: false, createdAt: t.createdAt.toISOString(),
     })),
-    complianceAlerts: alerts,
-    totalViewingRequests: Number(viewingCount[0]?.count ?? 0),
+    complianceAlerts,
+    pendingViewings: pendingViewings.map(row => ({
+      id: row.viewing.id,
+      listingId: row.viewing.listingId,
+      suburb: row.suburb,
+      buyerId: row.viewing.buyerId,
+      buyerName: `${row.buyerFirstName} ${row.buyerLastName}`.trim(),
+      buyerTier: row.buyerTier ?? 0,
+      status: row.viewing.status,
+      preferredDate: row.viewing.preferredDate,
+      preferredTime: row.viewing.preferredTime,
+      message: row.viewing.message ?? null,
+      confirmedDate: row.viewing.confirmedDate ?? null,
+      confirmedTime: row.viewing.confirmedTime ?? null,
+      createdAt: row.viewing.createdAt.toISOString(),
+    })),
+    totalViewingRequests: pendingViewings.length,
     recentOffers: recentOffers.map(o => ({
       id: o.id, listingId: o.listingId, caseId: o.caseId ?? null, buyerId: o.buyerId, sellerId: o.sellerId,
       parentOfferId: o.parentOfferId ?? null, version: o.version, status: o.status,
@@ -74,14 +137,23 @@ router.get("/dashboard/seller", requireAuth, async (req: AuthRequest, res): Prom
 
 // GET /dashboard/buyer
 router.get("/dashboard/buyer", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!));
   const [verRecord, favListings, searches, pendingViewings] = await Promise.all([
     db.select().from(verificationRecordsTable).where(eq(verificationRecordsTable.userId, req.userId!)).orderBy(sql`${verificationRecordsTable.createdAt} DESC`).limit(1),
     db.select({ listing: listingsTable }).from(favoritesTable).innerJoin(listingsTable, eq(favoritesTable.listingId, listingsTable.id)).where(eq(favoritesTable.userId, req.userId!)).limit(6),
     db.select().from(savedSearchesTable).where(eq(savedSearchesTable.userId, req.userId!)).orderBy(sql`${savedSearchesTable.createdAt} DESC`).limit(5),
-    db.select().from(viewingRequestsTable).where(and(eq(viewingRequestsTable.buyerId, req.userId!), eq(viewingRequestsTable.status, "pending"))).orderBy(sql`${viewingRequestsTable.createdAt} DESC`).limit(5),
+    // Join with listings to get suburb
+    db.select({
+      viewing: viewingRequestsTable,
+      suburb: listingsTable.suburb,
+      listingTitle: sql<string>`COALESCE(${listingsTable.suburb} || ', ' || ${listingsTable.city}, ${listingsTable.suburb})`,
+    })
+    .from(viewingRequestsTable)
+    .innerJoin(listingsTable, eq(viewingRequestsTable.listingId, listingsTable.id))
+    .where(and(eq(viewingRequestsTable.buyerId, req.userId!), sql`${viewingRequestsTable.status} IN ('pending', 'confirmed')`))
+    .orderBy(sql`${viewingRequestsTable.createdAt} DESC`)
+    .limit(5),
   ]);
-
-  const [user] = await db.select({ verificationTier: usersTable.verificationTier }).from(usersTable).where(eq(usersTable.id, req.userId!));
 
   const verStatus = verRecord[0] ? {
     tier: parseInt(verRecord[0].tier, 10),
@@ -112,6 +184,9 @@ router.get("/dashboard/buyer", requireAuth, async (req: AuthRequest, res): Promi
     ? await db.select().from(caseTasksTable).where(and(inArray(caseTasksTable.caseId, caseIds), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`, eq(caseTasksTable.lane, "buyer"))).limit(5)
     : [];
 
+  const buyerName = user ? `${user.firstName} ${user.lastName}`.trim() : "Buyer";
+  const buyerTier = user?.verificationTier ?? 0;
+
   res.json({
     verificationStatus: verStatus,
     savedListings: favListings.map(f => ({
@@ -123,7 +198,7 @@ router.get("/dashboard/buyer", requireAuth, async (req: AuthRequest, res): Promi
     activeCases: activeCaseSummaries,
     pendingTasks: pendingTasks.map(t => ({
       id: t.id, caseId: t.caseId, title: t.title, description: t.description ?? null,
-      assignedRole: t.assignedRole, status: t.status, lane: t.lane,
+      notes: t.notes ?? null, assignedRole: t.assignedRole, status: t.status, lane: t.lane,
       dueDate: t.dueDate?.toISOString() ?? null, completedAt: t.completedAt?.toISOString() ?? null,
       dependsOn: t.dependsOn ?? [], isBlocked: false, createdAt: t.createdAt.toISOString(),
     })),
@@ -132,11 +207,21 @@ router.get("/dashboard/buyer", requireAuth, async (req: AuthRequest, res): Promi
       priceMax: s.priceMax ?? null, bedsMin: s.bedsMin ?? null, propertyType: s.propertyType ?? null,
       features: s.features ?? null, alertsEnabled: s.alertsEnabled, createdAt: s.createdAt.toISOString(),
     })),
-    pendingViewings: pendingViewings.map(v => ({
-      id: v.id, listingId: v.listingId, buyerId: v.buyerId, buyerName: null, buyerTier: 1,
-      status: v.status, preferredDate: v.preferredDate, preferredTime: v.preferredTime,
-      message: v.message ?? null, confirmedDate: v.confirmedDate ?? null, confirmedTime: v.confirmedTime ?? null,
-      createdAt: v.createdAt.toISOString(),
+    pendingViewings: pendingViewings.map(row => ({
+      id: row.viewing.id,
+      listingId: row.viewing.listingId,
+      suburb: row.suburb,
+      listingTitle: row.listingTitle,
+      buyerId: row.viewing.buyerId,
+      buyerName,
+      buyerTier,
+      status: row.viewing.status,
+      preferredDate: row.viewing.preferredDate,
+      preferredTime: row.viewing.preferredTime,
+      message: row.viewing.message ?? null,
+      confirmedDate: row.viewing.confirmedDate ?? null,
+      confirmedTime: row.viewing.confirmedTime ?? null,
+      createdAt: row.viewing.createdAt.toISOString(),
     })),
   });
 });
