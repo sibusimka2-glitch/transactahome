@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, bondApplicationsTable, lenderOffersTable } from "@workspace/db";
+import { db, bondApplicationsTable, lenderOffersTable, casesTable } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { eq, desc, asc } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
@@ -104,6 +104,17 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
   `));
   if (!party && req.userRole !== "admin") {
     res.status(403).json({ error: "Only the buyer for this case can submit a bond application" });
+    return;
+  }
+
+  // Reject if the case has been cancelled (lapsed OTP)
+  const [txCase] = await db.select({ status: casesTable.status }).from(casesTable).where(eq(casesTable.id, caseId));
+  if (!txCase) {
+    res.status(404).json({ error: "Case not found" });
+    return;
+  }
+  if (txCase.status === "cancelled") {
+    res.status(409).json({ error: "Cannot submit a bond application on a cancelled case" });
     return;
   }
 

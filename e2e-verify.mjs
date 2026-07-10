@@ -971,6 +971,100 @@ async function runPathF() {
   console.log(`\n✅ PATH F complete — caseId: ${caseId}`);
 }
 
+async function runPathG() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH G — Bond re-submit rejected on cancelled case");
+  console.log("═══════════════════════════════════════");
+
+  // Register a fresh buyer
+  const buyer = await registerFreshBuyer("g");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  // Get a live listing owned by Thabo
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) { check("Live listing for Path G", false, "no listings"); return; }
+  const listingId = listing.id;
+
+  // Submit offer, seller accepts, both sign
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "bond", bondAmount: Math.round(listing.askingPrice * 0.9),
+    occupationDate: "2026-10-01", has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (G)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+  if (!offerId) return;
+
+  await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer-g.pdf" }, buyer.token);
+  const signRes = await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/seller-g.pdf" }, SELLER_TOKEN);
+  check("Both sign (G)", signRes.status === 200, JSON.stringify(signRes.data));
+  const caseId = signRes.data?.caseId;
+  check("caseId from sign (G)", !!caseId, JSON.stringify(signRes.data));
+  if (!caseId) return;
+
+  // Progress to bond_application stage
+  const pG1 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("signed→suspensive (G)", pG1.data?.stage === "suspensive_conditions", `got ${pG1.data?.stage}`);
+  const pG2 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Stage = bond_application (G)", pG2.data?.stage === "bond_application", `got ${pG2.data?.stage}`);
+
+  // Submit bond application with low income — all lenders will decline
+  const bondRes = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 100000,   // R1,000/month — all decline
+    expensesMonthly: 90000,
+    employmentType: "self_employed",
+    employmentDurationMonths: 1,
+    termMonths: 240,
+  }, buyer.token);
+  check("POST /bond/apply (G) 202", bondRes.status === 202, JSON.stringify(bondRes.data));
+
+  // Wait for all lender responses
+  console.log("   ⏳ Polling for lender responses (all should decline)…");
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    return total > 0 && (s.data?.offers?.length ?? 0) >= total;
+  }, 10000, 500);
+
+  // Lapse the case
+  const lapseRes = await api("POST", `/api/cases/${caseId}/lapse`, {
+    reason: "Path G: all lenders declined — lapsing OTP",
+  }, buyer.token);
+  check("POST /lapse 200 (G)", lapseRes.status === 200, JSON.stringify(lapseRes.data));
+  const lapseStatus = lapseRes.data?.status;
+  check("Case cancelled/lapsed (G)", lapseStatus === "cancelled" || lapseStatus === "lapsed",
+    `got ${lapseStatus}`);
+
+  // Attempt to re-submit a bond application on the now-cancelled case — must be rejected
+  console.log("\n📋 Attempt bond re-submit on cancelled case (should be rejected)…");
+  const resubmitRes = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 8500000,  // high income — would qualify if case were open
+    expensesMonthly: 2000000,
+    employmentType: "employed",
+    employmentDurationMonths: 60,
+    termMonths: 240,
+  }, buyer.token);
+  check("Re-submit on cancelled case rejected (409) (G)", resubmitRes.status === 409,
+    `got ${resubmitRes.status}: ${JSON.stringify(resubmitRes.data)}`);
+  check("Error message mentions cancelled case (G)",
+    resubmitRes.data?.error?.toLowerCase().includes("cancelled"),
+    `got: ${resubmitRes.data?.error}`);
+
+  console.log(`\n✅ PATH G complete — caseId: ${caseId}`);
+}
+
 // Main
 console.log("🏠 TransactaHome E2E Demo Verification");
 console.log("========================================\n");
@@ -1000,6 +1094,7 @@ await new Promise(r => setTimeout(r, 1000));
 try {
   await runPathA();
   await runPathB();
+  await runPathG();
   await runPathC();
   await runPathD();
   await runPathE();
