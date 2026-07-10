@@ -1,0 +1,333 @@
+import { useEffect } from "react"
+import { useLocation, Link } from "wouter"
+import { useAuth } from "@/hooks/use-auth"
+import { useGetSellerDashboard, useGetMyListings } from "@workspace/api-client-react"
+import type { Listing } from "@workspace/api-client-react"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Button } from "@/components/ui/button"
+import {
+  Plus, Home, FileText, AlertTriangle, Eye, ArrowRight,
+  CheckCircle2, Circle, ChevronRight,
+} from "lucide-react"
+import { cn } from "@/lib/utils"
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const STATUS_LABELS: Record<string, { label: string; dot: string }> = {
+  draft:              { label: "Draft",              dot: "bg-muted-foreground" },
+  pending_compliance: { label: "Pending compliance", dot: "bg-amber-400" },
+  live:               { label: "Live",               dot: "bg-green-500" },
+  under_offer:        { label: "Under offer",        dot: "bg-blue-500" },
+  sold:               { label: "Sold",               dot: "bg-primary" },
+  archived:           { label: "Archived",           dot: "bg-muted-foreground" },
+}
+
+function centsToZar(cents: number): string {
+  return `R ${Math.round(cents / 100).toLocaleString("en-ZA")}`
+}
+
+function ScorePill({ score }: { score: number | null | undefined }) {
+  if (score == null) return null
+  const color =
+    score >= 80 ? "bg-green-50 text-green-700" :
+    score >= 40 ? "bg-amber-50 text-amber-700" :
+    "bg-destructive/10 text-destructive"
+  return (
+    <span className={cn("text-xs font-semibold px-2 py-0.5 rounded-full", color)}>
+      {score}% compliant
+    </span>
+  )
+}
+
+function StatusDot({ status }: { status: string }) {
+  const cfg = STATUS_LABELS[status] ?? { label: status, dot: "bg-muted-foreground" }
+  return (
+    <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground capitalize">
+      <span className={cn("h-2 w-2 rounded-full shrink-0", cfg.dot)} />
+      {cfg.label}
+    </span>
+  )
+}
+
+// ─── Listing card ─────────────────────────────────────────────────────────────
+
+function ListingCard({ listing }: { listing: Listing }) {
+  const needsCompliance =
+    (listing.status === "draft" || listing.status === "pending_compliance") &&
+    (listing.complianceScore ?? 0) < 100
+
+  return (
+    <Card className="overflow-hidden hover:border-primary/40 transition-colors">
+      <div className="flex flex-col sm:flex-row">
+        {/* Thumbnail */}
+        <div className="w-full sm:w-44 h-32 sm:h-auto bg-muted flex-shrink-0 relative">
+          {listing.coverPhotoUrl ? (
+            <img
+              src={listing.coverPhotoUrl}
+              alt={listing.suburb}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-muted-foreground/40">
+              <Home className="h-8 w-8" />
+              <span className="text-xs">No photos</span>
+            </div>
+          )}
+        </div>
+
+        {/* Body */}
+        <div className="p-4 flex-1 flex flex-col justify-between min-w-0">
+          <div>
+            <div className="flex flex-wrap items-start justify-between gap-2 mb-1">
+              <div>
+                <h3 className="font-bold text-base font-display leading-snug">
+                  {listing.suburb}, {listing.city}
+                </h3>
+                <p className="text-xs text-muted-foreground capitalize">
+                  {listing.propertyType.replace(/_/g, " ")} · {listing.beds} bed · {listing.baths} bath
+                </p>
+              </div>
+              <span className="font-bold text-primary text-base shrink-0">
+                {centsToZar(listing.askingPrice)}
+              </span>
+            </div>
+
+            {/* Status + compliance */}
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              <StatusDot status={listing.status} />
+              <ScorePill score={listing.complianceScore} />
+            </div>
+
+            {/* Compliance progress bar */}
+            {(listing.status === "draft" || listing.status === "pending_compliance") && (
+              <div className="mt-3">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-xs text-muted-foreground">Compliance readiness</span>
+                  <span className="text-xs font-medium">{listing.complianceScore ?? 0}%</span>
+                </div>
+                <div className="h-1.5 bg-muted rounded-full overflow-hidden">
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-all",
+                      (listing.complianceScore ?? 0) >= 100 ? "bg-green-500" :
+                      (listing.complianceScore ?? 0) >= 50 ? "bg-amber-400" : "bg-destructive/60",
+                    )}
+                    style={{ width: `${listing.complianceScore ?? 0}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Actions */}
+          <div className="flex flex-wrap gap-2 mt-4">
+            <Button variant="default" size="sm" asChild>
+              <Link href={`/listings/${listing.id}/manage`}>
+                Manage listing <ChevronRight className="h-3.5 w-3.5 ml-1" />
+              </Link>
+            </Button>
+            {needsCompliance && (
+              <Button variant="outline" size="sm" asChild>
+                <Link href={`/listings/${listing.id}/compliance`}>
+                  <FileText className="h-3.5 w-3.5 mr-1.5" /> Compliance
+                </Link>
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" asChild>
+              <Link href={`/listings/${listing.id}`}>
+                <Eye className="h-3.5 w-3.5 mr-1.5" /> Public view
+              </Link>
+            </Button>
+          </div>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+// ─── Page ─────────────────────────────────────────────────────────────────────
+
+export default function SellerDashboard() {
+  const { user, isAuthenticated, isLoading: isAuthLoading } = useAuth()
+  const [, setLocation] = useLocation()
+
+  useEffect(() => {
+    if (!isAuthLoading && !isAuthenticated) setLocation("/login")
+    else if (user && user.role !== "seller" && user.role !== "admin") setLocation("/")
+  }, [isAuthenticated, isAuthLoading, user, setLocation])
+
+  const isSeller = isAuthenticated && user?.role === "seller"
+
+  // Dashboard summary (viewing requests, offers, tasks, active cases)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data: dashboard, isLoading: dashLoading } = useGetSellerDashboard({ query: { enabled: isSeller } as any })
+
+  // Full listing list with compliance scores
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data: myListings = [], isLoading: listingsLoading } = useGetMyListings({ query: { enabled: isSeller } as any })
+
+  if (isAuthLoading) return null
+
+  const isLoading = dashLoading || listingsLoading
+
+  return (
+    <div className="container py-8 space-y-8">
+      {/* Header */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+        <div>
+          <h1 className="text-3xl font-display font-bold">Welcome back, {user?.firstName}</h1>
+          <p className="text-muted-foreground mt-1">Here's the status of your property sales.</p>
+        </div>
+        <Button asChild className="shrink-0 bg-primary text-primary-foreground hover:bg-primary/90">
+          <Link href="/listings/new">
+            <Plus className="mr-2 h-4 w-4" />
+            New listing
+          </Link>
+        </Button>
+      </div>
+
+      {/* Summary stats */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <Card className="bg-primary text-primary-foreground border-none">
+          <CardHeader className="pb-2">
+            <CardDescription className="text-primary-foreground/80">My listings</CardDescription>
+            <CardTitle className="text-3xl font-display">{isLoading ? "—" : myListings.length}</CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>Viewing requests</CardDescription>
+            <CardTitle className="text-3xl font-display">{isLoading ? "—" : dashboard?.totalViewingRequests ?? 0}</CardTitle>
+          </CardHeader>
+        </Card>
+        <Card>
+          <CardHeader className="pb-2">
+            <CardDescription>Pending offers</CardDescription>
+            <CardTitle className="text-3xl font-display">{isLoading ? "—" : dashboard?.recentOffers?.length ?? 0}</CardTitle>
+          </CardHeader>
+        </Card>
+        <Card className={dashboard?.pendingTasks?.length ? "border-secondary/50 bg-secondary/5" : ""}>
+          <CardHeader className="pb-2">
+            <CardDescription>Action required</CardDescription>
+            <CardTitle className="text-3xl font-display">{isLoading ? "—" : dashboard?.pendingTasks?.length ?? 0}</CardTitle>
+          </CardHeader>
+        </Card>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Listings list */}
+        <div className="lg:col-span-2 space-y-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-bold font-display">Your properties</h2>
+          </div>
+
+          {isLoading ? (
+            <div className="space-y-3">
+              {[1, 2].map((i) => (
+                <Card key={i} className="h-40 animate-pulse bg-muted/40" />
+              ))}
+            </div>
+          ) : myListings.length === 0 ? (
+            <Card className="border-dashed bg-muted/30">
+              <CardContent className="flex flex-col items-center justify-center p-12 text-center">
+                <div className="h-16 w-16 rounded-full bg-primary/10 flex items-center justify-center mb-4">
+                  <Home className="h-8 w-8 text-primary" />
+                </div>
+                <h3 className="text-xl font-semibold mb-2">No properties yet</h3>
+                <p className="text-muted-foreground max-w-md mb-6">
+                  List your property to start finding verified buyers without the commission fees.
+                </p>
+                <Button asChild>
+                  <Link href="/listings/new">Create your first listing</Link>
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-4">
+              {myListings.map((listing) => (
+                <ListingCard key={listing.id} listing={listing} />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Sidebar: active cases + compliance alerts */}
+        <div className="space-y-6">
+          <h2 className="text-xl font-bold font-display">Active cases</h2>
+
+          {!dashboard?.activeCases || dashboard.activeCases.length === 0 ? (
+            <Card>
+              <CardContent className="p-6 text-center text-muted-foreground">
+                <FileText className="h-10 w-10 mx-auto text-muted-foreground/30 mb-3" />
+                <p className="text-sm">No active transactions yet.</p>
+              </CardContent>
+            </Card>
+          ) : (
+            <div className="space-y-3">
+              {dashboard.activeCases.map((c: any) => (
+                <Card
+                  key={c.id}
+                  className="cursor-pointer hover:border-primary/40 transition-colors"
+                  onClick={() => setLocation(`/cases/${c.id}`)}
+                >
+                  <CardContent className="p-4">
+                    <div className="flex items-center gap-2 mb-2 flex-wrap">
+                      <span className="text-xs font-semibold px-2 py-0.5 bg-primary/10 text-primary rounded-full uppercase tracking-wider">
+                        {c.stage.replace(/_/g, " ")}
+                      </span>
+                      {c.pendingTaskCount > 0 && (
+                        <span className="text-xs font-semibold px-2 py-0.5 bg-secondary/20 text-secondary-foreground rounded-full flex items-center gap-1">
+                          <AlertTriangle className="h-3 w-3" /> {c.pendingTaskCount} tasks
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="font-bold text-sm">{c.listingSuburb}</h3>
+                    <p className="text-xs text-muted-foreground">Offer: {centsToZar(c.offerPrice)}</p>
+                    <div className="flex items-center justify-between mt-3 text-xs font-medium text-primary">
+                      <span>View case</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </div>
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+          )}
+
+          {/* Compliance alerts */}
+          {myListings.some(
+            (l) =>
+              (l.status === "draft" || l.status === "pending_compliance") &&
+              (l.complianceScore ?? 0) < 100,
+          ) && (
+            <div className="space-y-3 mt-6">
+              <h3 className="font-bold text-base flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                Compliance actions
+              </h3>
+              {myListings
+                .filter(
+                  (l) =>
+                    (l.status === "draft" || l.status === "pending_compliance") &&
+                    (l.complianceScore ?? 0) < 100,
+                )
+                .map((l) => (
+                  <Card key={l.id} className="border-amber-200 bg-amber-50/50">
+                    <CardContent className="p-3">
+                      <p className="text-xs font-semibold text-amber-800">
+                        {l.suburb} — {l.complianceScore ?? 0}% complete
+                      </p>
+                      <Button size="sm" variant="link" className="p-0 h-auto text-xs text-amber-700 mt-1" asChild>
+                        <Link href={`/listings/${l.id}/compliance`}>
+                          Upload documents <ChevronRight className="h-3 w-3 ml-0.5" />
+                        </Link>
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}

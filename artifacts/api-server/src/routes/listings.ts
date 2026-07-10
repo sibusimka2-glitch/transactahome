@@ -1,0 +1,380 @@
+import { Router, type IRouter } from "express";
+import { db, listingsTable, mediaAssetsTable, usersTable, favoritesTable, suburbMarketStatsTable } from "@workspace/db";
+import { eq, and, gte, lte, ilike, or, sql } from "drizzle-orm";
+import { requireAuth, optionalAuth, type AuthRequest } from "../middlewares/auth";
+import { getComplianceItemsForListing } from "../lib/compliance-items";
+import { complianceItemsTable } from "@workspace/db";
+
+const router: IRouter = Router();
+
+function formatListing(l: typeof listingsTable.$inferSelect) {
+  return {
+    id: l.id,
+    status: l.status,
+    suburb: l.suburb,
+    city: l.city,
+    province: l.province,
+    postalCode: l.postalCode ?? null,
+    latitude: l.latitude ?? null,
+    longitude: l.longitude ?? null,
+    propertyType: l.propertyType,
+    erfSize: l.erfSize,
+    floorSize: l.floorSize ?? null,
+    beds: l.beds,
+    baths: l.baths,
+    garages: l.garages,
+    askingPrice: l.askingPrice,
+    monthlyLevy: l.monthlyLevy ?? null,
+    monthlyRates: l.monthlyRates ?? null,
+    description: l.description ?? null,
+    features: l.features ?? {},
+    sellerId: l.sellerId,
+    coverPhotoUrl: l.coverPhotoUrl ?? null,
+    photoCount: l.photoCount,
+    complianceScore: l.complianceScore ?? null,
+    hasTour: l.hasTour,
+    isSectionalTitle: l.isSectionalTitle,
+    createdAt: l.createdAt.toISOString(),
+    updatedAt: l.updatedAt.toISOString(),
+  };
+}
+
+// GET /listings — public search
+router.get("/listings", optionalAuth, async (req: AuthRequest, res): Promise<void> => {
+  const { suburb, priceMin, priceMax, bedsMin, propertyType, features, page = "1", limit = "20" } = req.query as Record<string, string>;
+  const pageNum = Math.max(1, parseInt(page, 10) || 1);
+  const limitNum = Math.min(50, parseInt(limit, 10) || 20);
+  const offset = (pageNum - 1) * limitNum;
+
+  const conditions = [eq(listingsTable.status, "live")];
+  if (suburb) conditions.push(ilike(listingsTable.suburb, `%${suburb}%`));
+  if (priceMin) conditions.push(gte(listingsTable.askingPrice, parseInt(priceMin, 10)));
+  if (priceMax) conditions.push(lte(listingsTable.askingPrice, parseInt(priceMax, 10)));
+  if (bedsMin) conditions.push(gte(listingsTable.beds, parseInt(bedsMin, 10)));
+  if (propertyType) conditions.push(eq(listingsTable.propertyType, propertyType as any));
+
+  const [listings, countResult] = await Promise.all([
+    db.select().from(listingsTable).where(and(...conditions)).limit(limitNum).offset(offset).orderBy(sql`${listingsTable.createdAt} DESC`),
+    db.select({ count: sql<number>`count(*)` }).from(listingsTable).where(and(...conditions)),
+  ]);
+
+  const total = Number(countResult[0]?.count ?? 0);
+  res.json({
+    listings: listings.map(l => ({
+      id: l.id,
+      status: l.status,
+      suburb: l.suburb,
+      city: l.city,
+      propertyType: l.propertyType,
+      beds: l.beds,
+      baths: l.baths,
+      garages: l.garages,
+      askingPrice: l.askingPrice,
+      coverPhotoUrl: l.coverPhotoUrl ?? null,
+      hasTour: l.hasTour,
+      erfSize: l.erfSize,
+    })),
+    total,
+    page: pageNum,
+    limit: limitNum,
+  });
+});
+
+// POST /listings — create
+router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  if (req.userRole !== "seller" && req.userRole !== "admin") {
+    res.status(403).json({ error: "Only sellers can create listings" });
+    return;
+  }
+  const { streetAddress, suburb, city, province, postalCode, latitude, longitude,
+    propertyType, erfSize, floorSize, beds, baths, garages, askingPrice,
+    monthlyLevy, monthlyRates, description, features, maritalStatus, isSectionalTitle } = req.body;
+
+  if (!suburb || !city || !propertyType || !erfSize || !beds || baths === undefined || !askingPrice) {
+    res.status(400).json({ error: "Missing required listing fields" });
+    return;
+  }
+
+  const [listing] = await db.insert(listingsTable).values({
+    sellerId: req.userId!,
+    suburb, city,
+    province: province || "Gauteng",
+    postalCode: postalCode ?? null,
+    streetAddress: streetAddress ?? null,
+    latitude: latitude ?? null,
+    longitude: longitude ?? null,
+    propertyType,
+    erfSize: parseInt(erfSize, 10),
+    floorSize: floorSize ? parseInt(floorSize, 10) : null,
+    beds: parseInt(beds, 10),
+    baths: parseFloat(baths),
+    garages: garages ? parseInt(garages, 10) : 0,
+    askingPrice: parseInt(askingPrice, 10),
+    monthlyLevy: monthlyLevy ? parseInt(monthlyLevy, 10) : null,
+    monthlyRates: monthlyRates ? parseInt(monthlyRates, 10) : null,
+    description: description ?? null,
+    features: features ?? {},
+    maritalStatus: maritalStatus ?? null,
+    isSectionalTitle: isSectionalTitle ?? false,
+  }).returning();
+
+  // Auto-create compliance checklist items
+  const feat = features ?? {};
+  const complianceTemplates = getComplianceItemsForListing({
+    isSectionalTitle: isSectionalTitle ?? false,
+    hasGas: false,
+    hasBorehole: feat.borehole ?? false,
+    hasElectricFence: feat.electricFence ?? false,
+    isCapeTown: false,
+  });
+
+  if (complianceTemplates.length > 0) {
+    await db.insert(complianceItemsTable).values(
+      complianceTemplates.map(t => ({
+        listingId: listing.id,
+        key: t.key,
+        label: t.label,
+        description: t.description,
+        required: t.required,
+        category: t.category,
+        condition: t.condition ?? null,
+        why: t.why,
+        issuer: t.issuer,
+        typicalCost: t.typicalCost,
+        typicalTurnaround: t.typicalTurnaround,
+      }))
+    );
+  }
+
+  req.log.info({ listingId: listing.id }, "Listing created");
+  res.status(201).json(formatListing(listing));
+});
+
+// GET /listings/mine
+router.get("/listings/mine", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listings = await db.select().from(listingsTable).where(eq(listingsTable.sellerId, req.userId!)).orderBy(sql`${listingsTable.updatedAt} DESC`);
+  res.json(listings.map(formatListing));
+});
+
+// GET /listings/:listingId — detail
+router.get("/listings/:listingId", optionalAuth, async (req: AuthRequest, res): Promise<void> => {
+  const { listingId } = req.params;
+  const id = Array.isArray(listingId) ? listingId[0] : listingId;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, id));
+  if (!listing) { res.status(404).json({ error: "Listing not found" }); return; }
+
+  // Unpublished listings only visible to the seller or admin
+  if (listing.status === "draft" || listing.status === "archived") {
+    if (listing.sellerId !== req.userId && req.userRole !== "admin") {
+      res.status(404).json({ error: "Listing not found" }); return;
+    }
+  }
+
+  const photos = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, id)).orderBy(mediaAssetsTable.sortOrder);
+
+  // Suburb stats for context
+  const [stats] = await db.select().from(suburbMarketStatsTable).where(ilike(suburbMarketStatsTable.suburb, listing.suburb));
+
+  const isSeller = listing.sellerId === req.userId;
+  const viewerTier = req.userTier ?? 0;
+  const canSeeAddress = isSeller || viewerTier >= 1;
+
+  const [seller] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName }).from(usersTable).where(eq(usersTable.id, listing.sellerId));
+
+  res.json({
+    ...formatListing(listing),
+    streetAddress: canSeeAddress ? (listing.streetAddress ?? null) : null,
+    sellerName: canSeeAddress ? (seller ? `${seller.firstName} ${seller.lastName}` : null) : null,
+    viewerTier,
+    photos: photos.map(p => ({
+      id: p.id,
+      url: p.url,
+      roomLabel: p.roomLabel ?? null,
+      sortOrder: p.sortOrder,
+      isCover: p.isCover,
+      visionTags: p.visionTags ?? [],
+      visionRoomType: p.visionRoomType ?? null,
+      qualityFlag: p.qualityFlag ?? null,
+    })),
+    suburbStats: stats ? {
+      suburb: stats.suburb,
+      medianSalePrice: stats.medianSalePrice,
+      pricePerSqm: stats.pricePerSqm,
+      avgDaysToSale: stats.avgDaysToSale,
+      disclaimer: "Indicative data only. Not a formal valuation. Source: TransactaHome Market Data (mock).",
+    } : null,
+  });
+});
+
+// PATCH /listings/:listingId
+router.patch("/listings/:listingId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const id = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, id));
+  if (!listing) { res.status(404).json({ error: "Not found" }); return; }
+  if (listing.sellerId !== req.userId && req.userRole !== "admin") { res.status(403).json({ error: "Forbidden" }); return; }
+
+  const { askingPrice, description, monthlyLevy, monthlyRates, features, beds, baths, garages, floorSize } = req.body;
+  const updates: Partial<typeof listingsTable.$inferInsert> = {};
+  if (askingPrice !== undefined) updates.askingPrice = parseInt(askingPrice, 10);
+  if (description !== undefined) updates.description = description;
+  if (monthlyLevy !== undefined) updates.monthlyLevy = monthlyLevy ? parseInt(monthlyLevy, 10) : null;
+  if (monthlyRates !== undefined) updates.monthlyRates = monthlyRates ? parseInt(monthlyRates, 10) : null;
+  if (features !== undefined) updates.features = features;
+  if (beds !== undefined) updates.beds = parseInt(beds, 10);
+  if (baths !== undefined) updates.baths = parseFloat(baths);
+  if (garages !== undefined) updates.garages = parseInt(garages, 10);
+  if (floorSize !== undefined) updates.floorSize = floorSize ? parseInt(floorSize, 10) : null;
+
+  const [updated] = await db.update(listingsTable).set(updates).where(eq(listingsTable.id, id)).returning();
+  res.json(formatListing(updated));
+});
+
+// DELETE /listings/:listingId
+router.delete("/listings/:listingId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const id = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, id));
+  if (!listing) { res.status(404).json({ error: "Not found" }); return; }
+  if (listing.sellerId !== req.userId && req.userRole !== "admin") { res.status(403).json({ error: "Forbidden" }); return; }
+  await db.update(listingsTable).set({ status: "archived" }).where(eq(listingsTable.id, id));
+  res.json({ success: true, message: "Listing archived" });
+});
+
+// PATCH /listings/:listingId/status
+router.patch("/listings/:listingId/status", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const id = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, id));
+  if (!listing) { res.status(404).json({ error: "Not found" }); return; }
+  if (listing.sellerId !== req.userId && req.userRole !== "admin") { res.status(403).json({ error: "Forbidden" }); return; }
+
+  const { status } = req.body;
+  const allowed = ["draft", "pending_compliance", "live", "under_offer", "sold", "archived"];
+  if (!allowed.includes(status)) { res.status(400).json({ error: "Invalid status" }); return; }
+
+  const [updated] = await db.update(listingsTable).set({ status }).where(eq(listingsTable.id, id)).returning();
+  res.json(formatListing(updated));
+});
+
+// GET /listings/:listingId/photos
+router.get("/listings/:listingId/photos", optionalAuth, async (req: AuthRequest, res): Promise<void> => {
+  const id = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const photos = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, id)).orderBy(mediaAssetsTable.sortOrder);
+  res.json(photos.map(p => ({
+    id: p.id,
+    url: p.url,
+    roomLabel: p.roomLabel ?? null,
+    sortOrder: p.sortOrder,
+    isCover: p.isCover,
+    visionTags: p.visionTags ?? [],
+    visionRoomType: p.visionRoomType ?? null,
+    qualityFlag: p.qualityFlag ?? null,
+  })));
+});
+
+// PATCH /listings/:listingId/photos — reorder + set cover
+router.patch("/listings/:listingId/photos", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const id = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, id));
+  if (!listing) { res.status(404).json({ error: "Not found" }); return; }
+  if (listing.sellerId !== req.userId) { res.status(403).json({ error: "Forbidden" }); return; }
+
+  const { photoIds, coverId } = req.body;
+  if (!Array.isArray(photoIds)) { res.status(400).json({ error: "photoIds required" }); return; }
+
+  // Reset all isCover for this listing
+  await db.update(mediaAssetsTable).set({ isCover: false }).where(eq(mediaAssetsTable.listingId, id));
+
+  // Update sort orders
+  for (let i = 0; i < photoIds.length; i++) {
+    await db.update(mediaAssetsTable)
+      .set({ sortOrder: i, isCover: photoIds[i] === coverId })
+      .where(and(eq(mediaAssetsTable.id, photoIds[i]), eq(mediaAssetsTable.listingId, id)));
+  }
+
+  // Update listing cover photo
+  if (coverId) {
+    const [cover] = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.id, coverId));
+    if (cover) {
+      await db.update(listingsTable).set({ coverPhotoUrl: cover.url }).where(eq(listingsTable.id, id));
+    }
+  }
+
+  const photos = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, id)).orderBy(mediaAssetsTable.sortOrder);
+  res.json(photos.map(p => ({
+    id: p.id, url: p.url, roomLabel: p.roomLabel ?? null,
+    sortOrder: p.sortOrder, isCover: p.isCover,
+    visionTags: p.visionTags ?? [], visionRoomType: p.visionRoomType ?? null, qualityFlag: p.qualityFlag ?? null,
+  })));
+});
+
+// DELETE /listings/:listingId/photos/:photoId
+router.delete("/listings/:listingId/photos/:photoId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listingId = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const photoId = Array.isArray(req.params.photoId) ? req.params.photoId[0] : req.params.photoId;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, listingId));
+  if (!listing || listing.sellerId !== req.userId) { res.status(403).json({ error: "Forbidden" }); return; }
+  await db.delete(mediaAssetsTable).where(and(eq(mediaAssetsTable.id, photoId), eq(mediaAssetsTable.listingId, listingId)));
+  const count = await db.select({ count: sql<number>`count(*)` }).from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, listingId));
+  await db.update(listingsTable).set({ photoCount: Number(count[0]?.count ?? 0) }).where(eq(listingsTable.id, listingId));
+  res.json({ success: true, message: "Photo deleted" });
+});
+
+// GET /listings/:listingId/comparables
+router.get("/listings/:listingId/comparables", optionalAuth, async (req: AuthRequest, res): Promise<void> => {
+  const id = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, id));
+  if (!listing) { res.status(404).json({ error: "Not found" }); return; }
+
+  // Mock comparable sales based on suburb and property type
+  const [stats] = await db.select().from(suburbMarketStatsTable).where(ilike(suburbMarketStatsTable.suburb, listing.suburb));
+  const basePrice = stats?.medianSalePrice ?? listing.askingPrice;
+  const comparables = [
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, erfSize: listing.erfSize - 50, salePrice: Math.round(basePrice * 0.93), saleDate: "2025-03-15" },
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, erfSize: listing.erfSize + 30, salePrice: Math.round(basePrice * 1.02), saleDate: "2025-01-22" },
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, erfSize: listing.erfSize - 20, salePrice: Math.round(basePrice * 0.97), saleDate: "2024-11-08" },
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds + 1, erfSize: listing.erfSize + 100, salePrice: Math.round(basePrice * 1.12), saleDate: "2024-10-30" },
+  ];
+
+  const priceSpread = basePrice * 0.1;
+  res.json({
+    suburb: listing.suburb,
+    comparables,
+    priceBandLow: Math.round(basePrice - priceSpread),
+    priceBandHigh: Math.round(basePrice + priceSpread),
+    disclaimer: "Indicative price band only, based on recent similar sales in this suburb. This is not a formal property valuation. Consult a registered valuator for an accurate market value opinion.",
+  });
+});
+
+// GET /favorites
+router.get("/favorites", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const favs = await db
+    .select({ listing: listingsTable })
+    .from(favoritesTable)
+    .innerJoin(listingsTable, eq(favoritesTable.listingId, listingsTable.id))
+    .where(eq(favoritesTable.userId, req.userId!));
+  res.json(favs.map(f => ({
+    id: f.listing.id, status: f.listing.status, suburb: f.listing.suburb,
+    city: f.listing.city, propertyType: f.listing.propertyType, beds: f.listing.beds,
+    baths: f.listing.baths, garages: f.listing.garages, askingPrice: f.listing.askingPrice,
+    coverPhotoUrl: f.listing.coverPhotoUrl ?? null, hasTour: f.listing.hasTour, erfSize: f.listing.erfSize,
+  })));
+});
+
+// POST /favorites
+router.post("/favorites", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const { listingId } = req.body;
+  if (!listingId) { res.status(400).json({ error: "listingId required" }); return; }
+  const existing = await db.select().from(favoritesTable).where(and(eq(favoritesTable.userId, req.userId!), eq(favoritesTable.listingId, listingId)));
+  if (existing.length === 0) {
+    await db.insert(favoritesTable).values({ userId: req.userId!, listingId });
+  }
+  res.status(201).json({ success: true, message: "Added to favorites" });
+});
+
+// DELETE /favorites/:listingId
+router.delete("/favorites/:listingId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listingId = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  await db.delete(favoritesTable).where(and(eq(favoritesTable.userId, req.userId!), eq(favoritesTable.listingId, listingId)));
+  res.json({ success: true, message: "Removed from favorites" });
+});
+
+export default router;

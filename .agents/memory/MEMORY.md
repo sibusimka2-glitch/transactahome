@@ -1,0 +1,2 @@
+- [TransactaHome API routing](transactahome-routing.md) — API at `/api/*` (not `/api-server`); setBaseUrl must be empty string; ZAR in cents; session tokens in DB
+- [TransactaHome seller journey](transactahome-seller-journey.md) — VisionService abstraction, feature key names, PhotoOrderInput shape, query-options pattern

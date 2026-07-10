@@ -1,22 +1,48 @@
 openapi: 3.1.0
 info:
-  # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: TransactaHome API - FSBO property transaction platform for South Africa
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: auth
+    description: Authentication and session management
+  - name: users
+    description: User profile management
+  - name: listings
+    description: Property listings
+  - name: photos
+    description: Listing photo management
+  - name: compliance
+    description: Seller compliance checklist
+  - name: verification
+    description: Buyer identity verification
+  - name: saved-searches
+    description: Saved search alerts
+  - name: favorites
+    description: Saved listings
+  - name: viewing-requests
+    description: Property viewing requests
+  - name: offers
+    description: Offer to Purchase management
+  - name: cases
+    description: Transaction case management
+  - name: notifications
+    description: In-app notifications
+  - name: market
+    description: Market data and suburb insights
+  - name: dashboard
+    description: Dashboard summaries
 paths:
   /healthz:
     get:
       operationId: healthCheck
       tags: [health]
       summary: Health check
-      description: Returns server health status
       responses:
         "200":
           description: Healthy
@@ -24,6 +50,1207 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  # ─── AUTH ──────────────────────────────────────────────────────────
+  /auth/register:
+    post:
+      operationId: register
+      tags: [auth]
+      summary: Register a new user account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegisterInput"
+      responses:
+        "201":
+          description: Registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSession"
+        "400":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: Email already registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /auth/login:
+    post:
+      operationId: login
+      tags: [auth]
+      summary: Login with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginInput"
+      responses:
+        "200":
+          description: Authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSession"
+        "401":
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      summary: Logout current session
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  /auth/me:
+    get:
+      operationId: getMe
+      tags: [auth]
+      summary: Get current authenticated user
+      responses:
+        "200":
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          description: Not authenticated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /auth/request-otp:
+    post:
+      operationId: requestOtp
+      tags: [auth]
+      summary: Request OTP for phone or email verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OtpRequestInput"
+      responses:
+        "200":
+          description: OTP sent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  /auth/verify-otp:
+    post:
+      operationId: verifyOtp
+      tags: [auth]
+      summary: Verify OTP code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OtpVerifyInput"
+      responses:
+        "200":
+          description: Verified
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+        "400":
+          description: Invalid or expired OTP
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /auth/accept-popia:
+    post:
+      operationId: acceptPopia
+      tags: [auth]
+      summary: Record POPIA consent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PopiaConsentInput"
+      responses:
+        "200":
+          description: Consent recorded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  # ─── USERS ──────────────────────────────────────────────────────────
+  /users/me:
+    patch:
+      operationId: updateProfile
+      tags: [users]
+      summary: Update user profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProfileUpdate"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+
+  # ─── LISTINGS ───────────────────────────────────────────────────────
+  /listings:
+    get:
+      operationId: searchListings
+      tags: [listings]
+      summary: Search public listings with filters
+      parameters:
+        - name: suburb
+          in: query
+          schema:
+            type: string
+        - name: priceMin
+          in: query
+          schema:
+            type: integer
+        - name: priceMax
+          in: query
+          schema:
+            type: integer
+        - name: bedsMin
+          in: query
+          schema:
+            type: integer
+        - name: propertyType
+          in: query
+          schema:
+            type: string
+        - name: features
+          in: query
+          schema:
+            type: string
+            description: Comma-separated feature flags (pool,solar,borehole,braai,fibre,prepaidMeter,electricFence)
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        "200":
+          description: Listing search results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListingSearchResult"
+
+    post:
+      operationId: createListing
+      tags: [listings]
+      summary: Create a new listing (seller only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListingInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+
+  /listings/mine:
+    get:
+      operationId: getMyListings
+      tags: [listings]
+      summary: Get seller's own listings
+      responses:
+        "200":
+          description: Seller listings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Listing"
+
+  /listings/{listingId}:
+    get:
+      operationId: getListing
+      tags: [listings]
+      summary: Get a single listing (public view, address gated by tier)
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Listing detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListingDetail"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+    patch:
+      operationId: updateListing
+      tags: [listings]
+      summary: Update a listing
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListingUpdate"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+
+    delete:
+      operationId: deleteListing
+      tags: [listings]
+      summary: Delete (archive) a listing
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Archived
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  /listings/{listingId}/status:
+    patch:
+      operationId: updateListingStatus
+      tags: [listings]
+      summary: Advance listing status (seller/admin)
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ListingStatusUpdate"
+      responses:
+        "200":
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Listing"
+
+  /listings/{listingId}/photos:
+    get:
+      operationId: getListingPhotos
+      tags: [photos]
+      summary: Get photos for a listing
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Photos
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MediaAsset"
+
+    patch:
+      operationId: reorderListingPhotos
+      tags: [photos]
+      summary: Reorder photos and set cover image
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PhotoOrderInput"
+      responses:
+        "200":
+          description: Photos reordered
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MediaAsset"
+
+  /listings/{listingId}/photos/{photoId}:
+    delete:
+      operationId: deleteListingPhoto
+      tags: [photos]
+      summary: Delete a listing photo
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: photoId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  /listings/{listingId}/comparables:
+    get:
+      operationId: getComparables
+      tags: [listings]
+      summary: Get comparable recent sales for a listing
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Comparable sales
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComparablesResult"
+
+  # ─── COMPLIANCE ─────────────────────────────────────────────────────
+  /listings/{listingId}/compliance:
+    get:
+      operationId: getComplianceChecklist
+      tags: [compliance]
+      summary: Get seller compliance checklist for a listing
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Compliance checklist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComplianceChecklist"
+
+  /listings/{listingId}/compliance/{itemKey}:
+    patch:
+      operationId: updateComplianceItem
+      tags: [compliance]
+      summary: Update a compliance checklist item (confirm/reject vision triage)
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: itemKey
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComplianceItemUpdate"
+      responses:
+        "200":
+          description: Item updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComplianceItem"
+
+  /listings/{listingId}/compliance/{itemKey}/upload:
+    post:
+      operationId: uploadComplianceDocument
+      tags: [compliance]
+      summary: Confirm document upload for a compliance item (file sent separately via multipart to /api/upload)
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: itemKey
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComplianceDocumentConfirm"
+      responses:
+        "200":
+          description: Document uploaded and triaged
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComplianceItem"
+
+  /listings/{listingId}/compliance/score:
+    get:
+      operationId: getComplianceScore
+      tags: [compliance]
+      summary: Get seller readiness score for a listing
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Readiness score
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComplianceScore"
+
+  # ─── BUYER VERIFICATION ─────────────────────────────────────────────
+  /verification/status:
+    get:
+      operationId: getVerificationStatus
+      tags: [verification]
+      summary: Get current buyer verification status
+      responses:
+        "200":
+          description: Verification status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationStatus"
+
+  /verification/initiate:
+    post:
+      operationId: initiateVerification
+      tags: [verification]
+      summary: Initiate Tier 1 identity verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerificationInitInput"
+      responses:
+        "200":
+          description: Verification session created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationSession"
+
+  /verification/submit-id:
+    post:
+      operationId: submitIdentityDocuments
+      tags: [verification]
+      summary: Submit identity info for Tier 1 verification (files uploaded via /api/upload separately)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdentityDocumentInput"
+      responses:
+        "200":
+          description: Submitted for processing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationStatus"
+
+  /verification/submit-proof-of-funds:
+    post:
+      operationId: submitProofOfFunds
+      tags: [verification]
+      summary: Submit proof of funds for Tier 2 (file uploaded via /api/upload separately)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProofOfFundsInput"
+      responses:
+        "200":
+          description: Submitted for review
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerificationStatus"
+
+  # ─── SAVED SEARCHES ──────────────────────────────────────────────────
+  /saved-searches:
+    get:
+      operationId: getSavedSearches
+      tags: [saved-searches]
+      summary: List saved searches
+      responses:
+        "200":
+          description: Saved searches
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SavedSearch"
+
+    post:
+      operationId: createSavedSearch
+      tags: [saved-searches]
+      summary: Create a saved search with alerts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SavedSearchInput"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SavedSearch"
+
+  /saved-searches/{searchId}:
+    delete:
+      operationId: deleteSavedSearch
+      tags: [saved-searches]
+      summary: Delete a saved search
+      parameters:
+        - name: searchId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  # ─── FAVORITES ───────────────────────────────────────────────────────
+  /favorites:
+    get:
+      operationId: getFavorites
+      tags: [favorites]
+      summary: Get saved listings
+      responses:
+        "200":
+          description: Favorite listings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ListingSummary"
+
+    post:
+      operationId: addFavorite
+      tags: [favorites]
+      summary: Save a listing to favorites
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FavoriteInput"
+      responses:
+        "201":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  /favorites/{listingId}:
+    delete:
+      operationId: removeFavorite
+      tags: [favorites]
+      summary: Remove a listing from favorites
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  # ─── VIEWING REQUESTS ────────────────────────────────────────────────
+  /listings/{listingId}/viewing-requests:
+    post:
+      operationId: requestViewing
+      tags: [viewing-requests]
+      summary: Request a viewing (Tier 1 buyer only)
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ViewingRequestInput"
+      responses:
+        "201":
+          description: Request submitted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewingRequest"
+
+    get:
+      operationId: getViewingRequests
+      tags: [viewing-requests]
+      summary: Get viewing requests for a listing (seller only)
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Viewing requests
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ViewingRequest"
+
+  /viewing-requests/{requestId}:
+    patch:
+      operationId: updateViewingRequest
+      tags: [viewing-requests]
+      summary: Accept or decline a viewing request
+      parameters:
+        - name: requestId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ViewingRequestUpdate"
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ViewingRequest"
+
+  # ─── OFFERS ──────────────────────────────────────────────────────────
+  /listings/{listingId}/offers:
+    post:
+      operationId: submitOffer
+      tags: [offers]
+      summary: Submit an Offer to Purchase (Tier 2 buyer only)
+      parameters:
+        - name: listingId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OfferInput"
+      responses:
+        "201":
+          description: Offer submitted and case created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+
+  /offers/{offerId}:
+    get:
+      operationId: getOffer
+      tags: [offers]
+      summary: Get offer details
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Offer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+
+  /offers/{offerId}/accept:
+    post:
+      operationId: acceptOffer
+      tags: [offers]
+      summary: Accept an offer (seller)
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Offer accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+
+  /offers/{offerId}/decline:
+    post:
+      operationId: declineOffer
+      tags: [offers]
+      summary: Decline an offer (seller)
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OfferDeclineInput"
+      responses:
+        "200":
+          description: Offer declined
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+
+  /offers/{offerId}/counter:
+    post:
+      operationId: counterOffer
+      tags: [offers]
+      summary: Submit a counter-offer
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OfferInput"
+      responses:
+        "201":
+          description: Counter-offer created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+
+  /offers/{offerId}/sign:
+    post:
+      operationId: signOtp
+      tags: [offers]
+      summary: Sign/e-sign the OTP (or confirm scan upload)
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OtpSignInput"
+      responses:
+        "200":
+          description: Signed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+
+  # ─── CASES ───────────────────────────────────────────────────────────
+  /cases:
+    get:
+      operationId: getCases
+      tags: [cases]
+      summary: List cases for the current user (role-filtered)
+      responses:
+        "200":
+          description: Cases
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CaseSummary"
+
+  /cases/{caseId}:
+    get:
+      operationId: getCase
+      tags: [cases]
+      summary: Get case details
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Case detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseDetail"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /cases/{caseId}/timeline:
+    get:
+      operationId: getCaseTimeline
+      tags: [cases]
+      summary: Get role-filtered case timeline/audit trail
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Timeline events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TimelineEvent"
+
+  /cases/{caseId}/tasks:
+    get:
+      operationId: getCaseTasks
+      tags: [cases]
+      summary: Get tasks for a case (role-filtered)
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Case tasks
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CaseTask"
+
+  /cases/{caseId}/tasks/{taskId}:
+    patch:
+      operationId: updateCaseTask
+      tags: [cases]
+      summary: Update a case task status
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: taskId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CaseTaskUpdate"
+      responses:
+        "200":
+          description: Task updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseTask"
+
+  /cases/{caseId}/documents:
+    get:
+      operationId: getCaseDocuments
+      tags: [cases]
+      summary: Get documents in the case vault (role-filtered)
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Case documents
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CaseDocument"
+
+    post:
+      operationId: uploadCaseDocument
+      tags: [cases]
+      summary: Register an uploaded document in the case vault (file uploaded via /api/upload)
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CaseDocumentInput"
+      responses:
+        "201":
+          description: Uploaded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseDocument"
+
+  # ─── NOTIFICATIONS ───────────────────────────────────────────────────
+  /notifications:
+    get:
+      operationId: getNotifications
+      tags: [notifications]
+      summary: Get notifications for current user
+      parameters:
+        - name: unreadOnly
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Notifications
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Notification"
+
+  /notifications/read-all:
+    patch:
+      operationId: markAllNotificationsRead
+      tags: [notifications]
+      summary: Mark all notifications as read
+      responses:
+        "200":
+          description: Marked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  /notifications/{notificationId}/read:
+    patch:
+      operationId: markNotificationRead
+      tags: [notifications]
+      summary: Mark a notification as read
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Marked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuccessResponse"
+
+  # ─── MARKET DATA ─────────────────────────────────────────────────────
+  /market/suburbs/{suburb}:
+    get:
+      operationId: getSuburbStats
+      tags: [market]
+      summary: Get market statistics for a suburb
+      parameters:
+        - name: suburb
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Suburb market stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuburbMarketStats"
+        "404":
+          description: Suburb not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /market/insights:
+    get:
+      operationId: getMarketInsights
+      tags: [market]
+      summary: Get general market insights (Gauteng)
+      responses:
+        "200":
+          description: Market insights
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MarketInsights"
+
+  # ─── DASHBOARD SUMMARIES (WOW ENDPOINTS) ────────────────────────────
+  /dashboard/seller:
+    get:
+      operationId: getSellerDashboard
+      tags: [dashboard]
+      summary: Seller dashboard summary
+      responses:
+        "200":
+          description: Seller dashboard
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SellerDashboard"
+
+  /dashboard/buyer:
+    get:
+      operationId: getBuyerDashboard
+      tags: [dashboard]
+      summary: Buyer dashboard summary
+      responses:
+        "200":
+          description: Buyer dashboard
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BuyerDashboard"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +1261,1116 @@ components:
       required:
         - status
 
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+      required:
+        - error
+
+    SuccessResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        message:
+          type: string
+      required:
+        - success
+
+    # ── Auth / User ────────────────────────────────────────────────
+    RegisterInput:
+      type: object
+      required: [email, password, firstName, lastName, role, popiaConsent]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+          minLength: 8
+        firstName:
+          type: string
+        lastName:
+          type: string
+        phone:
+          type: string
+        role:
+          type: string
+          enum: [seller, buyer, transfer_attorney, bond_attorney, bond_originator, admin]
+        popiaConsent:
+          type: boolean
+
+    LoginInput:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+        password:
+          type: string
+
+    AuthSession:
+      type: object
+      required: [user, token]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        token:
+          type: string
+
+    User:
+      type: object
+      required: [id, email, firstName, lastName, role, verificationTier, emailVerified, phoneVerified, popiaConsentAt]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+        firstName:
+          type: string
+        lastName:
+          type: string
+        phone:
+          type: ["string", "null"]
+        role:
+          type: string
+          enum: [seller, buyer, transfer_attorney, bond_attorney, bond_originator, admin]
+        verificationTier:
+          type: integer
+          description: "0=public, 1=identity verified, 2=proof of funds verified"
+        emailVerified:
+          type: boolean
+        phoneVerified:
+          type: boolean
+        popiaConsentAt:
+          type: ["string", "null"]
+        avatarUrl:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+
+    ProfileUpdate:
+      type: object
+      properties:
+        firstName:
+          type: string
+        lastName:
+          type: string
+        phone:
+          type: string
+
+    OtpRequestInput:
+      type: object
+      required: [channel]
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+
+    OtpVerifyInput:
+      type: object
+      required: [channel, code]
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        code:
+          type: string
+
+    PopiaConsentInput:
+      type: object
+      required: [consent]
+      properties:
+        consent:
+          type: boolean
+
+    # ── Listings ───────────────────────────────────────────────────
+    ListingInput:
+      type: object
+      required: [propertyType, erfSize, beds, baths, garages, askingPrice, suburb, city, province]
+      properties:
+        streetAddress:
+          type: string
+          description: Full address stored encrypted; not returned to public
+        suburb:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        postalCode:
+          type: string
+        latitude:
+          type: ["number", "null"]
+        longitude:
+          type: ["number", "null"]
+        propertyType:
+          type: string
+          enum: [freehold, sectional_title, estate, smallholding, cluster, townhouse]
+        erfSize:
+          type: integer
+          description: Erf size in square metres
+        floorSize:
+          type: ["integer", "null"]
+          description: Floor size in square metres
+        beds:
+          type: integer
+        baths:
+          type: number
+        garages:
+          type: integer
+        askingPrice:
+          type: integer
+          description: Price in ZAR cents
+        monthlyLevy:
+          type: ["integer", "null"]
+        monthlyRates:
+          type: ["integer", "null"]
+        description:
+          type: string
+        features:
+          $ref: "#/components/schemas/ListingFeatures"
+        maritalStatus:
+          type: string
+          enum: [single, married_anc, married_cop, married_accrual, divorced, widowed]
+        isSectionalTitle:
+          type: boolean
+
+    ListingUpdate:
+      type: object
+      properties:
+        askingPrice:
+          type: integer
+        description:
+          type: string
+        monthlyLevy:
+          type: ["integer", "null"]
+        monthlyRates:
+          type: ["integer", "null"]
+        features:
+          $ref: "#/components/schemas/ListingFeatures"
+        beds:
+          type: integer
+        baths:
+          type: number
+        garages:
+          type: integer
+        floorSize:
+          type: ["integer", "null"]
+
+    ListingStatusUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [draft, pending_compliance, live, under_offer, sold, archived]
+
+    ListingFeatures:
+      type: object
+      properties:
+        pool:
+          type: boolean
+        solar:
+          type: boolean
+        borehole:
+          type: boolean
+        prepaidMeter:
+          type: boolean
+        fibre:
+          type: boolean
+        electricFence:
+          type: boolean
+        braai:
+          type: boolean
+        studyRoom:
+          type: boolean
+        domesticQuarters:
+          type: boolean
+        jacuzzi:
+          type: boolean
+
+    Listing:
+      type: object
+      required: [id, status, suburb, city, propertyType, erfSize, beds, baths, garages, askingPrice, sellerId, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+          enum: [draft, pending_compliance, live, under_offer, sold, archived]
+        suburb:
+          type: string
+        city:
+          type: string
+        province:
+          type: string
+        postalCode:
+          type: ["string", "null"]
+        latitude:
+          type: ["number", "null"]
+        longitude:
+          type: ["number", "null"]
+        propertyType:
+          type: string
+        erfSize:
+          type: integer
+        floorSize:
+          type: ["integer", "null"]
+        beds:
+          type: integer
+        baths:
+          type: number
+        garages:
+          type: integer
+        askingPrice:
+          type: integer
+        monthlyLevy:
+          type: ["integer", "null"]
+        monthlyRates:
+          type: ["integer", "null"]
+        description:
+          type: ["string", "null"]
+        features:
+          $ref: "#/components/schemas/ListingFeatures"
+        sellerId:
+          type: string
+        coverPhotoUrl:
+          type: ["string", "null"]
+        photoCount:
+          type: integer
+        complianceScore:
+          type: ["integer", "null"]
+        hasTour:
+          type: boolean
+        isSectionalTitle:
+          type: boolean
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+
+    ListingSummary:
+      type: object
+      required: [id, status, suburb, city, propertyType, beds, baths, askingPrice, coverPhotoUrl]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+        suburb:
+          type: string
+        city:
+          type: string
+        propertyType:
+          type: string
+        beds:
+          type: integer
+        baths:
+          type: number
+        garages:
+          type: integer
+        askingPrice:
+          type: integer
+        coverPhotoUrl:
+          type: ["string", "null"]
+        hasTour:
+          type: boolean
+        erfSize:
+          type: integer
+
+    ListingDetail:
+      allOf:
+        - $ref: "#/components/schemas/Listing"
+        - type: object
+          properties:
+            photos:
+              type: array
+              items:
+                $ref: "#/components/schemas/MediaAsset"
+            streetAddress:
+              type: ["string", "null"]
+              description: Only returned for Tier 1+ verified buyers and the seller
+            sellerName:
+              type: ["string", "null"]
+            suburbStats:
+              $ref: "#/components/schemas/SuburbMarketStatsSummary"
+            viewerTier:
+              type: integer
+
+    ListingSearchResult:
+      type: object
+      required: [listings, total, page, limit]
+      properties:
+        listings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ListingSummary"
+        total:
+          type: integer
+        page:
+          type: integer
+        limit:
+          type: integer
+
+    MediaAsset:
+      type: object
+      required: [id, url, sortOrder, isCover]
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+        roomLabel:
+          type: ["string", "null"]
+        sortOrder:
+          type: integer
+        isCover:
+          type: boolean
+        visionTags:
+          type: array
+          items:
+            type: string
+        visionRoomType:
+          type: ["string", "null"]
+        qualityFlag:
+          type: ["string", "null"]
+          enum: [ok, low_quality, duplicate, null]
+
+    PhotoOrderInput:
+      type: object
+      required: [photoIds, coverId]
+      properties:
+        photoIds:
+          type: array
+          items:
+            type: string
+          description: Ordered list of photo IDs
+        coverId:
+          type: string
+
+    ComparablesResult:
+      type: object
+      required: [suburb, comparables, priceBandLow, priceBandHigh, disclaimer]
+      properties:
+        suburb:
+          type: string
+        comparables:
+          type: array
+          items:
+            $ref: "#/components/schemas/ComparableSale"
+        priceBandLow:
+          type: integer
+        priceBandHigh:
+          type: integer
+        disclaimer:
+          type: string
+
+    ComparableSale:
+      type: object
+      required: [suburb, propertyType, beds, erfSize, salePrice, saleDate]
+      properties:
+        suburb:
+          type: string
+        propertyType:
+          type: string
+        beds:
+          type: integer
+        erfSize:
+          type: integer
+        salePrice:
+          type: integer
+        saleDate:
+          type: string
+
+    ComplianceDocumentConfirm:
+      type: object
+      required: [uploadedFileKey]
+      properties:
+        uploadedFileKey:
+          type: string
+          description: Storage key returned by the /api/upload endpoint
+
+    IdentityDocumentInput:
+      type: object
+      required: [documentType, documentNumber, idFileKey, selfieFileKey]
+      properties:
+        documentType:
+          type: string
+          enum: [sa_id, passport]
+        documentNumber:
+          type: string
+        idFileKey:
+          type: string
+        selfieFileKey:
+          type: string
+
+    ProofOfFundsInput:
+      type: object
+      required: [documentType, fileKey]
+      properties:
+        documentType:
+          type: string
+          enum: [bank_statement, bond_pre_approval, cash_confirmation]
+        fileKey:
+          type: string
+
+    OtpSignInput:
+      type: object
+      required: [signatureMethod]
+      properties:
+        signatureMethod:
+          type: string
+          enum: [esign, upload]
+        signedDocumentKey:
+          type: ["string", "null"]
+          description: Storage key of uploaded signed scan, required when method is upload
+
+    CaseDocumentInput:
+      type: object
+      required: [label, documentType, fileKey]
+      properties:
+        label:
+          type: string
+        documentType:
+          type: string
+        fileKey:
+          type: string
+        visibleToRoles:
+          type: string
+          description: Comma-separated roles that can see this document
+
+    # ── Compliance ─────────────────────────────────────────────────
+    ComplianceChecklist:
+      type: object
+      required: [listingId, items, score, canPublish]
+      properties:
+        listingId:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ComplianceItem"
+        score:
+          type: integer
+          description: 0-100 readiness score
+        canPublish:
+          type: boolean
+
+    ComplianceItem:
+      type: object
+      required: [key, label, required, status, category]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        required:
+          type: boolean
+        status:
+          type: string
+          enum: [not_started, uploaded, triage_pending, triage_passed, triage_flagged, attorney_confirmed, rejected]
+        category:
+          type: string
+          enum: [always_required, conditional, tour]
+        condition:
+          type: ["string", "null"]
+          description: Human-readable condition that triggers this item
+        why:
+          type: string
+          description: Why this document is needed
+        issuer:
+          type: string
+          description: Who issues this document
+        typicalCost:
+          type: string
+        typicalTurnaround:
+          type: string
+        documentId:
+          type: ["string", "null"]
+        documentUrl:
+          type: ["string", "null"]
+        visionTriageResult:
+          type: ["string", "null"]
+        visionTriageMessage:
+          type: ["string", "null"]
+        updatedAt:
+          type: ["string", "null"]
+
+    ComplianceItemUpdate:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [not_started, uploaded, triage_pending, triage_passed, triage_flagged, attorney_confirmed, rejected]
+        notes:
+          type: string
+
+    ComplianceScore:
+      type: object
+      required: [score, canPublish, mandatoryComplete, totalMandatory, totalUploaded]
+      properties:
+        score:
+          type: integer
+        canPublish:
+          type: boolean
+        mandatoryComplete:
+          type: integer
+        totalMandatory:
+          type: integer
+        totalUploaded:
+          type: integer
+
+    # ── Verification ───────────────────────────────────────────────
+    VerificationInitInput:
+      type: object
+      required: [idType]
+      properties:
+        idType:
+          type: string
+          enum: [sa_id, passport]
+
+    VerificationSession:
+      type: object
+      required: [sessionId, provider, redirectUrl]
+      properties:
+        sessionId:
+          type: string
+        provider:
+          type: string
+        redirectUrl:
+          type: ["string", "null"]
+        instructions:
+          type: string
+
+    VerificationStatus:
+      type: object
+      required: [tier, status]
+      properties:
+        tier:
+          type: integer
+        status:
+          type: string
+          enum: [not_started, pending, processing, approved, rejected]
+        message:
+          type: ["string", "null"]
+        submittedAt:
+          type: ["string", "null"]
+        completedAt:
+          type: ["string", "null"]
+
+    # ── Saved Searches ─────────────────────────────────────────────
+    SavedSearchInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+        suburb:
+          type: string
+        priceMin:
+          type: ["integer", "null"]
+        priceMax:
+          type: ["integer", "null"]
+        bedsMin:
+          type: ["integer", "null"]
+        propertyType:
+          type: ["string", "null"]
+        features:
+          type: ["string", "null"]
+        alertsEnabled:
+          type: boolean
+
+    SavedSearch:
+      type: object
+      required: [id, name, alertsEnabled, createdAt]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        suburb:
+          type: ["string", "null"]
+        priceMin:
+          type: ["integer", "null"]
+        priceMax:
+          type: ["integer", "null"]
+        bedsMin:
+          type: ["integer", "null"]
+        propertyType:
+          type: ["string", "null"]
+        features:
+          type: ["string", "null"]
+        alertsEnabled:
+          type: boolean
+        createdAt:
+          type: string
+
+    # ── Favorites ──────────────────────────────────────────────────
+    FavoriteInput:
+      type: object
+      required: [listingId]
+      properties:
+        listingId:
+          type: string
+
+    # ── Viewing Requests ───────────────────────────────────────────
+    ViewingRequestInput:
+      type: object
+      required: [preferredDate, preferredTime, message]
+      properties:
+        preferredDate:
+          type: string
+          format: date
+        preferredTime:
+          type: string
+        message:
+          type: string
+
+    ViewingRequestUpdate:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [accepted, declined]
+        message:
+          type: ["string", "null"]
+        confirmedDate:
+          type: ["string", "null"]
+        confirmedTime:
+          type: ["string", "null"]
+
+    ViewingRequest:
+      type: object
+      required: [id, listingId, buyerId, status, preferredDate, preferredTime, createdAt]
+      properties:
+        id:
+          type: string
+        listingId:
+          type: string
+        buyerId:
+          type: string
+        buyerName:
+          type: ["string", "null"]
+        buyerTier:
+          type: integer
+        status:
+          type: string
+          enum: [pending, accepted, declined, completed]
+        preferredDate:
+          type: string
+        preferredTime:
+          type: string
+        message:
+          type: ["string", "null"]
+        confirmedDate:
+          type: ["string", "null"]
+        confirmedTime:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+
+    # ── Offers ─────────────────────────────────────────────────────
+    OfferInput:
+      type: object
+      required: [offerPrice, depositAmount, financeType, occupationDate]
+      properties:
+        offerPrice:
+          type: integer
+          description: Price in ZAR cents
+        depositAmount:
+          type: integer
+        financeType:
+          type: string
+          enum: [cash, bond]
+        bondAmount:
+          type: ["integer", "null"]
+        occupationDate:
+          type: string
+          format: date
+        occupationalRent:
+          type: ["integer", "null"]
+        suspensiveConditions:
+          type: string
+        fixturesList:
+          type: string
+        has72HourClause:
+          type: boolean
+        message:
+          type: ["string", "null"]
+
+    OfferDeclineInput:
+      type: object
+      required: [reason]
+      properties:
+        reason:
+          type: string
+
+    Offer:
+      type: object
+      required: [id, listingId, buyerId, sellerId, version, status, offerPrice, depositAmount, financeType, occupationDate, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        listingId:
+          type: string
+        caseId:
+          type: ["string", "null"]
+        buyerId:
+          type: string
+        sellerId:
+          type: string
+        parentOfferId:
+          type: ["string", "null"]
+        version:
+          type: integer
+        status:
+          type: string
+          enum: [pending, accepted, declined, countered, signed_buyer, signed_seller, lapsed]
+        offerPrice:
+          type: integer
+        depositAmount:
+          type: integer
+        financeType:
+          type: string
+        bondAmount:
+          type: ["integer", "null"]
+        occupationDate:
+          type: string
+        occupationalRent:
+          type: ["integer", "null"]
+        suspensiveConditions:
+          type: ["string", "null"]
+        fixturesList:
+          type: ["string", "null"]
+        has72HourClause:
+          type: boolean
+        signedDocumentUrl:
+          type: ["string", "null"]
+        declineReason:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+
+    # ── Cases ──────────────────────────────────────────────────────
+    CaseSummary:
+      type: object
+      required: [id, listingId, status, stage, offerId, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        listingId:
+          type: string
+        listingSuburb:
+          type: string
+        listingCoverPhotoUrl:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [active, closed, cancelled]
+        stage:
+          type: string
+          enum: [offer_submitted, negotiating, otp_signing, signed, suspensive_conditions, bond_application, attorneys_appointed, compliance_clearances, lodgement, registration, closed]
+        offerId:
+          type: string
+        offerPrice:
+          type: integer
+        myRole:
+          type: string
+        pendingTaskCount:
+          type: integer
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+
+    CaseDetail:
+      type: object
+      required: [id, listingId, offerId, status, stage, parties, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+        listingId:
+          type: string
+        offerId:
+          type: string
+        currentOffer:
+          $ref: "#/components/schemas/Offer"
+        status:
+          type: string
+        stage:
+          type: string
+        parties:
+          type: array
+          items:
+            $ref: "#/components/schemas/CaseParty"
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/CaseTask"
+        listing:
+          $ref: "#/components/schemas/ListingSummary"
+        createdAt:
+          type: string
+        updatedAt:
+          type: string
+
+    CaseParty:
+      type: object
+      required: [role, userId, name, status]
+      properties:
+        role:
+          type: string
+          enum: [seller, buyer, transfer_attorney, bond_attorney, bond_originator]
+        userId:
+          type: ["string", "null"]
+        name:
+          type: string
+        email:
+          type: ["string", "null"]
+        status:
+          type: string
+          enum: [invited, accepted, active, removed]
+
+    CaseTask:
+      type: object
+      required: [id, caseId, title, assignedRole, status, lane, createdAt]
+      properties:
+        id:
+          type: string
+        caseId:
+          type: string
+        title:
+          type: string
+        description:
+          type: ["string", "null"]
+        assignedRole:
+          type: string
+        status:
+          type: string
+          enum: [pending, in_progress, waiting, completed, blocked, cancelled]
+        lane:
+          type: string
+          enum: [seller, buyer, transfer_attorney, bond_attorney, admin]
+        dueDate:
+          type: ["string", "null"]
+        completedAt:
+          type: ["string", "null"]
+        dependsOn:
+          type: array
+          items:
+            type: string
+          description: Task IDs this task depends on
+        isBlocked:
+          type: boolean
+        createdAt:
+          type: string
+
+    CaseTaskUpdate:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [pending, in_progress, waiting, completed, blocked, cancelled]
+        notes:
+          type: string
+
+    TimelineEvent:
+      type: object
+      required: [id, caseId, eventType, description, createdBy, createdAt]
+      properties:
+        id:
+          type: string
+        caseId:
+          type: string
+        eventType:
+          type: string
+        description:
+          type: string
+        milestone:
+          type: boolean
+        stage:
+          type: ["string", "null"]
+        createdBy:
+          type: string
+        createdByName:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+
+    CaseDocument:
+      type: object
+      required: [id, caseId, label, documentType, uploadedBy, createdAt]
+      properties:
+        id:
+          type: string
+        caseId:
+          type: string
+        label:
+          type: string
+        documentType:
+          type: string
+        url:
+          type: string
+          description: Signed short-lived URL
+        uploadedBy:
+          type: string
+        uploadedByName:
+          type: ["string", "null"]
+        visibleToRoles:
+          type: array
+          items:
+            type: string
+        createdAt:
+          type: string
+
+    # ── Notifications ──────────────────────────────────────────────
+    Notification:
+      type: object
+      required: [id, type, title, message, read, createdAt]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [task_assigned, task_overdue, milestone, offer, message, system, alert]
+        title:
+          type: string
+        message:
+          type: string
+        read:
+          type: boolean
+        caseId:
+          type: ["string", "null"]
+        listingId:
+          type: ["string", "null"]
+        actionUrl:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+
+    # ── Market Data ────────────────────────────────────────────────
+    SuburbMarketStatsSummary:
+      type: object
+      properties:
+        suburb:
+          type: string
+        medianSalePrice:
+          type: ["integer", "null"]
+        pricePerSqm:
+          type: ["integer", "null"]
+        avgDaysToSale:
+          type: ["integer", "null"]
+        disclaimer:
+          type: string
+
+    SuburbMarketStats:
+      type: object
+      required: [suburb, medianSalePrice, pricePerSqm, salesVolume, avgDaysToSale, priceHistory, disclaimer]
+      properties:
+        suburb:
+          type: string
+        medianSalePrice:
+          type: integer
+        pricePerSqm:
+          type: integer
+        salesVolume:
+          type: integer
+          description: Number of sales in last 12 months
+        avgDaysToSale:
+          type: integer
+        priceHistory:
+          type: array
+          items:
+            $ref: "#/components/schemas/PriceHistoryPoint"
+        disclaimer:
+          type: string
+        dataSource:
+          type: string
+        asOf:
+          type: string
+
+    PriceHistoryPoint:
+      type: object
+      required: [year, medianPrice, salesVolume]
+      properties:
+        year:
+          type: integer
+        medianPrice:
+          type: integer
+        salesVolume:
+          type: integer
+
+    MarketInsights:
+      type: object
+      required: [suburbs, disclaimer]
+      properties:
+        suburbs:
+          type: array
+          items:
+            $ref: "#/components/schemas/SuburbMarketStats"
+        disclaimer:
+          type: string
+        asOf:
+          type: string
+
+    # ── Dashboard ──────────────────────────────────────────────────
+    SellerDashboard:
+      type: object
+      required: [listings, activeCases, pendingTasks, complianceAlerts]
+      properties:
+        listings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ListingSummary"
+        activeCases:
+          type: array
+          items:
+            $ref: "#/components/schemas/CaseSummary"
+        pendingTasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/CaseTask"
+        complianceAlerts:
+          type: array
+          items:
+            type: string
+        totalViewingRequests:
+          type: integer
+        recentOffers:
+          type: array
+          items:
+            $ref: "#/components/schemas/Offer"
+
+    BuyerDashboard:
+      type: object
+      required: [verificationStatus, savedListings, activeCases, pendingTasks, recentSearches]
+      properties:
+        verificationStatus:
+          $ref: "#/components/schemas/VerificationStatus"
+        savedListings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ListingSummary"
+        activeCases:
+          type: array
+          items:
+            $ref: "#/components/schemas/CaseSummary"
+        pendingTasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/CaseTask"
+        recentSearches:
+          type: array
+          items:
+            $ref: "#/components/schemas/SavedSearch"
+        pendingViewings:
+          type: array
+          items:
+            $ref: "#/components/schemas/ViewingRequest"

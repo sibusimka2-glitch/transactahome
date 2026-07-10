@@ -1,0 +1,27 @@
+kind = "web"
+previewPath = "/"
+title = "TransactaHome"
+version = "1.0.0"
+id = "artifacts/transactahome"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 23038
+
+[services.development]
+run = "pnpm --filter @workspace/transactahome run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/transactahome", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/transactahome/dist/public"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "23038"
+BASE_PATH = "/"
