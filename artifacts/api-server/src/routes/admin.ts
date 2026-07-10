@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable } from "@workspace/db";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
+import { runGlobalEscalationChaser } from "../services/deadline-chaser";
 
 const router: IRouter = Router();
 function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
@@ -155,6 +156,55 @@ router.patch("/admin/cases/:caseId/health", requireAuth, requireAdmin, async (re
   });
 
   res.json({ caseId, healthStatus });
+});
+
+// ─── POST /admin/escalation-chaser ────────────────────────────────────────────
+// Triggers the global SLA escalation chaser immediately on demand.
+// Returns a count of cases with overdue tasks that were evaluated.
+
+router.post("/admin/escalation-chaser", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  try {
+    // Count active cases with overdue tasks before running, so we can report
+    const beforeCounts = qrows(await db.execute(sql`
+      SELECT
+        SUM(CASE WHEN health_status = 'stalled'  THEN 1 ELSE 0 END)::int AS stalled,
+        SUM(CASE WHEN health_status = 'at_risk'  THEN 1 ELSE 0 END)::int AS at_risk,
+        SUM(CASE WHEN health_status = 'on_track' THEN 1 ELSE 0 END)::int AS on_track
+      FROM cases
+      WHERE status = 'active'
+    `));
+    const before = beforeCounts[0] ?? { stalled: 0, at_risk: 0, on_track: 0 };
+
+    await runGlobalEscalationChaser();
+
+    const afterCounts = qrows(await db.execute(sql`
+      SELECT
+        SUM(CASE WHEN health_status = 'stalled'  THEN 1 ELSE 0 END)::int AS stalled,
+        SUM(CASE WHEN health_status = 'at_risk'  THEN 1 ELSE 0 END)::int AS at_risk,
+        SUM(CASE WHEN health_status = 'on_track' THEN 1 ELSE 0 END)::int AS on_track
+      FROM cases
+      WHERE status = 'active'
+    `));
+    const after = afterCounts[0] ?? { stalled: 0, at_risk: 0, on_track: 0 };
+
+    const stalledDelta  = Number(after.stalled)   - Number(before.stalled);
+    const atRiskDelta   = Number(after.at_risk)    - Number(before.at_risk);
+
+    res.json({
+      ran: true,
+      summary: {
+        stalledBefore:  Number(before.stalled),
+        stalledAfter:   Number(after.stalled),
+        atRiskBefore:   Number(before.at_risk),
+        atRiskAfter:    Number(after.at_risk),
+        newlyStalled:   Math.max(0, stalledDelta),
+        newlyAtRisk:    Math.max(0, atRiskDelta),
+      },
+    });
+  } catch (err) {
+    console.error("Escalation chaser trigger error:", err);
+    res.status(500).json({ error: "Failed to run escalation chaser" });
+  }
 });
 
 export default router;

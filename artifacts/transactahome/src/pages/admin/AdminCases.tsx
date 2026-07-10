@@ -250,6 +250,7 @@ function AdminCasesContent() {
   const [data, setData] = useState<AdminCasesData | null>(null)
   const [loading, setLoading] = useState(true)
   const [resetting, setResetting] = useState<string | null>(null)
+  const [chaserRunning, setChaserRunning] = useState(false)
   const [filter, setFilter] = useState<"all" | "stalled" | "at_risk" | "on_track">("all")
   const { toast } = useToast()
 
@@ -270,6 +271,34 @@ function AdminCasesContent() {
   }, [])
 
   useEffect(() => { fetchData() }, [fetchData])
+
+  const handleRunChaser = async () => {
+    setChaserRunning(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch("/api/admin/escalation-chaser", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) throw new Error(await res.text())
+      const result = await res.json()
+      const { newlyStalled, newlyAtRisk } = result.summary
+      const parts: string[] = []
+      if (newlyStalled > 0) parts.push(`${newlyStalled} newly stalled`)
+      if (newlyAtRisk > 0) parts.push(`${newlyAtRisk} newly at-risk`)
+      toast({
+        title: "Escalation chaser complete",
+        description: parts.length > 0
+          ? `Updated: ${parts.join(", ")}.`
+          : "No health-status changes — all cases already current.",
+      })
+      await fetchData()
+    } catch (err: any) {
+      toast({ title: "Chaser failed", description: err.message, variant: "destructive" })
+    } finally {
+      setChaserRunning(false)
+    }
+  }
 
   const handleResetHealth = async (caseId: string) => {
     setResetting(caseId)
@@ -315,10 +344,26 @@ function AdminCasesContent() {
           <ShieldAlert className="h-5 w-5 text-red-600" />
           <span className="text-sm font-medium text-red-600">Admin</span>
         </div>
-        <h1 className="text-3xl font-display font-bold">Case Health Overview</h1>
-        <p className="text-muted-foreground mt-1">
-          Monitor stalled and at-risk transactions across all active cases.
-        </p>
+        <div className="flex items-start justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-display font-bold">Case Health Overview</h1>
+            <p className="text-muted-foreground mt-1">
+              Monitor stalled and at-risk transactions across all active cases.
+            </p>
+          </div>
+          <Button
+            onClick={handleRunChaser}
+            disabled={chaserRunning || loading}
+            className="shrink-0"
+          >
+            {chaserRunning ? (
+              <Loader2 className="h-4 w-4 animate-spin mr-2" />
+            ) : (
+              <RefreshCw className="h-4 w-4 mr-2" />
+            )}
+            Run escalation chaser now
+          </Button>
+        </div>
       </div>
 
       {/* Summary cards */}
