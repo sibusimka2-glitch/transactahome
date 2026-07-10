@@ -75,14 +75,16 @@ async function registerFreshBuyer(suffix = "") {
     selfieFileKey: "mock-selfie.jpg",
   }, token);
   check("Verification submitted", verRes.status === 200, JSON.stringify(verRes.data));
-  // Poll until mock auto-approval updates verificationTier (up to 10 s)
+  // Poll until mock auto-approval updates verificationTier (up to 30 s)
+  // The mock fires after 3s but the event loop may be saturated late in a long E2E run,
+  // so we allow up to 30s before falling back.
   console.log("   ⏳ Polling for identity verification approval…");
   const verified = await pollUntil(async () => {
     const me = await api("GET", "/api/users/me", null, token);
     const tier = me.data?.verificationTier;
     return tier != null && tier !== "unverified" && tier !== 0;
-  }, 10000, 500);
-  if (!verified) console.log("   ⚠️  Verification tier not updated within 10 s — proceeding anyway");
+  }, 30000, 500);
+  if (!verified) console.log("   ⚠️  Verification tier not updated within 30 s — proceeding anyway");
   return { token, userId: res.data.user?.id, email };
 }
 
@@ -1369,6 +1371,207 @@ async function runPathI() {
   console.log(`\n✅ PATH I complete — caseId: ${caseId}`);
 }
 
+async function runPathJ() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH J — Task Backfill Notifications on Mid-Flow Invite");
+  console.log("═══════════════════════════════════════");
+
+  // ── Helper: register a fresh user then add a professional capability ──────────
+  async function registerFreshPro(role, suffix) {
+    const email = `fresh.${role.replace(/_/g, ".")}.${Date.now()}${suffix}@test.dev`;
+    const regRes = await api("POST", "/api/auth/register", {
+      email, password: "TestPass1!", firstName: "Fresh", lastName: role.replace(/_/g, " "),
+      phone: "+27821000009", popiaConsent: true,
+    });
+    if (regRes.status !== 201) return { token: null, email };
+    const token = regRes.data.token;
+    // Add professional capability (firmName required)
+    const capRes = await api("POST", "/api/users/me/capabilities", {
+      capability: role, firmName: `Test ${role} Firm`,
+    }, token);
+    if (capRes.status !== 200) return { token: null, email };
+    return { token, email, userId: regRes.data.user?.id };
+  }
+
+  // ── Helper: create a fresh case and return { caseId, buyerToken, sellerToken, listingId } ──
+  async function createFreshCase(buyerSuffix) {
+    const buyer = await registerFreshBuyer(buyerSuffix);
+    if (!buyer.token) return null;
+
+    // Create a dedicated listing for Path J so we never depend on Thabo having
+    // live listings left after all prior paths have consumed them.
+    const newListRes = await api("POST", "/api/listings", {
+      suburb: `Path J ${buyerSuffix}`,
+      city: "Johannesburg",
+      province: "Gauteng",
+      postalCode: "2000",
+      propertyType: "freehold",
+      erfSize: 450,
+      beds: 3,
+      baths: 2,
+      garages: 1,
+      askingPrice: 280000000,   // R2.8m in cents
+      maritalStatus: "single",
+      isSectionalTitle: false,
+    }, SELLER_TOKEN);
+    if (newListRes.status !== 201) return null;
+    const listingId = newListRes.data?.id;
+    if (!listingId) return null;
+
+    // Retry offer submission: the mock verification fires asynchronously (setTimeout 3s) and
+    // may be delayed under event-loop congestion at the tail end of a long E2E run. If the
+    // first attempt fails with a verification error, wait 5 s and try again (up to 10 times).
+    const askingPrice = newListRes.data?.askingPrice ?? 280000000;
+    let offerRes;
+    for (let attempt = 1; attempt <= 10; attempt++) {
+      offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+        offerPrice: askingPrice,
+        depositAmount: Math.round(askingPrice * 0.1),
+        financeType: "bond", bondAmount: Math.round(askingPrice * 0.9),
+        occupationDate: "2026-10-01", has72HourClause: false,
+      }, buyer.token);
+      if (offerRes.status === 201) break;
+      const errMsg = offerRes.data?.error ?? "";
+      if (!errMsg.includes("verification")) break; // different error — don't retry
+      console.log(`   ⏳ J: verification pending, retrying offer in 5s (attempt ${attempt}/10)…`);
+      await new Promise(r => setTimeout(r, 5000));
+    }
+    if (offerRes.status !== 201) return null;
+    const offerId = offerRes.data?.id;
+
+    await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+    await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer.pdf" }, buyer.token);
+    const signRes = await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/seller.pdf" }, SELLER_TOKEN);
+    const caseId = signRes.data?.caseId;
+    if (!caseId) return null;
+    return { caseId, buyerToken: buyer.token, listingId };
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // Sub-test 1: Invite bond_attorney AFTER attorneys_appointed stage tasks exist
+  // Expected: 1 milestone (welcome) + 3 task_assigned = 4 notifications total
+  // (bond_application creates 2 bond_attorney tasks; attorneys_appointed adds 1 more)
+  // ══════════════════════════════════════════════════════════════════════
+  console.log("\n📋 J-1: Invite bond_attorney mid-flow (tasks already exist)…");
+
+  const case1 = await createFreshCase("j1");
+  check("J-1: Created fresh case", !!case1);
+  if (!case1) { console.log("Cannot continue J-1 without caseId"); }
+
+  if (case1) {
+    const { caseId: caseId1, buyerToken: buyerToken1 } = case1;
+
+    // Advance signed → suspensive_conditions (buyer or seller)
+    const pJ1a = await api("POST", `/api/cases/${caseId1}/progress-stage`, {}, buyerToken1);
+    check("J-1: signed→suspensive_conditions", pJ1a.data?.stage === "suspensive_conditions",
+      `got ${pJ1a.data?.stage}: ${JSON.stringify(pJ1a.data)}`);
+
+    // suspensive_conditions → bond_application (buyer role required)
+    const pJ1b = await api("POST", `/api/cases/${caseId1}/progress-stage`, {}, buyerToken1);
+    check("J-1: suspensive→bond_application", pJ1b.data?.stage === "bond_application",
+      `got ${pJ1b.data?.stage}: ${JSON.stringify(pJ1b.data)}`);
+
+    // bond_application → attorneys_appointed (SELLER role required)
+    const pJ1c = await api("POST", `/api/cases/${caseId1}/progress-stage`, {}, SELLER_TOKEN);
+    check("J-1: bond_application→attorneys_appointed", pJ1c.data?.stage === "attorneys_appointed",
+      `got ${pJ1c.data?.stage}: ${JSON.stringify(pJ1c.data)}`);
+
+    // Verify bond_attorney tasks were created by stage progression
+    const tasksBeforeInvite = await api("GET", `/api/cases/${caseId1}/tasks`, null, SELLER_TOKEN);
+    const baTasksBefore = (tasksBeforeInvite.data ?? []).filter(t => t.lane === "bond_attorney");
+    check("J-1: bond_attorney tasks exist before invite", baTasksBefore.length > 0,
+      `found ${baTasksBefore.length} bond_attorney tasks`);
+    const baTaskCount = baTasksBefore.length;
+    console.log(`   bond_attorney tasks created: ${baTaskCount} (${baTasksBefore.map(t => t.title).join(", ")})`);
+
+    // Register a fresh bond_attorney user
+    const ba1 = await registerFreshPro("bond_attorney", "j1");
+    check("J-1: bond_attorney user registered", !!ba1.token,
+      ba1.token ? "" : `registration failed for ${ba1.email}`);
+
+    if (ba1.token) {
+      // Invite bond_attorney to the case (seller invites bond_attorney)
+      const inviteRes = await api("POST", `/api/cases/${caseId1}/parties`, {
+        email: ba1.email, role: "bond_attorney",
+      }, SELLER_TOKEN);
+      check("J-1: Invite bond_attorney 201", inviteRes.status === 201,
+        `got ${inviteRes.status}: ${JSON.stringify(inviteRes.data)}`);
+
+      // Fetch notifications for the newly-invited bond_attorney
+      const notifRes = await api("GET", "/api/notifications", null, ba1.token);
+      check("J-1: GET /notifications 200", notifRes.status === 200, JSON.stringify(notifRes.data));
+
+      const notifs = notifRes.data ?? [];
+      const milestoneNotifs = notifs.filter(n => n.type === "milestone");
+      const taskNotifs = notifs.filter(n => n.type === "task_assigned");
+
+      check("J-1: Welcome milestone notification present",
+        milestoneNotifs.some(n => n.title?.toLowerCase().includes("added to a case") || n.message?.toLowerCase().includes("added as bond attorney")),
+        `milestone titles: ${milestoneNotifs.map(n => n.title).join(" | ")}`);
+
+      check(`J-1: task_assigned count = ${baTaskCount} (one per pending task)`,
+        taskNotifs.length === baTaskCount,
+        `got ${taskNotifs.length} task_assigned, expected ${baTaskCount}. titles: ${taskNotifs.map(n => n.title).join(" | ")}`);
+
+      check(`J-1: Total notifications = ${1 + baTaskCount}`,
+        notifs.length === 1 + baTaskCount,
+        `got ${notifs.length}: ${notifs.map(n => n.type + ":" + n.title).join(" | ")}`);
+
+      // Verify each task_assigned notification references a real bond_attorney task title
+      for (const task of baTasksBefore) {
+        const hasNotif = taskNotifs.some(n => n.title?.includes(task.title));
+        check(`J-1: task_assigned notification for "${task.title}"`, hasNotif,
+          `task_assigned titles: ${taskNotifs.map(n => n.title).join(" | ")}`);
+      }
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════════
+  // Sub-test 2: Invite bond_attorney BEFORE any tasks exist (signed stage)
+  // Expected: only 1 milestone notification (no task backfill)
+  // ══════════════════════════════════════════════════════════════════════
+  console.log("\n📋 J-2: Invite bond_attorney before any tasks exist (signed stage)…");
+
+  const case2 = await createFreshCase("j2");
+  check("J-2: Created fresh case", !!case2);
+
+  if (case2) {
+    const { caseId: caseId2 } = case2;
+
+    // Register a fresh bond_attorney user
+    const ba2 = await registerFreshPro("bond_attorney", "j2");
+    check("J-2: bond_attorney user registered", !!ba2.token);
+
+    if (ba2.token) {
+      // Invite bond_attorney at signed stage (no bond_attorney tasks yet)
+      const inviteRes2 = await api("POST", `/api/cases/${caseId2}/parties`, {
+        email: ba2.email, role: "bond_attorney",
+      }, SELLER_TOKEN);
+      check("J-2: Invite bond_attorney 201", inviteRes2.status === 201,
+        `got ${inviteRes2.status}: ${JSON.stringify(inviteRes2.data)}`);
+
+      // Fetch notifications — should be only the welcome milestone
+      const notifRes2 = await api("GET", "/api/notifications", null, ba2.token);
+      check("J-2: GET /notifications 200", notifRes2.status === 200);
+
+      const notifs2 = notifRes2.data ?? [];
+      const taskNotifs2 = notifs2.filter(n => n.type === "task_assigned");
+      const milestoneNotifs2 = notifs2.filter(n => n.type === "milestone");
+
+      check("J-2: Only 1 notification total (welcome milestone only)", notifs2.length === 1,
+        `got ${notifs2.length}: ${notifs2.map(n => n.type + ":" + n.title).join(" | ")}`);
+
+      check("J-2: The single notification is a milestone", milestoneNotifs2.length === 1,
+        `milestone count: ${milestoneNotifs2.length}`);
+
+      check("J-2: No task_assigned notifications", taskNotifs2.length === 0,
+        `got ${taskNotifs2.length} task_assigned: ${taskNotifs2.map(n => n.title).join(" | ")}`);
+    }
+  }
+
+  console.log("\n✅ PATH J complete");
+}
+
 // Main
 console.log("🏠 TransactaHome E2E Demo Verification");
 console.log("========================================\n");
@@ -1405,6 +1608,7 @@ try {
   await runPathF();
   await runPathH();
   await runPathI();
+  await runPathJ();
 } catch (err) {
   console.error("Unexpected top-level error:", err);
   failed++;
