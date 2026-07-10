@@ -22,7 +22,7 @@ import {
   Loader2, ChevronLeft, CheckCircle2, Clock, Home, Upload, FileText, User2,
   Lock, AlertCircle, CheckSquare, ArrowRight, PenLine, ZapOff, Zap,
   UserPlus, Download, RefreshCw, RotateCcw, Building2, Waves,
-  Flag, AlertTriangle, Timer,
+  Flag, AlertTriangle, Timer, XCircle,
 } from "lucide-react"
 import BondMarketplace from "./BondMarketplace"
 import { cn } from "@/lib/utils"
@@ -219,41 +219,54 @@ function IssuesCard({ caseId, myRole: _myRole }: { caseId: string; myRole: strin
 
 // ─── Stage tracker ────────────────────────────────────────────────────────────
 
-function StageTracker({ current }: { current: string }) {
+function StageTracker({ current, cancelled = false }: { current: string; cancelled?: boolean }) {
   const currentIdx = STAGE_IDX[current] ?? 0
   return (
-    <div className="overflow-x-auto">
-      <div className="flex items-start min-w-max gap-0">
-        {STAGES.map((s, i) => {
-          const done = i < currentIdx
-          const active = i === currentIdx
-          const future = i > currentIdx
-          return (
-            <div key={s.key} className="flex items-center">
-              <div className="flex flex-col items-center w-24">
-                <div className={cn(
-                  "h-8 w-8 rounded-full flex items-center justify-center border-2 text-xs font-bold shrink-0",
-                  done ? "bg-primary border-primary text-primary-foreground" :
-                  active ? "bg-primary/10 border-primary text-primary" :
-                  "bg-muted border-muted-foreground/20 text-muted-foreground"
-                )}>
-                  {done ? <CheckCircle2 className="h-4 w-4" /> : i + 1}
+    <div className="space-y-2">
+      {cancelled && (
+        <div className="flex items-center gap-2 text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-1.5">
+          <XCircle className="h-3.5 w-3.5 shrink-0" />
+          This case was cancelled — the OTP lapsed before completion.
+        </div>
+      )}
+      <div className="overflow-x-auto">
+        <div className="flex items-start min-w-max gap-0">
+          {STAGES.map((s, i) => {
+            const done = i < currentIdx
+            const active = i === currentIdx
+            return (
+              <div key={s.key} className="flex items-center">
+                <div className="flex flex-col items-center w-24">
+                  <div className={cn(
+                    "h-8 w-8 rounded-full flex items-center justify-center border-2 text-xs font-bold shrink-0",
+                    cancelled
+                      ? done ? "bg-muted border-muted-foreground/30 text-muted-foreground" :
+                        active ? "bg-red-100 border-red-300 text-red-600" :
+                        "bg-muted border-muted-foreground/10 text-muted-foreground/40"
+                      : done ? "bg-primary border-primary text-primary-foreground" :
+                        active ? "bg-primary/10 border-primary text-primary" :
+                        "bg-muted border-muted-foreground/20 text-muted-foreground"
+                  )}>
+                    {cancelled && active ? <XCircle className="h-4 w-4" /> : done ? <CheckCircle2 className="h-4 w-4" /> : i + 1}
+                  </div>
+                  <p className={cn(
+                    "text-xs text-center mt-1.5 leading-tight",
+                    cancelled
+                      ? active ? "font-semibold text-red-600" : "text-muted-foreground/60"
+                      : active ? "font-semibold text-primary" :
+                        done ? "text-foreground" : "text-muted-foreground"
+                  )}>{s.label}</p>
                 </div>
-                <p className={cn(
-                  "text-xs text-center mt-1.5 leading-tight",
-                  active ? "font-semibold text-primary" :
-                  done ? "text-foreground" : "text-muted-foreground"
-                )}>{s.label}</p>
+                {i < STAGES.length - 1 && (
+                  <div className={cn(
+                    "h-0.5 w-8 mt-[-20px] shrink-0",
+                    cancelled ? "bg-muted-foreground/15" : done ? "bg-primary" : "bg-muted-foreground/20"
+                  )} />
+                )}
               </div>
-              {i < STAGES.length - 1 && (
-                <div className={cn(
-                  "h-0.5 w-8 mt-[-20px] shrink-0",
-                  done ? "bg-primary" : "bg-muted-foreground/20"
-                )} />
-              )}
-            </div>
-          )
-        })}
+            )
+          })}
+        </div>
       </div>
     </div>
   )
@@ -555,7 +568,7 @@ function sortTasksByDependency(tasks: any[]): any[] {
   return result
 }
 
-function TasksTab({ caseId, myRole }: { caseId: string; myRole: string }) {
+function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRole: string; cancelled?: boolean }) {
   const { data: tasks = [], isLoading, refetch } = useGetCaseTasks(caseId, { query: { enabled: !!caseId } as any })
   const updateTask = useUpdateCaseTask()
   const { toast } = useToast()
@@ -586,15 +599,25 @@ function TasksTab({ caseId, myRole }: { caseId: string; myRole: string }) {
   return (
     <TooltipProvider>
       <div className="space-y-4">
+        {cancelled && (
+          <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">
+            <XCircle className="h-4 w-4 shrink-0" />
+            This case was cancelled. Tasks are shown for reference only and can no longer be actioned.
+          </div>
+        )}
         <div className="flex items-center justify-between">
-          <p className="text-sm text-muted-foreground">
-            {myTasks.filter(t => t.status !== "completed" && !t.isBlocked).length} task{myTasks.filter(t => t.status !== "completed" && !t.isBlocked).length !== 1 ? "s" : ""} ready for you
-            {myTasks.filter(t => t.isBlocked && t.status !== "completed").length > 0 && (
-              <span className="ml-2 text-muted-foreground/70">
-                · {myTasks.filter(t => t.isBlocked && t.status !== "completed").length} waiting on prerequisite{myTasks.filter(t => t.isBlocked && t.status !== "completed").length !== 1 ? "s" : ""}
-              </span>
-            )}
-          </p>
+          {cancelled ? (
+            <p className="text-sm text-muted-foreground">{tasks.length} task{tasks.length !== 1 ? "s" : ""} recorded</p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {myTasks.filter(t => t.status !== "completed" && !t.isBlocked).length} task{myTasks.filter(t => t.status !== "completed" && !t.isBlocked).length !== 1 ? "s" : ""} ready for you
+              {myTasks.filter(t => t.isBlocked && t.status !== "completed").length > 0 && (
+                <span className="ml-2 text-muted-foreground/70">
+                  · {myTasks.filter(t => t.isBlocked && t.status !== "completed").length} waiting on prerequisite{myTasks.filter(t => t.isBlocked && t.status !== "completed").length !== 1 ? "s" : ""}
+                </span>
+              )}
+            </p>
+          )}
           <Button size="sm" variant="ghost" onClick={() => setShowAll(v => !v)}>
             {showAll ? "My tasks only" : `Show all ${tasks.length}`}
           </Button>
@@ -645,7 +668,7 @@ function TasksTab({ caseId, myRole }: { caseId: string; myRole: string }) {
                       )}
                     </div>
                   </div>
-                  {isMine && t.status !== "completed" && (
+                  {!cancelled && isMine && t.status !== "completed" && (
                     isBlocked ? (
                       <Tooltip>
                         <TooltipTrigger asChild>
@@ -1279,6 +1302,7 @@ function CaseDetailContent() {
   const myParty = txCase.parties?.find((p: any) => p.userId === user?.id)
   const myRole: string = myParty?.role ?? user?.role ?? "buyer"
   const counterparty = txCase.parties?.find((p: any) => p.userId !== user?.id && ["buyer", "seller"].includes(p.role))
+  const isCancelled = (txCase as any).status === "cancelled"
 
   return (
     <div className="container py-8 max-w-6xl">
@@ -1293,11 +1317,19 @@ function CaseDetailContent() {
       <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 mb-6">
         <div>
           <div className="flex items-center gap-2 mb-2 flex-wrap">
-            <StageBadge stage={txCase.stage} />
-            <HealthBadge healthStatus={(txCase as any).healthStatus ?? "on_track"} />
+            {isCancelled ? (
+              <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 flex items-center gap-1">
+                <XCircle className="h-3 w-3" />Lapsed / Cancelled
+              </span>
+            ) : (
+              <>
+                <StageBadge stage={txCase.stage} />
+                <HealthBadge healthStatus={(txCase as any).healthStatus ?? "on_track"} />
+              </>
+            )}
             <span className="text-xs text-muted-foreground capitalize">You: {myRole.replace(/_/g, " ")}</span>
           </div>
-          <h1 className="text-2xl md:text-3xl font-display font-bold">
+          <h1 className={cn("text-2xl md:text-3xl font-display font-bold", isCancelled && "text-muted-foreground")}>
             {txCase.listing?.suburb ?? "Property"}, {txCase.listing?.city ?? ""}
           </h1>
           {txCase.currentOffer && (
@@ -1313,22 +1345,50 @@ function CaseDetailContent() {
         )}
       </div>
 
+      {/* Cancelled / Lapsed banner */}
+      {isCancelled && (
+        <div className="mb-6 rounded-xl border-2 border-red-200 bg-red-50 p-5 space-y-2">
+          <div className="flex items-center gap-2">
+            <XCircle className="h-6 w-6 text-red-600 shrink-0" />
+            <h2 className="text-lg font-bold text-red-900">OTP Lapsed — Transaction Cancelled</h2>
+          </div>
+          <p className="text-sm text-red-700">
+            The suspensive conditions were not fulfilled in time. The OTP has lapsed and this transaction has been cancelled.
+            The listing has been returned to the market.
+          </p>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm pt-1">
+            <div>
+              <p className="text-red-600/70 text-xs">Property</p>
+              <p className="font-semibold text-red-900">{txCase.listing?.suburb}, {txCase.listing?.city}</p>
+            </div>
+            <div>
+              <p className="text-red-600/70 text-xs">Lapsed at stage</p>
+              <p className="font-semibold text-red-900 capitalize">{txCase.stage?.replace(/_/g, " ")}</p>
+            </div>
+            <div>
+              <p className="text-red-600/70 text-xs">Cancelled</p>
+              <p className="font-semibold text-red-900">{relDate(txCase.updatedAt)}</p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Stage tracker */}
-      <Card className="mb-4 overflow-hidden">
+      <Card className={cn("mb-4 overflow-hidden", isCancelled && "opacity-70")}>
         <CardContent className="p-5">
-          <StageTracker current={txCase.stage} />
+          <StageTracker current={txCase.stage} cancelled={isCancelled} />
         </CardContent>
       </Card>
 
-      {/* Suspensive countdown (during signed / bond stages) */}
-      {["signed", "suspensive_conditions", "bond_application"].includes(txCase.stage) && (txCase as any).suspensiveDeadline && (
+      {/* Suspensive countdown (during signed / bond stages) — hide for cancelled */}
+      {!isCancelled && ["signed", "suspensive_conditions", "bond_application"].includes(txCase.stage) && (txCase as any).suspensiveDeadline && (
         <div className="mb-4">
           <SuspensiveCountdown deadline={(txCase as any).suspensiveDeadline} />
         </div>
       )}
 
-      {/* Transfer attorney invite banner */}
-      {txCase.stage === "signed" && myRole === "seller" && !txCase.parties?.some((p: any) => p.role === "transfer_attorney") && (
+      {/* Transfer attorney invite banner — hide for cancelled */}
+      {!isCancelled && txCase.stage === "signed" && myRole === "seller" && !txCase.parties?.some((p: any) => p.role === "transfer_attorney") && (
         <div className="mb-4 rounded-lg bg-amber-50 border border-amber-200 p-4 flex items-start gap-3">
           <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
           <div className="flex-1">
@@ -1339,7 +1399,7 @@ function CaseDetailContent() {
       )}
 
       {/* Case Closed summary card */}
-      {txCase.stage === "closed" && (
+      {!isCancelled && txCase.stage === "closed" && (
         <div className="mb-6 rounded-xl border-2 border-green-300 bg-green-50 p-6 space-y-3">
           <div className="flex items-center gap-2">
             <CheckCircle2 className="h-6 w-6 text-green-600" />
@@ -1390,7 +1450,7 @@ function CaseDetailContent() {
             <TabsContent value="tasks">
               <Card>
                 <CardHeader><CardTitle className="text-base">Tasks</CardTitle></CardHeader>
-                <CardContent><TasksTab caseId={caseId!} myRole={myRole} /></CardContent>
+                <CardContent><TasksTab caseId={caseId!} myRole={myRole} cancelled={isCancelled} /></CardContent>
               </Card>
             </TabsContent>
 
@@ -1402,6 +1462,7 @@ function CaseDetailContent() {
                     caseId={caseId!}
                     myRole={myRole}
                     offerPrice={txCase.currentOffer?.offerPrice ?? 0}
+                    caseStatus={(txCase as any).status}
                     onRefresh={refresh}
                   />
                 </CardContent>
@@ -1498,7 +1559,12 @@ function CaseDetailContent() {
                   style={{ width: `${(((STAGE_IDX[txCase.stage] ?? 0) + 1) / STAGES.length) * 100}%` }}
                 />
               </div>
-              {txCase.stage === "otp_signing" && txCase.currentOffer && ["buyer", "seller"].includes(myRole) ? (
+              {isCancelled ? (
+                <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-center space-y-1">
+                  <XCircle className="h-5 w-5 text-red-500 mx-auto" />
+                  <p className="text-xs text-red-700 font-medium">Case cancelled — no further progression possible.</p>
+                </div>
+              ) : txCase.stage === "otp_signing" && txCase.currentOffer && ["buyer", "seller"].includes(myRole) ? (
                 (() => {
                   const offer = txCase.currentOffer
                   const iHaveSigned =

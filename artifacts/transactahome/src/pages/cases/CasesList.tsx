@@ -3,10 +3,10 @@ import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import { useGetCases } from "@workspace/api-client-react"
 import { Card, CardContent } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Home, ArrowRight, Loader2, FileText, Clock, AlertTriangle } from "lucide-react"
+import { Home, ArrowRight, Loader2, FileText, Clock, AlertTriangle, XCircle, ChevronDown, ChevronRight } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useState } from "react"
 
 const STAGE_LABELS: Record<string, string> = {
   offer_submitted:      "Offer Submitted",
@@ -48,9 +48,91 @@ function relativeDate(iso: string) {
   return `${d} days ago`
 }
 
+function CaseCard({ c, cancelled = false }: { c: any; cancelled?: boolean }) {
+  return (
+    <Link href={`/cases/${c.id}`} className="block">
+      <Card className={cn(
+        "transition-all cursor-pointer",
+        cancelled
+          ? "opacity-60 border-dashed hover:opacity-80"
+          : "hover:border-primary/40 hover:shadow-md"
+      )}>
+        <CardContent className="p-5">
+          <div className="flex items-start gap-4">
+            {/* Thumbnail */}
+            <div className={cn(
+              "h-16 w-24 rounded-lg bg-muted shrink-0 overflow-hidden",
+              cancelled && "grayscale"
+            )}>
+              {c.listingCoverPhotoUrl ? (
+                <img src={c.listingCoverPhotoUrl} alt="" className="h-full w-full object-cover" />
+              ) : (
+                <div className="h-full w-full flex items-center justify-center">
+                  <Home className="h-6 w-6 text-muted-foreground/30" />
+                </div>
+              )}
+            </div>
+
+            {/* Info */}
+            <div className="flex-1 min-w-0">
+              <div className="flex items-start justify-between gap-2 flex-wrap">
+                <div>
+                  <p className={cn("font-semibold truncate", cancelled && "text-muted-foreground")}>
+                    {c.listingSuburb ?? "Property"}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    {fmt(c.offerPrice ?? 0)} · {c.myRole === "buyer" ? "Buyer" : "Seller"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {cancelled ? (
+                    <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-red-100 text-red-800 flex items-center gap-1">
+                      <XCircle className="h-3 w-3" />Lapsed
+                    </span>
+                  ) : (
+                    <>
+                      {(c as any).healthStatus && (c as any).healthStatus !== "on_track" && (
+                        <span className={cn(
+                          "px-2 py-0.5 rounded-full text-xs font-semibold flex items-center gap-1",
+                          (c as any).healthStatus === "stalled" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
+                        )}>
+                          <AlertTriangle className="h-3 w-3" />
+                          {(c as any).healthStatus === "stalled" ? "Stalled" : "At Risk"}
+                        </span>
+                      )}
+                      <span className={cn("px-2.5 py-1 rounded-full text-xs font-semibold", STAGE_COLOR[c.stage ?? ""] ?? "bg-muted text-muted-foreground")}>
+                        {STAGE_LABELS[c.stage ?? ""] ?? c.stage}
+                      </span>
+                    </>
+                  )}
+                  <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
+                {!cancelled && (c.pendingTaskCount ?? 0) > 0 && (
+                  <span className="flex items-center gap-1 text-amber-700">
+                    <Clock className="h-3 w-3" />
+                    {c.pendingTaskCount} task{c.pendingTaskCount !== 1 ? "s" : ""} pending
+                  </span>
+                )}
+                <span>Updated {relativeDate(c.updatedAt)}</span>
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    </Link>
+  )
+}
+
 function CasesListContent() {
   const { user } = useAuth()
   const { data: cases = [], isLoading } = useGetCases()
+  const [showClosed, setShowClosed] = useState(false)
+
+  const activeCases = cases.filter((c: any) => c.status !== "cancelled")
+  const closedCases = cases.filter((c: any) => c.status === "cancelled")
 
   return (
     <div className="container py-8 space-y-6">
@@ -63,7 +145,7 @@ function CasesListContent() {
         <div className="flex items-center justify-center py-20 text-muted-foreground">
           <Loader2 className="h-6 w-6 animate-spin mr-2" />Loading cases…
         </div>
-      ) : cases.length === 0 ? (
+      ) : activeCases.length === 0 && closedCases.length === 0 ? (
         <Card>
           <CardContent className="p-16 text-center">
             <FileText className="h-14 w-14 mx-auto text-muted-foreground/30 mb-4" />
@@ -81,64 +163,44 @@ function CasesListContent() {
           </CardContent>
         </Card>
       ) : (
-        <div className="space-y-3">
-          {cases.map(c => (
-            <Link key={c.id} href={`/cases/${c.id}`} className="block">
-              <Card className="hover:border-primary/40 hover:shadow-md transition-all cursor-pointer">
-                <CardContent className="p-5">
-                  <div className="flex items-start gap-4">
-                    {/* Thumbnail */}
-                    <div className="h-16 w-24 rounded-lg bg-muted shrink-0 overflow-hidden">
-                      {c.listingCoverPhotoUrl ? (
-                        <img src={c.listingCoverPhotoUrl} alt="" className="h-full w-full object-cover" />
-                      ) : (
-                        <div className="h-full w-full flex items-center justify-center">
-                          <Home className="h-6 w-6 text-muted-foreground/30" />
-                        </div>
-                      )}
-                    </div>
+        <div className="space-y-6">
+          {/* Active cases */}
+          {activeCases.length > 0 && (
+            <div className="space-y-3">
+              {activeCases.map((c: any) => (
+                <CaseCard key={c.id} c={c} />
+              ))}
+            </div>
+          )}
 
-                    {/* Info */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2 flex-wrap">
-                        <div>
-                          <p className="font-semibold truncate">{c.listingSuburb ?? "Property"}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {fmt(c.offerPrice ?? 0)} · {c.myRole === "buyer" ? "Buyer" : "Seller"}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {(c as any).healthStatus && (c as any).healthStatus !== "on_track" && (
-                            <span className={cn(
-                              "px-2 py-0.5 rounded-full text-xs font-semibold flex items-center gap-1",
-                              (c as any).healthStatus === "stalled" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"
-                            )}>
-                              <AlertTriangle className="h-3 w-3" />
-                              {(c as any).healthStatus === "stalled" ? "Stalled" : "At Risk"}
-                            </span>
-                          )}
-                          <span className={cn("px-2.5 py-1 rounded-full text-xs font-semibold", STAGE_COLOR[c.stage ?? ""] ?? "bg-muted text-muted-foreground")}>
-                            {STAGE_LABELS[c.stage ?? ""] ?? c.stage}
-                          </span>
-                          <ArrowRight className="h-4 w-4 text-muted-foreground" />
-                        </div>
-                      </div>
+          {activeCases.length === 0 && (
+            <Card>
+              <CardContent className="p-10 text-center">
+                <FileText className="h-10 w-10 mx-auto text-muted-foreground/30 mb-3" />
+                <p className="text-muted-foreground text-sm">No active transactions.</p>
+              </CardContent>
+            </Card>
+          )}
 
-                      <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
-                        {(c.pendingTaskCount ?? 0) > 0 && (
-                          <span className="flex items-center gap-1 text-amber-700">
-                            <Clock className="h-3 w-3" />
-                            {c.pendingTaskCount} task{c.pendingTaskCount !== 1 ? "s" : ""} pending
-                          </span>
-                        )}
-                        <span>Updated {relativeDate(c.updatedAt)}</span>
-                      </div>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            </Link>
-          ))}
+          {/* Closed / lapsed cases */}
+          {closedCases.length > 0 && (
+            <div className="space-y-3">
+              <button
+                className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition-colors"
+                onClick={() => setShowClosed(v => !v)}
+              >
+                {showClosed ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                Closed &amp; Lapsed ({closedCases.length})
+              </button>
+              {showClosed && (
+                <div className="space-y-3">
+                  {closedCases.map((c: any) => (
+                    <CaseCard key={c.id} c={c} cancelled />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -169,10 +169,11 @@ interface Props {
   caseId: string
   myRole: string
   offerPrice: number   // ZAR cents — property value for LTV calc
+  caseStatus?: string  // "cancelled" shows terminal state
   onRefresh: () => void
 }
 
-export default function BondMarketplace({ caseId, myRole, offerPrice, onRefresh }: Props) {
+export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus, onRefresh }: Props) {
   const { toast } = useToast()
 
   const [bondData, setBondData] = useState<BondData | null>(null)
@@ -273,6 +274,27 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, onRefresh 
 
   if (loading) {
     return <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
+  }
+
+  // Terminal state: case was cancelled / OTP lapsed
+  if (caseStatus === "cancelled") {
+    return (
+      <div className="rounded-xl border-2 border-red-200 bg-red-50/50 p-6 space-y-3 text-center">
+        <XCircle className="h-10 w-10 text-red-400 mx-auto" />
+        <div>
+          <h3 className="font-bold text-red-900">Bond Application Closed</h3>
+          <p className="text-sm text-red-700 mt-1 max-w-sm mx-auto">
+            The OTP lapsed and this transaction was cancelled. No further bond applications can be submitted for this case.
+          </p>
+        </div>
+        {bondData?.application && (
+          <div className="inline-flex items-center gap-2 rounded-lg bg-red-100 px-3 py-2 text-xs text-red-800">
+            <span className="font-medium">Last application status:</span>
+            <span className="capitalize">{bondData.application.status.replace(/_/g, " ")}</span>
+          </div>
+        )}
+      </div>
+    )
   }
 
   const isBuyer = myRole === "buyer"
