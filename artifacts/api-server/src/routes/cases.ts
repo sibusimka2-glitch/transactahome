@@ -52,9 +52,21 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
   const caseIds = parties.map(p => p.caseId);
   if (caseIds.length === 0) { res.json([]); return; }
 
+  const includeArchived = req.query.includeArchived === "true";
+
+  // Fetch archived case IDs for this user
+  const archivedRows = await db.execute(sql`
+    SELECT case_id FROM case_archives WHERE user_id = ${req.userId!}
+  `);
+  const archivedCaseIds = new Set(qrows(archivedRows).map((r: any) => r.case_id as string));
+
   const cases = await db.select().from(casesTable).where(inArray(casesTable.id, caseIds)).orderBy(sql`${casesTable.updatedAt} DESC`);
 
   const result = await Promise.all(cases.map(async c => {
+    const isArchived = archivedCaseIds.has(c.id);
+    // Skip archived cases unless explicitly requested
+    if (isArchived && !includeArchived) return null;
+
     const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, c.offerId));
     const [listing] = await db.select({ suburb: listingsTable.suburb, coverPhotoUrl: listingsTable.coverPhotoUrl }).from(listingsTable).where(eq(listingsTable.id, c.listingId));
     const myParty = await db.select({ role: casePartiesTable.role }).from(casePartiesTable).where(and(eq(casePartiesTable.caseId, c.id), eq(casePartiesTable.userId, req.userId!)));
@@ -76,11 +88,12 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
       pendingTaskCount: Number(pendingTasks[0]?.count ?? 0),
       bondApplicationStatus: c.bondApplicationStatus,
       healthStatus: c.healthStatus,
+      isArchived,
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
     };
   }));
-  res.json(result);
+  res.json(result.filter(Boolean));
 });
 
 // ─── GET /cases/:caseId ───────────────────────────────────────────────────────
@@ -92,6 +105,12 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
 
   const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
   if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  // Check whether this user has archived the case
+  const archivedRows = await db.execute(sql`
+    SELECT 1 FROM case_archives WHERE case_id = ${caseId} AND user_id = ${req.userId!}
+  `);
+  const isArchived = qrows(archivedRows).length > 0;
 
   const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, txCase.offerId));
   const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, txCase.listingId));
@@ -119,6 +138,7 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
     bondApplicationStatus: txCase.bondApplicationStatus,
     healthStatus: txCase.healthStatus,
     suspensiveDeadline: txCase.suspensiveDeadline ?? null,
+    isArchived,
     parties: parties.map(p => ({
       role: p.role, userId: p.userId ?? null, name: p.name,
       email: p.email ?? null, status: p.status,
@@ -1259,6 +1279,53 @@ router.patch("/cases/:caseId/clearances/:requestId", requireAuth, async (req: Au
     municipalityReference: updated.municipality_reference,
     notes: updated.notes, createdAt: updated.created_at, updatedAt: updated.updated_at,
   });
+});
+
+// ─── POST /cases/:caseId/archive ──────────────────────────────────────────────
+
+router.post("/cases/:caseId/archive", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId));
+  if (!txCase) { res.status(404).json({ error: "Case not found" }); return; }
+
+  // Verify access
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  // Only cancelled cases can be archived
+  if (txCase.status !== "cancelled") {
+    res.status(400).json({ error: "Only cancelled/lapsed cases can be archived" });
+    return;
+  }
+
+  const archiveId = crypto.randomUUID();
+  try {
+    await db.execute(sql`
+      INSERT INTO case_archives (id, case_id, user_id)
+      VALUES (${archiveId}, ${caseId}, ${req.userId!})
+      ON CONFLICT (case_id, user_id) DO NOTHING
+    `);
+  } catch {
+    res.status(500).json({ error: "Failed to archive case" }); return;
+  }
+
+  res.json({ caseId, archived: true });
+});
+
+// ─── DELETE /cases/:caseId/archive ────────────────────────────────────────────
+
+router.delete("/cases/:caseId/archive", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+
+  // Verify access
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
+  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+
+  await db.execute(sql`
+    DELETE FROM case_archives WHERE case_id = ${caseId} AND user_id = ${req.userId!}
+  `);
+
+  res.json({ caseId, archived: false });
 });
 
 export default router;

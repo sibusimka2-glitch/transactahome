@@ -5,6 +5,7 @@ import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import {
   useGetCase, useGetCaseTimeline, useGetCaseTasks, useGetCaseDocuments,
   useUpdateCaseTask, useAcceptOffer, useDeclineOffer, useCounterOffer,
+  useArchiveCase, useUnarchiveCase,
 } from "@workspace/api-client-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { uploadFile } from "@/lib/upload-utils"
@@ -22,7 +23,7 @@ import {
   Loader2, ChevronLeft, CheckCircle2, Clock, Home, Upload, FileText, User2,
   Lock, AlertCircle, CheckSquare, ArrowRight, PenLine, ZapOff, Zap,
   UserPlus, Download, RefreshCw, RotateCcw, Building2, Waves,
-  Flag, AlertTriangle, Timer, XCircle,
+  Flag, AlertTriangle, Timer, XCircle, Archive, ArchiveRestore,
 } from "lucide-react"
 import BondMarketplace from "./BondMarketplace"
 import { cn } from "@/lib/utils"
@@ -1271,10 +1272,42 @@ function CaseDetailContent() {
   const { id: caseId } = useParams<{ id: string }>()
   const { user, isAuthenticated } = useAuth()
   const queryClient = useQueryClient()
+  const { toast } = useToast()
 
   const { data: txCase, isLoading, refetch } = useGetCase(caseId ?? "", {
     query: { enabled: !!caseId && isAuthenticated } as any,
   })
+
+  const [archiving, setArchiving] = useState(false)
+  const [localArchived, setLocalArchived] = useState<boolean | null>(null)
+  const isArchived = localArchived ?? (txCase as any)?.isArchived ?? false
+
+  const archiveCase = useArchiveCase()
+  const unarchiveCase = useUnarchiveCase()
+
+  async function handleArchive() {
+    setArchiving(true)
+    try {
+      await archiveCase.mutateAsync({ caseId: caseId! })
+      setLocalArchived(true)
+      queryClient.invalidateQueries({ queryKey: ["/api/cases"] })
+      toast({ title: "Case archived", description: "It's hidden from your dashboard. Use the Archived section to recover it." })
+    } catch {
+      toast({ variant: "destructive", title: "Failed to archive case" })
+    } finally { setArchiving(false) }
+  }
+
+  async function handleUnarchive() {
+    setArchiving(true)
+    try {
+      await unarchiveCase.mutateAsync({ caseId: caseId! })
+      setLocalArchived(false)
+      queryClient.invalidateQueries({ queryKey: ["/api/cases"] })
+      toast({ title: "Case restored", description: "The case will appear in your Closed & Lapsed section again." })
+    } catch {
+      toast({ variant: "destructive", title: "Failed to restore case" })
+    } finally { setArchiving(false) }
+  }
 
   function refresh() {
     queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] })
@@ -1348,14 +1381,46 @@ function CaseDetailContent() {
       {/* Cancelled / Lapsed banner */}
       {isCancelled && (
         <div className="mb-6 rounded-xl border-2 border-red-200 bg-red-50 p-5 space-y-2">
-          <div className="flex items-center gap-2">
-            <XCircle className="h-6 w-6 text-red-600 shrink-0" />
-            <h2 className="text-lg font-bold text-red-900">OTP Lapsed — Transaction Cancelled</h2>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <XCircle className="h-6 w-6 text-red-600 shrink-0" />
+              <h2 className="text-lg font-bold text-red-900">OTP Lapsed — Transaction Cancelled</h2>
+            </div>
+            {/* Archive / Restore action */}
+            {isArchived ? (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-red-300 text-red-700 hover:bg-red-100"
+                onClick={handleUnarchive}
+                disabled={archiving}
+              >
+                {archiving ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <ArchiveRestore className="h-3.5 w-3.5 mr-1.5" />}
+                Restore from archive
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-red-300 text-red-700 hover:bg-red-100"
+                onClick={handleArchive}
+                disabled={archiving}
+              >
+                {archiving ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Archive className="h-3.5 w-3.5 mr-1.5" />}
+                Archive this case
+              </Button>
+            )}
           </div>
           <p className="text-sm text-red-700">
             The suspensive conditions were not fulfilled in time. The OTP has lapsed and this transaction has been cancelled.
             The listing has been returned to the market.
           </p>
+          {isArchived && (
+            <p className="text-xs text-red-600/70 flex items-center gap-1">
+              <Archive className="h-3 w-3" />
+              Archived — this case is hidden from your dashboard.
+            </p>
+          )}
           <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm pt-1">
             <div>
               <p className="text-red-600/70 text-xs">Property</p>

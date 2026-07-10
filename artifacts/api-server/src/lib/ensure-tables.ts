@@ -36,4 +36,15 @@ export async function ensureTables(): Promise<void> {
   await db.execute(sql`
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS target_days INTEGER
   `);
+
+  // Create case_archives table for buyer-specific archival of lapsed/cancelled cases
+  await db.execute(sql`
+    CREATE TABLE IF NOT EXISTS case_archives (
+      id TEXT PRIMARY KEY,
+      case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (case_id, user_id)
+    )
+  `);
 }
