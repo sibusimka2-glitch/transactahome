@@ -552,7 +552,7 @@ const STAGE_TASKS: Record<string, TaskTemplate[]> = {
   ],
 };
 
-async function createStageTasks(caseId: string, nextStage: string) {
+export async function createStageTasks(caseId: string, nextStage: string) {
   const templates = STAGE_TASKS[nextStage] ?? [];
   if (templates.length === 0) return 0;
 
