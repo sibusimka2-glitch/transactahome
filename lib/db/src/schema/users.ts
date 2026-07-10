@@ -10,8 +10,10 @@ export const usersTable = pgTable("users", {
   lastName: text("last_name").notNull(),
   phone: text("phone"),
   role: text("role", {
-    enum: ["seller", "buyer", "transfer_attorney", "bond_attorney", "bond_originator", "admin"],
-  }).notNull().default("buyer"),
+    // "individual" = any ordinary user who can both buy and sell
+    // Legacy "buyer"/"seller" values kept in enum for existing records; new registrations use "individual"
+    enum: ["individual", "seller", "buyer", "transfer_attorney", "bond_attorney", "bond_originator", "admin"],
+  }).notNull().default("individual"),
   verificationTier: integer("verification_tier").notNull().default(0),
   emailVerified: boolean("email_verified").notNull().default(false),
   phoneVerified: boolean("phone_verified").notNull().default(false),

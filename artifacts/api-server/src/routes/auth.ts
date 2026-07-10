@@ -9,6 +9,8 @@ const router: IRouter = Router();
 
 // Roles that can self-register
 const SELF_REGISTER_ROLES = new Set([
+  "individual",
+  // Legacy values accepted for backward compatibility but normalised to "individual" below
   "seller",
   "buyer",
   "transfer_attorney",
@@ -18,6 +20,12 @@ const SELF_REGISTER_ROLES = new Set([
 
 // Professional roles that require a firm name
 const PROFESSIONAL_ROLES = new Set(["transfer_attorney", "bond_attorney", "bond_originator"]);
+
+// Normalise legacy buyer/seller registrations to the unified "individual" role
+function normaliseRole(role: string): string {
+  if (role === "buyer" || role === "seller") return "individual";
+  return role;
+}
 
 // POST /auth/register
 router.post("/auth/register", async (req, res): Promise<void> => {
@@ -57,7 +65,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     firstName,
     lastName,
     phone: phone ?? null,
-    role,
+    role: normaliseRole(role) as any,
     popiaConsentAt: new Date(),
   }).returning();
 

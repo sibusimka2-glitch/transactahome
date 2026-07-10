@@ -740,7 +740,7 @@ function ReviewRow({ label, value, highlight }: { label: string; value: string; 
 
 export default function NewListing() {
   return (
-    <PrivateRoute allowedRoles={["seller", "admin"]} wrongRoleMessage="Only sellers can create listings. Switch to a seller account or register as a seller.">
+    <PrivateRoute>
       <NewListingContent />
     </PrivateRoute>
   )

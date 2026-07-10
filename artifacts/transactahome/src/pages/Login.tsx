@@ -52,10 +52,9 @@ export default function LoginPage() {
 
       if (redirectTo) {
         setLocation(redirectTo)
-      } else if (response.user.role === "seller") {
-        setLocation("/dashboard")
       } else {
-        setLocation("/buyer-dashboard")
+        // All user types land on the unified dashboard (mode-aware routing handles the rest)
+        setLocation("/dashboard")
       }
     } catch {
       toast({
@@ -95,12 +94,7 @@ export default function LoginPage() {
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <Label htmlFor="password">Password</Label>
-                <a href="/forgot-password" className="text-sm font-medium text-primary hover:underline">
-                  Forgot password?
-                </a>
-              </div>
+              <Label htmlFor="password">Password</Label>
               <div className="relative">
                 <Lock className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" />
                 <Input
@@ -124,22 +118,16 @@ export default function LoginPage() {
               )}
             </div>
 
-            <Button
-              type="submit"
-              className="w-full"
-              size="lg"
-              disabled={loginMutation.isPending}
-            >
+            <Button type="submit" className="w-full h-11" disabled={loginMutation.isPending}>
               {loginMutation.isPending ? "Signing in…" : "Sign in"}
             </Button>
           </form>
         </CardContent>
-        <CardFooter className="flex flex-col items-center justify-center space-y-4 pt-4 border-t">
+
+        <CardFooter className="flex flex-col items-center space-y-3 pt-4 border-t mt-4">
           <div className="text-sm text-muted-foreground text-center">
-            Don't have an account?{" "}
-            <a href="/register" className="font-medium text-primary hover:underline">
-              Create one now
-            </a>
+            Don&apos;t have an account?{" "}
+            <a href="/register" className="font-medium text-primary hover:underline">Sign up free</a>
           </div>
         </CardFooter>
       </Card>

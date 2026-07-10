@@ -86,8 +86,10 @@ router.get("/listings", optionalAuth, async (req: AuthRequest, res): Promise<voi
 
 // POST /listings — create
 router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  if (req.userRole !== "seller" && req.userRole !== "admin") {
-    res.status(403).json({ error: "Only sellers can create listings" });
+  // "individual" is the new unified role; legacy "seller" accounts are also allowed
+  const canSell = req.userRole === "individual" || req.userRole === "seller" || req.userRole === "admin";
+  if (!canSell) {
+    res.status(403).json({ error: "Only registered users can create listings" });
     return;
   }
   const { streetAddress, suburb, city, province, postalCode, latitude, longitude,

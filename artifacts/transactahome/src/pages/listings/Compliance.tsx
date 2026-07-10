@@ -66,7 +66,7 @@ function ScoreRing({ score, canPublish }: { score: number; canPublish: boolean }
 
 // ─── Blocked items summary ─────────────────────────────────────────────────────
 
-function BlockedItemsSummary({ items }: { items: { key: string; label: string; status: string }[] }) {
+function BlockedItemsSummary({ items }: { items: { key: string; label: string; status: string; required?: boolean }[] }) {
   const blocked = items.filter(i => i.required && !["triage_passed", "attorney_confirmed", "uploaded"].includes(i.status))
   if (blocked.length === 0) return null
   return (

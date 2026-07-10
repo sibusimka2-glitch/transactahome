@@ -318,7 +318,7 @@ function QualifyBuyerContent() {
 
 export default function QualifyBuyer() {
   return (
-    <PrivateRoute allowedRoles={["buyer", "admin"]}>
+    <PrivateRoute>
       <QualifyBuyerContent />
     </PrivateRoute>
   )

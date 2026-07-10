@@ -411,9 +411,12 @@ function SellerDashboardContent() {
   )
 }
 
+// Named export so Dashboard.tsx can embed it directly without a PrivateRoute wrapper
+export { SellerDashboardContent }
+
 export default function SellerDashboard() {
   return (
-    <PrivateRoute allowedRoles={["seller", "admin"]} wrongRoleMessage="This dashboard is for sellers only.">
+    <PrivateRoute>
       <SellerDashboardContent />
     </PrivateRoute>
   )

@@ -2,16 +2,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from '@/components/ui/toaster';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import NotFound from '@/pages/not-found';
-import { Route, Switch, Router as WouterRouter } from 'wouter';
+import { Route, Switch, Router as WouterRouter, Redirect } from 'wouter';
 import { AuthProvider } from '@/hooks/use-auth';
+import { ModeProvider } from '@/hooks/use-mode';
 import { AppLayout } from '@/components/layout/AppLayout';
 
 // Pages
 import HomePage from '@/pages/Home';
 import LoginPage from '@/pages/Login';
 import RegisterPage from '@/pages/Register';
-import SellerDashboard from '@/pages/dashboard/SellerDashboard';
-import BuyerDashboard from '@/pages/dashboard/BuyerDashboard';
+import Dashboard from '@/pages/dashboard/Dashboard';
 import ProDashboard from '@/pages/dashboard/ProDashboard';
 import CasesList from '@/pages/cases/CasesList';
 import CaseDetail from '@/pages/cases/CaseDetail';
@@ -34,9 +34,15 @@ function Router() {
         <Route path="/" component={HomePage} />
         <Route path="/login" component={LoginPage} />
         <Route path="/register" component={RegisterPage} />
-        <Route path="/dashboard" component={SellerDashboard} />
-        <Route path="/buyer-dashboard" component={BuyerDashboard} />
+
+        {/* Unified mode-aware dashboard */}
+        <Route path="/dashboard" component={Dashboard} />
+        {/* Legacy routes redirect to unified dashboard */}
+        <Route path="/seller-dashboard">{() => <Redirect to="/dashboard" />}</Route>
+        <Route path="/buyer-dashboard">{() => <Redirect to="/dashboard" />}</Route>
+        {/* Professional dashboard */}
         <Route path="/pro-dashboard" component={ProDashboard} />
+
         <Route path="/cases" component={CasesList} />
         <Route path="/cases/:id" component={CaseDetail} />
         <Route path="/listings" component={ListingsPage} />
@@ -62,12 +68,14 @@ function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
-        <TooltipProvider>
-          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
-            <Router />
-          </WouterRouter>
-          <Toaster />
-        </TooltipProvider>
+        <ModeProvider>
+          <TooltipProvider>
+            <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, '')}>
+              <Router />
+            </WouterRouter>
+            <Toaster />
+          </TooltipProvider>
+        </ModeProvider>
       </AuthProvider>
     </QueryClientProvider>
   );

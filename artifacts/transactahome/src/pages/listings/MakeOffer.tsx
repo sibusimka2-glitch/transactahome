@@ -373,7 +373,7 @@ function MakeOfferContent() {
 
 export default function MakeOffer() {
   return (
-    <PrivateRoute allowedRoles={["buyer", "admin"]}>
+    <PrivateRoute>
       <MakeOfferContent />
     </PrivateRoute>
   )

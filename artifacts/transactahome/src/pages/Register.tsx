@@ -3,7 +3,7 @@ import { useLocation } from "wouter"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useForm } from "react-hook-form"
 import { z } from "zod"
-import { Eye, EyeOff, Mail, Lock, User, Home, UserCheck, ChevronRight, Briefcase, Building2 } from "lucide-react"
+import { Eye, EyeOff, Mail, Lock, User, Home, ChevronRight, Briefcase, Building2 } from "lucide-react"
 import { useRegister } from "@workspace/api-client-react"
 import { useAuth } from "@/hooks/use-auth"
 
@@ -21,15 +21,15 @@ import { cn } from "@/lib/utils"
 const PROFESSIONAL_ROLES = ["transfer_attorney", "bond_attorney", "bond_originator"] as const
 type ProfessionalRole = (typeof PROFESSIONAL_ROLES)[number]
 
-// The step-1 grouping; "professional" expands into a sub-selection
-type RoleGroup = "seller" | "buyer" | "professional"
+// Step-1 grouping: individual (buys AND sells) or professional
+type AccountGroup = "individual" | "professional"
 
 const registerSchema = z.object({
   firstName: z.string().min(2, "First name is required"),
   lastName: z.string().min(2, "Last name is required"),
   email: z.string().email("Please enter a valid email address"),
   password: z.string().min(8, "Password must be at least 8 characters"),
-  role: z.string().min(1, "Select a role"),
+  role: z.string().min(1, "Select an account type"),
   firmName: z.string().optional(),
   popiaConsent: z.boolean().refine(val => val === true, {
     message: "You must agree to the POPIA consent to register",
@@ -50,12 +50,6 @@ const PROFESSIONAL_ROLE_DESCRIPTIONS: Record<ProfessionalRole, string> = {
   bond_originator: "I originate home loans for buyers.",
 }
 
-function dashboardPath(role: string): string {
-  if (role === "seller") return "/dashboard"
-  if (role === "buyer") return "/buyer-dashboard"
-  return "/pro-dashboard"
-}
-
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export default function RegisterPage() {
@@ -64,34 +58,27 @@ export default function RegisterPage() {
   const { toast } = useToast()
 
   const [step, setStep] = useState<1 | 2>(1)
-  const [roleGroup, setRoleGroup] = useState<RoleGroup>("seller")
+  const [accountGroup, setAccountGroup] = useState<AccountGroup>("individual")
   const [professionalRole, setProfessionalRole] = useState<ProfessionalRole>("transfer_attorney")
-  const [showProfSub, setShowProfSub] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
 
   const registerMutation = useRegister()
 
   const form = useForm<RegisterFormValues>({
     resolver: zodResolver(registerSchema),
-    defaultValues: { firstName: "", lastName: "", email: "", password: "", role: "seller", popiaConsent: false },
+    defaultValues: { firstName: "", lastName: "", email: "", password: "", role: "individual", popiaConsent: false },
   })
 
   const { watch, setValue, trigger, handleSubmit, register: formRegister, formState: { errors } } = form
 
   function resolvedRole(): string {
-    if (roleGroup === "professional") return professionalRole
-    return roleGroup
+    if (accountGroup === "professional") return professionalRole
+    return "individual"
   }
 
-  function handleRoleGroupChange(group: RoleGroup) {
-    setRoleGroup(group)
-    if (group === "professional") {
-      setShowProfSub(true)
-      setValue("role", professionalRole)
-    } else {
-      setShowProfSub(false)
-      setValue("role", group)
-    }
+  function handleGroupChange(group: AccountGroup) {
+    setAccountGroup(group)
+    setValue("role", group === "professional" ? professionalRole : "individual")
   }
 
   async function handleNextStep() {
@@ -113,7 +100,7 @@ export default function RegisterPage() {
       localStorage.setItem("transactahome_token", response.token)
       refetchUser()
       toast({ title: "Registration successful", description: "Welcome to TransactaHome!" })
-      setLocation(dashboardPath(finalRole))
+      setLocation("/dashboard")
     } catch (error: any) {
       const msg = error?.data?.error ?? error?.message ?? "An error occurred during registration."
       toast({ variant: "destructive", title: "Registration failed", description: msg })
@@ -127,11 +114,11 @@ export default function RegisterPage() {
       <Card className="w-full max-w-lg shadow-lg border-muted">
         <CardHeader className="space-y-2 text-center pb-8">
           <CardTitle className="text-3xl font-display font-bold tracking-tight text-primary">
-            {step === 1 ? "Choose your path" : "Create your account"}
+            {step === 1 ? "Create your account" : "Your details"}
           </CardTitle>
           <CardDescription className="text-base">
             {step === 1
-              ? "Are you buying, selling, or a property professional?"
+              ? "Are you a property owner / buyer, or a property professional?"
               : "Join the modern way to transact property."}
           </CardDescription>
         </CardHeader>
@@ -139,62 +126,51 @@ export default function RegisterPage() {
         <CardContent>
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
 
-            {/* ── Step 1: role selection ── */}
+            {/* ── Step 1: account type ── */}
             {step === 1 && (
               <div className="space-y-5">
                 <RadioGroup
-                  value={roleGroup}
-                  onValueChange={(val) => handleRoleGroupChange(val as RoleGroup)}
+                  value={accountGroup}
+                  onValueChange={(val) => handleGroupChange(val as AccountGroup)}
                   className="grid grid-cols-1 gap-3"
                 >
-                  {/* Seller */}
+                  {/* Individual */}
                   <div>
-                    <RadioGroupItem value="seller" id="role-seller" className="peer sr-only" />
+                    <RadioGroupItem value="individual" id="group-individual" className="peer sr-only" />
                     <Label
-                      htmlFor="role-seller"
-                      className="flex items-center gap-4 rounded-md border-2 border-muted bg-popover p-4 hover:bg-accent hover:text-accent-foreground peer-data-[state=checked]:border-primary [&:has([data-state=checked])]:border-primary cursor-pointer transition-all"
+                      htmlFor="group-individual"
+                      className="flex items-start gap-4 rounded-md border-2 border-muted bg-popover p-4 hover:bg-accent hover:text-accent-foreground peer-data-[state=checked]:border-primary [&:has([data-state=checked])]:border-primary cursor-pointer transition-all"
                     >
-                      <Home className="h-6 w-6 text-primary shrink-0" />
+                      <Home className="h-6 w-6 text-primary shrink-0 mt-0.5" />
                       <div>
-                        <div className="font-semibold">I am a Seller</div>
-                        <p className="text-sm text-muted-foreground font-normal">List my property and find buyers.</p>
+                        <div className="font-semibold">Individual account</div>
+                        <p className="text-sm text-muted-foreground font-normal mt-0.5">
+                          Buy and sell property using one account. Switch between buyer and seller mode at any time — no separate logins needed.
+                        </p>
                       </div>
                     </Label>
                   </div>
 
-                  {/* Buyer */}
+                  {/* Professional */}
                   <div>
-                    <RadioGroupItem value="buyer" id="role-buyer" className="peer sr-only" />
+                    <RadioGroupItem value="professional" id="group-professional" className="peer sr-only" />
                     <Label
-                      htmlFor="role-buyer"
-                      className="flex items-center gap-4 rounded-md border-2 border-muted bg-popover p-4 hover:bg-accent hover:text-accent-foreground peer-data-[state=checked]:border-primary [&:has([data-state=checked])]:border-primary cursor-pointer transition-all"
+                      htmlFor="group-professional"
+                      className="flex items-start gap-4 rounded-md border-2 border-muted bg-popover p-4 hover:bg-accent hover:text-accent-foreground peer-data-[state=checked]:border-primary [&:has([data-state=checked])]:border-primary cursor-pointer transition-all"
                     >
-                      <UserCheck className="h-6 w-6 text-secondary shrink-0" />
+                      <Briefcase className="h-6 w-6 text-purple-600 shrink-0 mt-0.5" />
                       <div>
-                        <div className="font-semibold">I am a Buyer</div>
-                        <p className="text-sm text-muted-foreground font-normal">Find and purchase a home.</p>
-                      </div>
-                    </Label>
-                  </div>
-
-                  {/* Property Professional */}
-                  <div>
-                    <RadioGroupItem value="professional" id="role-professional" className="peer sr-only" />
-                    <Label
-                      htmlFor="role-professional"
-                      className="flex items-center gap-4 rounded-md border-2 border-muted bg-popover p-4 hover:bg-accent hover:text-accent-foreground peer-data-[state=checked]:border-primary [&:has([data-state=checked])]:border-primary cursor-pointer transition-all"
-                    >
-                      <Briefcase className="h-6 w-6 text-purple-600 shrink-0" />
-                      <div>
-                        <div className="font-semibold">I am a Property Professional</div>
-                        <p className="text-sm text-muted-foreground font-normal">Transfer attorney, bond attorney, or bond originator.</p>
+                        <div className="font-semibold">Property professional</div>
+                        <p className="text-sm text-muted-foreground font-normal mt-0.5">
+                          Transfer attorney, bond attorney, or bond originator. Requires firm name and carries specific case permissions.
+                        </p>
                       </div>
                     </Label>
                   </div>
                 </RadioGroup>
 
                 {/* Professional sub-selection */}
-                {roleGroup === "professional" && (
+                {accountGroup === "professional" && (
                   <div className="ml-4 space-y-2 animate-in slide-in-from-top-2 fade-in duration-200">
                     <p className="text-sm font-medium text-muted-foreground">Select your professional role:</p>
                     <RadioGroup
@@ -234,11 +210,15 @@ export default function RegisterPage() {
             {/* ── Step 2: account details ── */}
             {step === 2 && (
               <div className="space-y-5 animate-in slide-in-from-right-4 fade-in duration-300">
-                {/* Role badge recap */}
+                {/* Account type recap badge */}
                 <div className="flex items-center gap-2 p-2.5 bg-muted/50 rounded-md text-sm">
-                  {isProfessional ? <Briefcase className="h-4 w-4 text-purple-600" /> : roleGroup === "seller" ? <Home className="h-4 w-4 text-primary" /> : <UserCheck className="h-4 w-4 text-secondary" />}
+                  {isProfessional
+                    ? <Briefcase className="h-4 w-4 text-purple-600" />
+                    : <Home className="h-4 w-4 text-primary" />}
                   <span className="text-muted-foreground">Registering as:</span>
-                  <span className="font-semibold capitalize">{isProfessional ? PROFESSIONAL_ROLE_LABELS[resolvedRole() as ProfessionalRole] : roleGroup}</span>
+                  <span className="font-semibold capitalize">
+                    {isProfessional ? PROFESSIONAL_ROLE_LABELS[resolvedRole() as ProfessionalRole] : "Individual account"}
+                  </span>
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
