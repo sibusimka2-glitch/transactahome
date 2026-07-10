@@ -685,6 +685,155 @@ async function runPathD() {
   console.log(`\n✅ PATH D complete — caseId: ${caseId ?? "N/A"}`);
 }
 
+async function runPathE() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH E — Blocked Task Unblocking");
+  console.log("═══════════════════════════════════════");
+  console.log("Verifies: completing task A causes task B (dependsOn A) to become isBlocked=false");
+
+  // Register fresh buyer
+  const buyer = await registerFreshBuyer("e1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  // Get a live listing owned by Thabo
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) { check("Live listing for Path E", false, "no live listings"); return; }
+  const listingId = listing.id;
+  console.log(`   Using listing: ${listingId} (${listing.suburb})`);
+
+  // Submit offer → seller accepts → both sign → case created
+  console.log("\n📋 Submit offer, accept, sign OTP…");
+  const deadline = new Date(Date.now() + 30 * 86400000).toISOString().split("T")[0];
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "bond",
+    bondAmount: Math.round(listing.askingPrice * 0.9),
+    occupationDate: "2026-10-01",
+    suspensiveConditions: "Subject to bond approval within 30 days",
+    suspensiveDeadline: deadline,
+    has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (E)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+  if (!offerId) { check("offerId present (E)", false, JSON.stringify(offerRes.data)); return; }
+
+  await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer-e.pdf" }, buyer.token);
+  const sellerSign = await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/seller-e.pdf" }, SELLER_TOKEN);
+  check("Both sign (E)", sellerSign.status === 200, JSON.stringify(sellerSign.data));
+  const caseId = sellerSign.data?.caseId;
+  check("caseId from sign (E)", !!caseId, JSON.stringify(sellerSign.data));
+  if (!caseId) return;
+
+  // Progress: signed → suspensive_conditions → bond_application
+  const pE1 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("signed→suspensive (E)", pE1.data?.stage === "suspensive_conditions", `got ${pE1.data?.stage}`);
+  const pE2 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Stage = bond_application (E)", pE2.data?.stage === "bond_application", `got ${pE2.data?.stage}`);
+
+  // Submit bond application (high income → approval)
+  console.log("\n📋 Submit bond application and accept offer (E)…");
+  const bondRes = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 8500000,
+    expensesMonthly: 2000000,
+    employmentType: "employed",
+    employmentDurationMonths: 60,
+    termMonths: 240,
+  }, buyer.token);
+  check("POST /bond/apply (E) 202", bondRes.status === 202, JSON.stringify(bondRes.data));
+
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    return total > 0 && (s.data?.offers?.length ?? 0) >= total;
+  }, 10000, 500);
+
+  const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  const recommendedId = bondStatus.data?.recommendedId;
+  check("Recommended lender offer exists (E)", !!recommendedId, JSON.stringify(bondStatus.data));
+  if (!recommendedId) return;
+
+  const acceptBond = await api("POST", `/api/cases/${caseId}/bond/accept/${recommendedId}`, {}, buyer.token);
+  check("Accept bond offer (E) 200", acceptBond.status === 200, JSON.stringify(acceptBond.data));
+
+  // Progress: bond_application → attorneys_appointed (seller)
+  console.log("\n📋 Progress to attorneys_appointed (E)…");
+  const pE3 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Stage = attorneys_appointed (E)", pE3.data?.stage === "attorneys_appointed", `got ${pE3.data?.stage}`);
+
+  // ── Core of Path E: dependency chain verification ─────────────────────────
+  console.log("\n📋 Dependency chain check: FICA docs → Sign mandate…");
+  const tasksRes = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  check("GET /tasks 200 (E)", tasksRes.status === 200, JSON.stringify(tasksRes.data));
+  const allTasks = tasksRes.data ?? [];
+
+  // Task A: prerequisite (no deps, seller lane)
+  const taskA = allTasks.find(t =>
+    t.title === "Provide FICA documents to transfer attorney" && t.lane === "seller"
+  );
+  // Task B: depends on task A (seller lane)
+  const taskB = allTasks.find(t =>
+    t.title === "Sign transfer attorney mandate" && t.lane === "seller"
+  );
+
+  check("Task A (FICA docs) found", !!taskA, `tasks: ${allTasks.map(t => t.title).join(" | ")}`);
+  check("Task B (mandate) found", !!taskB, `tasks: ${allTasks.map(t => t.title).join(" | ")}`);
+  if (!taskA || !taskB) return;
+
+  check("Task A is NOT blocked initially", taskA.isBlocked === false, `isBlocked=${taskA.isBlocked}`);
+  check("Task B IS blocked initially (dependsOn A)", taskB.isBlocked === true, `isBlocked=${taskB.isBlocked}`);
+  check("Task B dependsOn includes task A id", (taskB.dependsOn ?? []).includes(taskA.id),
+    `dependsOn=${JSON.stringify(taskB.dependsOn)}, taskA.id=${taskA.id}`);
+
+  // Attempt to complete task B while A is still pending — must be rejected
+  console.log("\n📋 Try to complete blocked task B early (expect 409)…");
+  const earlyComplete = await api("PATCH", `/api/cases/${caseId}/tasks/${taskB.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Completing blocked task B returns 409", earlyComplete.status === 409,
+    `got ${earlyComplete.status}: ${JSON.stringify(earlyComplete.data)}`);
+  check("409 body contains blockedBy list", Array.isArray(earlyComplete.data?.blockedBy) && earlyComplete.data.blockedBy.length > 0,
+    `body: ${JSON.stringify(earlyComplete.data)}`);
+
+  // Complete task A (the prerequisite)
+  console.log("\n📋 Complete task A (FICA docs)…");
+  const completeA = await api("PATCH", `/api/cases/${caseId}/tasks/${taskA.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Complete task A returns 200", completeA.status === 200, JSON.stringify(completeA.data));
+  check("Task A isBlocked=false after completion", completeA.data?.isBlocked === false,
+    `isBlocked=${completeA.data?.isBlocked}`);
+
+  // Fetch tasks again — task B must now be unblocked
+  console.log("\n📋 Fetch tasks — task B should now be unblocked…");
+  const tasksAfter = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  const taskBAfter = (tasksAfter.data ?? []).find(t => t.id === taskB.id);
+  check("Task B found in refreshed task list", !!taskBAfter);
+  check("Task B isBlocked=false after A completed", taskBAfter?.isBlocked === false,
+    `isBlocked=${taskBAfter?.isBlocked}`);
+  check("Task B blockedReason=null after A completed", taskBAfter?.blockedReason === null,
+    `blockedReason=${taskBAfter?.blockedReason}`);
+
+  // Complete task B — should now succeed
+  console.log("\n📋 Complete task B (mandate) — now unblocked…");
+  const completeB = await api("PATCH", `/api/cases/${caseId}/tasks/${taskB.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Complete task B returns 200 after A done", completeB.status === 200,
+    `got ${completeB.status}: ${JSON.stringify(completeB.data)}`);
+  check("Task B status=completed", completeB.data?.status === "completed",
+    `got ${completeB.data?.status}`);
+
+  console.log(`\n✅ PATH E complete — caseId: ${caseId}`);
+}
+
 // Main
 console.log("🏠 TransactaHome E2E Demo Verification");
 console.log("========================================\n");
@@ -716,6 +865,7 @@ try {
   await runPathB();
   await runPathC();
   await runPathD();
+  await runPathE();
 } catch (err) {
   console.error("Unexpected top-level error:", err);
   failed++;
