@@ -42,9 +42,14 @@ async function fanOutToLenders(applicationId: string, caseId: string, app: Lende
 
   await Promise.allSettled(promises);
 
-  // Mark application as having received all responses
+  // Determine final status: if every lender declined, mark as 'declined' so the
+  // buyer can resubmit; otherwise mark as 'responses_received'.
+  const offersAfterFanOut = qrows(await db.execute(sql`SELECT status FROM lender_offers WHERE application_id = ${applicationId}`));
+  const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every((o: any) => o.status === "declined");
+  const finalStatus = allDeclined ? "declined" : "responses_received";
+
   await db.execute(sql`
-    UPDATE bond_applications SET status = 'responses_received', updated_at = NOW()
+    UPDATE bond_applications SET status = ${finalStatus}, updated_at = NOW()
     WHERE id = ${applicationId}
   `);
 

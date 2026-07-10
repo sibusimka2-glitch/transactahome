@@ -214,7 +214,7 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, onRefresh 
 
   // Poll while responses are still pending
   useEffect(() => {
-    if (!bondData?.application || bondData.application.status === "responses_received" || bondData.application.status === "granted") return
+    if (!bondData?.application || bondData.application.status === "responses_received" || bondData.application.status === "granted" || bondData.application.status === "declined") return
     setPolling(true)
     const timer = setInterval(async () => {
       const fresh = await fetchBondData()
@@ -424,10 +424,12 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, onRefresh 
         <Badge className={cn(
           app.status === "granted" ? "bg-green-100 text-green-800" :
           app.status === "responses_received" ? "bg-blue-100 text-blue-800" :
+          app.status === "declined" ? "bg-red-100 text-red-800" :
           "bg-amber-100 text-amber-800"
         )}>
           {app.status === "granted" ? "Granted" :
-           app.status === "responses_received" ? "Compare offers" : "Processing…"}
+           app.status === "responses_received" ? "Compare offers" :
+           app.status === "declined" ? "All declined" : "Processing…"}
         </Badge>
       </div>
 
@@ -462,7 +464,7 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, onRefresh 
       )}
 
       {/* All lenders declined — show outcome options */}
-      {bondData?.application?.status === "responses_received" && approved.length === 0 && isBuyer && !anyAccepted && (
+      {(bondData?.application?.status === "responses_received" || bondData?.application?.status === "declined") && approved.length === 0 && isBuyer && !anyAccepted && (
         <BondDeclineOutcome
           caseId={caseId}
           onRevise={() => setBondData(null)}
