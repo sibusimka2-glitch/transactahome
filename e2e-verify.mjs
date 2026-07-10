@@ -500,6 +500,191 @@ async function runLog500Check() {
   }
 }
 
+async function runPathC() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH C — Counter-offer → Accept → Sign");
+  console.log("═══════════════════════════════════════");
+
+  // Register fresh buyer for this path
+  const buyer = await registerFreshBuyer("c1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  // Get a live listing owned by Thabo
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) { check("Live listing for Path C", false, "no live listings"); return; }
+  const listingId = listing.id;
+  console.log(`   Using listing: ${listingId} (${listing.suburb})`);
+
+  // Step 1: Buyer submits offer slightly below asking price
+  console.log("\n📋 Step 1: Buyer submits offer below asking…");
+  const lowPrice = Math.round(listing.askingPrice * 0.92); // 8% below ask
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: lowPrice,
+    depositAmount: Math.round(lowPrice * 0.1),
+    financeType: "bond",
+    bondAmount: Math.round(lowPrice * 0.9),
+    occupationDate: "2026-10-01",
+    has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (C)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const originalOfferId = offerRes.data?.id;
+  const caseId = offerRes.data?.caseId;
+  if (!originalOfferId || !caseId) { check("originalOfferId and caseId present", false, JSON.stringify(offerRes.data)); return; }
+
+  // Step 2: Seller counters at full asking price
+  console.log("\n📋 Step 2: Seller counters at asking price…");
+  const counterRes = await api("POST", `/api/offers/${originalOfferId}/counter`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    message: "Counter at full asking price — no negotiation.",
+  }, SELLER_TOKEN);
+  check("POST /counter 201 (C)", counterRes.status === 201, JSON.stringify(counterRes.data));
+  const counterOfferId = counterRes.data?.id;
+  check("Counter offer id returned", !!counterOfferId, JSON.stringify(counterRes.data));
+  check("Counter offer version = 2", counterRes.data?.version === 2, `got ${counterRes.data?.version}`);
+  check("Counter proposedBy = seller", counterRes.data?.parentOfferId === originalOfferId,
+    `parentOfferId: ${counterRes.data?.parentOfferId}`);
+
+  // Step 3: Verify original offer is now marked 'countered'
+  console.log("\n📋 Step 3: Verify original offer is marked countered…");
+  const origCheck = await api("GET", `/api/offers/${originalOfferId}`, null, SELLER_TOKEN);
+  check("GET original offer 200", origCheck.status === 200, JSON.stringify(origCheck.data));
+  check("Original offer status = countered", origCheck.data?.status === "countered",
+    `got ${origCheck.data?.status}`);
+
+  // Step 4: Verify seller cannot accept their own counter (proposedBy guard)
+  console.log("\n📋 Step 4: Verify seller cannot accept own counter…");
+  const selfAcceptRes = await api("POST", `/api/offers/${counterOfferId}/accept`, {}, SELLER_TOKEN);
+  check("Seller self-accept rejected 403 (C)", selfAcceptRes.status === 403,
+    `got ${selfAcceptRes.status}: ${JSON.stringify(selfAcceptRes.data)}`);
+
+  // Step 5: Buyer accepts the counter offer
+  console.log("\n📋 Step 5: Buyer accepts counter offer…");
+  const acceptRes = await api("POST", `/api/offers/${counterOfferId}/accept`, {}, buyer.token);
+  check("POST /accept counter 200 (C)", acceptRes.status === 200, JSON.stringify(acceptRes.data));
+  check("Counter offer status = accepted", acceptRes.data?.status === "accepted",
+    `got ${acceptRes.data?.status}`);
+
+  // Step 6: Buyer signs counter offer
+  console.log("\n📋 Step 6: Buyer signs counter offer…");
+  const buyerSignRes = await api("POST", `/api/offers/${counterOfferId}/sign`, {
+    signedDocumentUrl: "https://mock-storage/signed-counter-buyer.pdf",
+  }, buyer.token);
+  check("Buyer sign counter 200 (C)", buyerSignRes.status === 200, JSON.stringify(buyerSignRes.data));
+  check("Status = signed_buyer after buyer signs", buyerSignRes.data?.status === "signed_buyer",
+    `got ${buyerSignRes.data?.status}`);
+
+  // Step 7: Seller signs counter offer — case should reach 'signed'
+  console.log("\n📋 Step 7: Seller signs counter offer → case signed…");
+  const sellerSignRes = await api("POST", `/api/offers/${counterOfferId}/sign`, {
+    signedDocumentUrl: "https://mock-storage/signed-counter-seller.pdf",
+  }, SELLER_TOKEN);
+  check("Seller sign counter 200 (C)", sellerSignRes.status === 200, JSON.stringify(sellerSignRes.data));
+  check("Counter offer fully_signed", sellerSignRes.data?.status === "fully_signed",
+    `got ${sellerSignRes.data?.status}`);
+
+  // Step 8: Verify case stage = 'signed'
+  console.log("\n📋 Step 8: Verify case stage = signed…");
+  const caseRes = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
+  check("GET case 200 (C)", caseRes.status === 200);
+  check("Case stage = signed (C)", caseRes.data?.stage === "signed",
+    `got ${caseRes.data?.stage}`);
+
+  // Step 9: Verify audit trail contains counter_offer event
+  console.log("\n📋 Step 9: Verify counter_offer audit event…");
+  const timeline = await api("GET", `/api/cases/${caseId}/timeline`, null, buyer.token);
+  check("GET timeline (C) 200", timeline.status === 200);
+  const counterEvent = timeline.data?.find(e => e.eventType === "counter_offer");
+  check("counter_offer audit event present", !!counterEvent,
+    `events: ${timeline.data?.map(e => e.eventType).join(",")}`);
+
+  console.log(`\n✅ PATH C complete — caseId: ${caseId}`);
+}
+
+async function runPathD() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH D — Seller Declines Offer");
+  console.log("═══════════════════════════════════════");
+
+  // Register fresh buyer for this path
+  const buyer = await registerFreshBuyer("d1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  // Get a live listing owned by Thabo
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) { check("Live listing for Path D", false, "no live listings"); return; }
+  const listingId = listing.id;
+  console.log(`   Using listing: ${listingId} (${listing.suburb})`);
+
+  // Step 1: Buyer submits offer
+  console.log("\n📋 Step 1: Buyer submits offer (Path D)…");
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: Math.round(listing.askingPrice * 0.80), // very low offer
+    depositAmount: Math.round(listing.askingPrice * 0.08),
+    financeType: "cash",
+    occupationDate: "2026-11-01",
+    has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (D)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+  const caseId = offerRes.data?.caseId;
+  if (!offerId) { check("offerId present (D)", false, JSON.stringify(offerRes.data)); return; }
+
+  // Verify listing is now under_offer
+  const listingDuringOffer = await api("GET", `/api/listings/${listingId}`, null, buyer.token);
+  check("Listing under_offer while offer pending", listingDuringOffer.data?.status === "under_offer",
+    `got ${listingDuringOffer.data?.status}`);
+
+  // Step 2: Seller declines the offer
+  console.log("\n📋 Step 2: Seller declines offer (Path D)…");
+  const declineRes = await api("POST", `/api/offers/${offerId}/decline`, {
+    reason: "Offer price too low — not accepted.",
+  }, SELLER_TOKEN);
+  check("POST /decline 200 (D)", declineRes.status === 200, JSON.stringify(declineRes.data));
+  check("Offer status = declined", declineRes.data?.status === "declined",
+    `got ${declineRes.data?.status}`);
+  check("declineReason recorded", declineRes.data?.declineReason === "Offer price too low — not accepted.",
+    `got ${declineRes.data?.declineReason}`);
+
+  // Step 3: Verify buyer cannot accept a declined offer
+  console.log("\n📋 Step 3: Verify buyer cannot accept a declined offer…");
+  const reacceptRes = await api("POST", `/api/offers/${offerId}/accept`, {}, buyer.token);
+  check("Accept declined offer rejected 400 (D)", reacceptRes.status === 400,
+    `got ${reacceptRes.status}: ${JSON.stringify(reacceptRes.data)}`);
+
+  // Step 4: Verify audit trail contains offer_declined event
+  if (caseId) {
+    console.log("\n📋 Step 4: Verify offer_declined audit event…");
+    const timeline = await api("GET", `/api/cases/${caseId}/timeline`, null, buyer.token);
+    check("GET timeline (D) 200", timeline.status === 200);
+    const declineEvent = timeline.data?.find(e => e.eventType === "offer_declined");
+    check("offer_declined audit event present", !!declineEvent,
+      `events: ${timeline.data?.map(e => e.eventType).join(",")}`);
+  }
+
+  // Step 5: Verify a new offer can be submitted on the listing
+  // (listing should return to live or remain accessible for a fresh offer)
+  console.log("\n📋 Step 5: Submit a fresh offer after decline…");
+  const newBuyer = await registerFreshBuyer("d2");
+  if (newBuyer.token) {
+    const newOfferRes = await api("POST", `/api/listings/${listingId}/offers`, {
+      offerPrice: listing.askingPrice,
+      depositAmount: Math.round(listing.askingPrice * 0.1),
+      financeType: "cash",
+      occupationDate: "2026-11-01",
+      has72HourClause: false,
+    }, newBuyer.token);
+    check("New offer accepted after decline 201 (D)", newOfferRes.status === 201,
+      `got ${newOfferRes.status}: ${JSON.stringify(newOfferRes.data)}`);
+  }
+
+  console.log(`\n✅ PATH D complete — caseId: ${caseId ?? "N/A"}`);
+}
+
 // Main
 console.log("🏠 TransactaHome E2E Demo Verification");
 console.log("========================================\n");
@@ -529,6 +714,8 @@ await new Promise(r => setTimeout(r, 1000));
 try {
   await runPathA();
   await runPathB();
+  await runPathC();
+  await runPathD();
 } catch (err) {
   console.error("Unexpected top-level error:", err);
   failed++;

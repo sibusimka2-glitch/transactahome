@@ -12,8 +12,9 @@ export const offersTable = pgTable("offers", {
   caseId: text("case_id"), // set after acceptance
   parentOfferId: text("parent_offer_id"), // for counter-offers
   version: integer("version").notNull().default(1),
+  proposedBy: text("proposed_by"), // userId of the party that proposed this version
   status: text("status", {
-    enum: ["pending", "accepted", "declined", "countered", "signed_buyer", "signed_seller", "lapsed"],
+    enum: ["pending", "accepted", "declined", "countered", "signed_buyer", "signed_seller", "fully_signed", "lapsed"],
   }).notNull().default("pending"),
 
   // Financial terms (all in ZAR cents)
