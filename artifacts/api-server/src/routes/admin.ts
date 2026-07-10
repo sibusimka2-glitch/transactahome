@@ -48,15 +48,17 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
     }
 
     const caseIds = allCases.map((c: any) => c.id);
+    // Build a PostgreSQL array literal string so Drizzle passes it as a single
+    // $1 parameter rather than a tuple ($1,$2,…), which cannot be cast to text[].
+    const caseIdsPgArray = `{${caseIds.join(",")}}`;
 
     // Fetch all overdue tasks in one query
-    const now = new Date().toISOString();
     const overdueTasks = qrows(await db.execute(sql`
       SELECT ct.id, ct.case_id, ct.title, ct.assigned_role,
              ct.due_date, ct.target_days,
              EXTRACT(DAY FROM NOW() - ct.due_date)::int AS days_overdue
       FROM case_tasks ct
-      WHERE ct.case_id = ANY(${caseIds}::text[])
+      WHERE ct.case_id = ANY(${caseIdsPgArray}::text[])
         AND ct.status IN ('pending', 'in_progress')
         AND ct.due_date IS NOT NULL
         AND ct.due_date < NOW()
@@ -67,14 +69,14 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
     const allParties = qrows(await db.execute(sql`
       SELECT cp.case_id, cp.role, cp.name, cp.email, cp.user_id
       FROM case_parties cp
-      WHERE cp.case_id = ANY(${caseIds}::text[])
+      WHERE cp.case_id = ANY(${caseIdsPgArray}::text[])
     `));
 
     // Pending task counts
     const taskCounts = qrows(await db.execute(sql`
       SELECT case_id, COUNT(*)::int AS count
       FROM case_tasks
-      WHERE case_id = ANY(${caseIds}::text[])
+      WHERE case_id = ANY(${caseIdsPgArray}::text[])
         AND status IN ('pending', 'in_progress')
       GROUP BY case_id
     `));

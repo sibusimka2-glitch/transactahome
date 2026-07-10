@@ -1238,6 +1238,137 @@ async function runPathH() {
   console.log(`\n✅ PATH H complete — caseId: ${caseId}`);
 }
 
+async function runPathI() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH I — Unassigned-Pro Cases Disappear After Invite");
+  console.log("═══════════════════════════════════════");
+  console.log("Verifies: GET /admin/cases shows unassignedPros=true before attorneys are invited,");
+  console.log("          then unassignedPros=false once both transfer_attorney and bond_attorney are added.");
+
+  const ADMIN_TOKEN = "dev-admin-session-token";
+
+  // ── 1. Build a case that reaches 'signed' with no professionals ──────────────
+  console.log("\n📋 Step 1: Create case with no professionals (signed stage)…");
+  const buyer = await registerFreshBuyer("i1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  // Dedicated listing so this path is independent of others
+  const newListRes = await api("POST", "/api/listings", {
+    suburb: "Path I Test",
+    city: "Johannesburg",
+    province: "Gauteng",
+    postalCode: "2000",
+    propertyType: "freehold",
+    erfSize: 400,
+    beds: 3,
+    baths: 2,
+    garages: 1,
+    askingPrice: 280000000,   // R2.8m in cents
+    maritalStatus: "single",
+    isSectionalTitle: false,
+  }, SELLER_TOKEN);
+  check("Create listing for PATH I 201", newListRes.status === 201, JSON.stringify(newListRes.data));
+  if (newListRes.status !== 201) return;
+
+  const listingId = newListRes.data?.id;
+  await api("PATCH", `/api/listings/${listingId}/status`, { status: "live" }, SELLER_TOKEN);
+
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: 280000000,
+    depositAmount: 28000000,
+    financeType: "bond",
+    bondAmount: 252000000,
+    occupationDate: "2026-11-01",
+    has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (I)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+  if (!offerId) { check("offerId present (I)", false, JSON.stringify(offerRes.data)); return; }
+
+  await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer-i.pdf" }, buyer.token);
+  const sellerSign = await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/seller-i.pdf" }, SELLER_TOKEN);
+  check("Both sign (I)", sellerSign.status === 200, JSON.stringify(sellerSign.data));
+  const caseId = sellerSign.data?.caseId;
+  check("caseId from sign (I)", !!caseId, JSON.stringify(sellerSign.data));
+  if (!caseId) return;
+
+  // ── 2. Verify case appears in admin/cases with unassignedPros=true ────────────
+  console.log("\n📋 Step 2: Confirm case appears in admin/cases with unassignedPros=true…");
+  const adminBefore = await api("GET", "/api/admin/cases", null, ADMIN_TOKEN);
+  check("GET /admin/cases 200 (I before)", adminBefore.status === 200,
+    `got ${adminBefore.status}: ${JSON.stringify(adminBefore.data)}`);
+
+  const caseBefore = (adminBefore.data?.cases ?? []).find(c => c.id === caseId);
+  check("Case appears in admin list before invite", !!caseBefore,
+    `case ${caseId} not found in ${(adminBefore.data?.cases ?? []).map(c => c.id).join(",")}`);
+  check("unassignedPros=true before any invite", caseBefore?.unassignedPros === true,
+    `got unassignedPros=${caseBefore?.unassignedPros}`);
+  check("missingRoles includes transfer_attorney", (caseBefore?.missingRoles ?? []).includes("transfer_attorney"),
+    `missingRoles=${JSON.stringify(caseBefore?.missingRoles)}`);
+  check("missingRoles includes bond_attorney", (caseBefore?.missingRoles ?? []).includes("bond_attorney"),
+    `missingRoles=${JSON.stringify(caseBefore?.missingRoles)}`);
+
+  // ── 3. Non-admin cannot access endpoint ──────────────────────────────────────
+  console.log("\n📋 Step 3: Non-admin is blocked with 403…");
+  const nonadminRes = await api("GET", "/api/admin/cases", null, SELLER_TOKEN);
+  check("Non-admin GET /admin/cases returns 403", nonadminRes.status === 403,
+    `got ${nonadminRes.status}`);
+
+  // ── 4. Invite transfer attorney ───────────────────────────────────────────────
+  console.log("\n📋 Step 4: Invite transfer attorney (Advocate Mokoena)…");
+  const inviteTA = await api("POST", `/api/cases/${caseId}/parties`, {
+    email: "advocate.mokoena@transactahome.dev",
+    role: "transfer_attorney",
+  }, SELLER_TOKEN);
+  check("Invite transfer_attorney 201/409 (I)", [201, 409].includes(inviteTA.status),
+    JSON.stringify(inviteTA.data));
+
+  // After only one professional, still unassigned (bond_attorney missing)
+  const adminMid = await api("GET", "/api/admin/cases", null, ADMIN_TOKEN);
+  check("GET /admin/cases 200 (I mid)", adminMid.status === 200);
+  const caseMid = (adminMid.data?.cases ?? []).find(c => c.id === caseId);
+  check("Case still present mid-invite", !!caseMid);
+  check("unassignedPros=true after only transfer_attorney invited", caseMid?.unassignedPros === true,
+    `got unassignedPros=${caseMid?.unassignedPros}, missingRoles=${JSON.stringify(caseMid?.missingRoles)}`);
+  check("bond_attorney still missing mid-invite", (caseMid?.missingRoles ?? []).includes("bond_attorney"),
+    `missingRoles=${JSON.stringify(caseMid?.missingRoles)}`);
+
+  // ── 5. Invite bond attorney ───────────────────────────────────────────────────
+  // The invite endpoint creates a case_parties row regardless of whether the user
+  // already exists (status "active") or not (status "invited"), so it always returns 201.
+  console.log("\n📋 Step 5: Invite bond attorney…");
+  const inviteBA = await api("POST", `/api/cases/${caseId}/parties`, {
+    email: "bond.attorney.i@transactahome.dev",
+    role: "bond_attorney",
+  }, SELLER_TOKEN);
+  // 201 = created (user may or may not already exist), 409 = already invited
+  check("Invite bond_attorney 201/409 (I)", [201, 409].includes(inviteBA.status),
+    `got ${inviteBA.status}: ${JSON.stringify(inviteBA.data)}`);
+
+  // ── 6. Re-fetch admin/cases — case should have unassignedPros=false ───────────
+  console.log("\n📋 Step 6: Re-fetch admin/cases — unassignedPros should now be false…");
+  const adminAfter = await api("GET", "/api/admin/cases", null, ADMIN_TOKEN);
+  check("GET /admin/cases 200 (I after)", adminAfter.status === 200,
+    `got ${adminAfter.status}: ${JSON.stringify(adminAfter.data)}`);
+
+  const caseAfter = (adminAfter.data?.cases ?? []).find(c => c.id === caseId);
+  check("Case still present in admin list after invites", !!caseAfter,
+    `case ${caseId} not found in results`);
+  check("unassignedPros=false after both attorneys invited", caseAfter?.unassignedPros === false,
+    `got unassignedPros=${caseAfter?.unassignedPros}, missingRoles=${JSON.stringify(caseAfter?.missingRoles)}`);
+  check("missingRoles is empty after both invites", (caseAfter?.missingRoles ?? []).length === 0,
+    `missingRoles=${JSON.stringify(caseAfter?.missingRoles)}`);
+
+  // ── 7. The unassigned section count does not include this case ─────────────────
+  const unassignedAfter = (adminAfter.data?.cases ?? []).filter(c => c.unassignedPros);
+  const stillUnassigned = unassignedAfter.find(c => c.id === caseId);
+  check("Case no longer in unassignedPros list", !stillUnassigned,
+    `case ${caseId} still appears in unassigned section`);
+
+  console.log(`\n✅ PATH I complete — caseId: ${caseId}`);
+}
+
 // Main
 console.log("🏠 TransactaHome E2E Demo Verification");
 console.log("========================================\n");
@@ -1273,6 +1404,7 @@ try {
   await runPathE();
   await runPathF();
   await runPathH();
+  await runPathI();
 } catch (err) {
   console.error("Unexpected top-level error:", err);
   failed++;
