@@ -7,17 +7,32 @@ import { type AuthRequest, requireAuth } from "../middlewares/auth";
 
 const router: IRouter = Router();
 
+// Roles that can self-register
+const SELF_REGISTER_ROLES = new Set([
+  "seller",
+  "buyer",
+  "transfer_attorney",
+  "bond_attorney",
+  "bond_originator",
+]);
+
+// Professional roles that require a firm name
+const PROFESSIONAL_ROLES = new Set(["transfer_attorney", "bond_attorney", "bond_originator"]);
+
 // POST /auth/register
 router.post("/auth/register", async (req, res): Promise<void> => {
-  const { email, password, firstName, lastName, role, phone, popiaConsent } = req.body;
-  // Only allow self-registration as seller or buyer; privileged roles must be assigned by admins
-  const ALLOWED_SELF_REGISTER_ROLES = ["seller", "buyer"];
+  const { email, password, firstName, lastName, role, phone, firmName, popiaConsent } = req.body;
+
   if (!email || !password || !firstName || !lastName || !role) {
     res.status(400).json({ error: "Missing required fields" });
     return;
   }
-  if (!ALLOWED_SELF_REGISTER_ROLES.includes(role)) {
-    res.status(400).json({ error: "role must be 'seller' or 'buyer'" });
+  if (!SELF_REGISTER_ROLES.has(role)) {
+    res.status(400).json({ error: `Invalid role. Must be one of: ${[...SELF_REGISTER_ROLES].join(", ")}` });
+    return;
+  }
+  if (PROFESSIONAL_ROLES.has(role) && !firmName?.trim()) {
+    res.status(400).json({ error: "firmName is required for professional accounts" });
     return;
   }
   if (!popiaConsent) {
@@ -47,7 +62,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   }).returning();
 
   const token = crypto.randomUUID() + "-" + crypto.randomUUID();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
   req.log.info({ userId: user.id, role }, "User registered");
@@ -107,10 +122,9 @@ router.post("/auth/request-otp", requireAuth, async (req: AuthRequest, res): Pro
     return;
   }
   const code = Math.floor(100000 + Math.random() * 900000).toString();
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 min
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   await db.insert(otpCodesTable).values({ userId: req.userId!, channel, code, expiresAt });
   req.log.info({ channel, userId: req.userId }, "OTP requested (mock: code logged for dev)");
-  // In production, send via email/SMS. For dev: log it.
   req.log.debug({ code }, "Mock OTP code");
   res.json({ success: true, message: `OTP sent to your ${channel}` });
 });
@@ -133,7 +147,7 @@ router.post("/auth/verify-otp", requireAuth, async (req: AuthRequest, res): Prom
         gt(otpCodesTable.expiresAt, new Date()),
       )
     )
-    .orderBy(sql`${otpCodesTable.createdAt} DESC`); // most recent OTP first
+    .orderBy(sql`${otpCodesTable.createdAt} DESC`);
 
   if (!otp || otp.usedAt) {
     res.status(400).json({ error: "Invalid or expired OTP code" });

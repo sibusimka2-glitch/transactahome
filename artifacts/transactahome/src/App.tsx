@@ -12,6 +12,7 @@ import LoginPage from '@/pages/Login';
 import RegisterPage from '@/pages/Register';
 import SellerDashboard from '@/pages/dashboard/SellerDashboard';
 import BuyerDashboard from '@/pages/dashboard/BuyerDashboard';
+import ProDashboard from '@/pages/dashboard/ProDashboard';
 import CasesList from '@/pages/cases/CasesList';
 import CaseDetail from '@/pages/cases/CaseDetail';
 import ListingsPage from '@/pages/Listings';
@@ -35,6 +36,7 @@ function Router() {
         <Route path="/register" component={RegisterPage} />
         <Route path="/dashboard" component={SellerDashboard} />
         <Route path="/buyer-dashboard" component={BuyerDashboard} />
+        <Route path="/pro-dashboard" component={ProDashboard} />
         <Route path="/cases" component={CasesList} />
         <Route path="/cases/:id" component={CaseDetail} />
         <Route path="/listings" component={ListingsPage} />

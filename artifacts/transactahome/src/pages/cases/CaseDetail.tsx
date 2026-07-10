@@ -20,6 +20,7 @@ import { useToast } from "@/hooks/use-toast"
 import {
   Loader2, ChevronLeft, CheckCircle2, Clock, Home, Upload, FileText, User2,
   Lock, AlertCircle, CheckSquare, ArrowRight, PenLine, ZapOff, Zap,
+  UserPlus, Download, RefreshCw, RotateCcw,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -411,6 +412,7 @@ function TasksTab({ caseId, myRole }: { caseId: string; myRole: string }) {
                     {t.title}
                   </p>
                   {t.description && <p className="text-xs text-muted-foreground mt-0.5">{t.description}</p>}
+                {(t as any).notes && <p className="text-xs mt-1 bg-muted/60 px-2 py-1 rounded text-foreground italic">{(t as any).notes}</p>}
                   <div className="flex items-center gap-3 mt-1.5">
                     <span className="text-xs text-muted-foreground capitalize">{t.assignedRole?.replace(/_/g, " ")}</span>
                     {t.dueDate && (
@@ -573,6 +575,12 @@ function DocumentsTab({ caseId }: { caseId: string }) {
                 <p className="text-xs text-muted-foreground">{d.uploadedByName} · {relDate(d.createdAt)}</p>
               </div>
               <span className="text-xs bg-muted px-2 py-0.5 rounded capitalize">{d.documentType?.replace(/_/g, " ")}</span>
+              {d.url && (
+                <a href={d.url} target="_blank" rel="noreferrer"
+                  className="ml-1 p-1 rounded hover:bg-muted transition-colors shrink-0" title="Download document">
+                  <Download className="h-4 w-4 text-muted-foreground" />
+                </a>
+              )}
             </div>
           ))}
         </div>
@@ -628,6 +636,220 @@ function ProgressStageButton({ caseId, stage, myRole, onDone }: { caseId: string
       {loading ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Zap className="mr-1.5 h-3 w-3" />}
       Advance to {nextStage.label}
     </Button>
+  )
+}
+
+// ─── Party invite dialog ──────────────────────────────────────────────────────
+
+const INVITABLE_ROLES = [
+  { value: "transfer_attorney", label: "Transfer Attorney" },
+  { value: "bond_attorney", label: "Bond Attorney" },
+  { value: "bond_originator", label: "Bond Originator" },
+]
+
+function PartyInviteDialog({ caseId, myRole, onDone }: { caseId: string; myRole: string; onDone: () => void }) {
+  const { toast } = useToast()
+  const [open, setOpen] = useState(false)
+  const [email, setEmail] = useState("")
+  const [role, setRole] = useState("transfer_attorney")
+  const [submitting, setSubmitting] = useState(false)
+
+  // Only seller and buyer can invite parties
+  if (!["seller", "buyer"].includes(myRole)) return null
+
+  async function invite() {
+    if (!email.trim()) { toast({ variant: "destructive", title: "Email required" }); return }
+    setSubmitting(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/cases/${caseId}/parties`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ email: email.trim(), role }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "Failed")
+      toast({ title: "Party added", description: data.message })
+      setOpen(false)
+      setEmail("")
+      onDone()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Could not add party", description: err.message })
+    } finally { setSubmitting(false) }
+  }
+
+  return (
+    <>
+      <Button size="sm" variant="outline" className="w-full mt-2" onClick={() => setOpen(true)}>
+        <UserPlus className="mr-1.5 h-3.5 w-3.5" />Add Party
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Add a Party to this Case</DialogTitle></DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="invite-role">Role</Label>
+              <select id="invite-role" value={role} onChange={e => setRole(e.target.value)}
+                className="w-full h-10 rounded-md border bg-background px-3 py-2 text-sm">
+                {INVITABLE_ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="invite-email">Email address</Label>
+              <Input id="invite-email" type="email" placeholder="attorney@lawfirm.co.za"
+                value={email} onChange={e => setEmail(e.target.value)} />
+              <p className="text-xs text-muted-foreground">They must already be registered on TransactaHome with the selected role.</p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button onClick={invite} disabled={submitting}>
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Add Party"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+// ─── Deeds Office rejection button ────────────────────────────────────────────
+
+function DeedsRejectionButton({ caseId, stage, myRole, onDone }: { caseId: string; stage: string; myRole: string; onDone: () => void }) {
+  const { toast } = useToast()
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+
+  // Only transfer_attorney can do this, and only during lodgement
+  if (myRole !== "transfer_attorney" && myRole !== "admin") return null
+  if (stage !== "lodgement") return null
+
+  async function submit() {
+    if (!reason.trim()) { toast({ variant: "destructive", title: "A rejection note is required" }); return }
+    setSubmitting(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/cases/${caseId}/regress-stage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ rejectionNote: reason }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "Failed")
+      toast({ title: "Rejection recorded", description: data.message })
+      setOpen(false)
+      setReason("")
+      onDone()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Could not record rejection", description: err.message })
+    } finally { setSubmitting(false) }
+  }
+
+  return (
+    <>
+      <Button size="sm" variant="outline" className="w-full border-destructive/30 text-destructive hover:bg-destructive/5" onClick={() => setOpen(true)}>
+        <RotateCcw className="mr-1.5 h-3 w-3" />Record Deeds Office Rejection
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Record Deeds Office Rejection</DialogTitle></DialogHeader>
+          <div className="space-y-4 py-2">
+            <p className="text-sm text-muted-foreground">
+              Recording a rejection will regress the case back to <strong>Compliance Clearances</strong>. All affected tasks will be reopened. All parties will be notified.
+            </p>
+            <div className="space-y-1.5">
+              <Label htmlFor="rejection-note">Rejection note <span className="text-destructive">*</span></Label>
+              <Textarea id="rejection-note" placeholder="Describe the reason for the Deeds Office rejection…"
+                value={reason} onChange={e => setReason(e.target.value)} rows={4} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={submit} disabled={submitting}>
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Record Rejection"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+// ─── Bond application status card ─────────────────────────────────────────────
+
+const BOND_STATUS_LABELS: Record<string, string> = {
+  not_started: "Not started",
+  submitted: "Application submitted",
+  assessed: "Under assessment",
+  granted_in_principle: "Granted in principle",
+  final_grant: "Final grant",
+  bond_attorney_instructed: "Bond attorney instructed",
+}
+
+const BOND_STATUS_COLORS: Record<string, string> = {
+  not_started: "bg-muted text-muted-foreground",
+  submitted: "bg-blue-100 text-blue-800",
+  assessed: "bg-indigo-100 text-indigo-800",
+  granted_in_principle: "bg-amber-100 text-amber-800",
+  final_grant: "bg-green-100 text-green-800",
+  bond_attorney_instructed: "bg-emerald-100 text-emerald-800",
+}
+
+const BOND_STATUS_ORDER = ["not_started", "submitted", "assessed", "granted_in_principle", "final_grant", "bond_attorney_instructed"]
+
+function BondStatusCard({ caseId, stage, myRole, currentStatus, onDone }: { caseId: string; stage: string; myRole: string; currentStatus: string; onDone: () => void }) {
+  const { toast } = useToast()
+  const [updating, setUpdating] = useState(false)
+
+  // Only show during bond_application or after
+  const BOND_STAGES = new Set(["bond_application", "attorneys_appointed", "compliance_clearances", "lodgement", "registration", "closed"])
+  if (!BOND_STAGES.has(stage)) return null
+  if (!["buyer", "bond_originator", "admin"].includes(myRole)) return null
+
+  const nextStatuses = BOND_STATUS_ORDER.filter(s => s !== currentStatus && s !== "not_started")
+
+  async function updateStatus(newStatus: string) {
+    setUpdating(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/cases/${caseId}/bond-application`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ status: newStatus }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "Failed")
+      toast({ title: "Bond status updated", description: BOND_STATUS_LABELS[newStatus] })
+      onDone()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Update failed", description: err.message })
+    } finally { setUpdating(false) }
+  }
+
+  return (
+    <Card>
+      <CardHeader className="pb-2"><CardTitle className="text-base">Bond Application</CardTitle></CardHeader>
+      <CardContent className="space-y-3">
+        <span className={cn("text-xs px-2 py-0.5 rounded-full font-semibold inline-block", BOND_STATUS_COLORS[currentStatus] ?? "bg-muted text-muted-foreground")}>
+          {BOND_STATUS_LABELS[currentStatus] ?? currentStatus}
+        </span>
+        {currentStatus !== "bond_attorney_instructed" && (
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground">Update status:</p>
+            <select
+              className="w-full h-9 rounded-md border bg-background px-2 py-1 text-xs"
+              defaultValue=""
+              onChange={e => { if (e.target.value) updateStatus(e.target.value) }}
+              disabled={updating}
+            >
+              <option value="">— select —</option>
+              {nextStatuses.map(s => <option key={s} value={s}>{BOND_STATUS_LABELS[s]}</option>)}
+            </select>
+          </div>
+        )}
+      </CardContent>
+    </Card>
   )
 }
 
@@ -760,7 +982,7 @@ function CaseDetailContent() {
             <CardHeader><CardTitle className="text-base">Parties</CardTitle></CardHeader>
             <CardContent className="space-y-3">
               {txCase.parties?.map((p: any) => (
-                <div key={p.role + p.userId} className="flex items-start gap-3">
+                <div key={p.role + (p.userId ?? p.email)} className="flex items-start gap-3">
                   <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center shrink-0">
                     <User2 className="h-4 w-4 text-muted-foreground" />
                   </div>
@@ -769,13 +991,23 @@ function CaseDetailContent() {
                     <p className="text-xs text-muted-foreground capitalize">{p.role.replace(/_/g, " ")}</p>
                     <span className={cn(
                       "text-xs px-1.5 py-0.5 rounded",
-                      p.status === "active" ? "bg-green-100 text-green-800" : "bg-muted text-muted-foreground"
+                      p.status === "active" ? "bg-green-100 text-green-800" : "bg-amber-100 text-amber-800"
                     )}>{p.status}</span>
                   </div>
                 </div>
               ))}
+              <PartyInviteDialog caseId={caseId!} myRole={myRole} onDone={refresh} />
             </CardContent>
           </Card>
+
+          {/* Bond application status */}
+          <BondStatusCard
+            caseId={caseId!}
+            stage={txCase.stage}
+            myRole={myRole}
+            currentStatus={(txCase as any).bondApplicationStatus ?? "not_started"}
+            onDone={refresh}
+          />
 
           {/* Stage info */}
           <Card>
@@ -816,7 +1048,10 @@ function CaseDetailContent() {
                   )
                 })()
               ) : (
-                <ProgressStageButton caseId={caseId!} stage={txCase.stage} myRole={myRole} onDone={refresh} />
+                <div className="space-y-2">
+                  <ProgressStageButton caseId={caseId!} stage={txCase.stage} myRole={myRole} onDone={refresh} />
+                  <DeedsRejectionButton caseId={caseId!} stage={txCase.stage} myRole={myRole} onDone={refresh} />
+                </div>
               )}
             </CardContent>
           </Card>

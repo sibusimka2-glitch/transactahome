@@ -3,3 +3,5 @@
 - [TransactaHome auth fix](transactahome-auth-fix.md) — login() must update both localStorage AND React token state; PrivateRoute redirect loop guard required
 - [TransactaHome stage progression](transactahome-stage-progression.md) — stage map starts at "signed"; notification type "milestone" not "case"; lane values are enum not free string
 - [TransactaHome UI patterns](transactahome-ui-patterns.md) — Radix Select rejects value=""; refetchUser() is typed void so don't await its return value
+- [TransactaHome offers signing](transactahome-offers-signing.md) — "fully_signed" terminal state; proposedBy column for accept auth; accept requires status=pending
+- [TransactaHome regress-stage](transactahome-regress-stage.md) — lodgement only; reopens title-matched tasks for current+target stages only (not all tasks)

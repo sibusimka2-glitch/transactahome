@@ -27,12 +27,26 @@ function formatItem(item: typeof complianceItemsTable.$inferSelect) {
   };
 }
 
+// Statuses that count as "ready to publish"
+const PUBLISH_STATUSES = new Set(["triage_passed", "attorney_confirmed", "uploaded"]);
+
 function calculateScore(items: (typeof complianceItemsTable.$inferSelect)[]) {
   const mandatory = items.filter(i => i.required && i.category !== "tour");
-  const uploaded = mandatory.filter(i => i.status !== "not_started");
-  const score = mandatory.length === 0 ? 100 : Math.round((uploaded.length / mandatory.length) * 100);
-  const canPublish = mandatory.every(i => ["triage_passed", "attorney_confirmed", "uploaded"].includes(i.status));
-  return { score, canPublish, mandatoryComplete: uploaded.length, totalMandatory: mandatory.length, totalUploaded: items.filter(i => i.status !== "not_started").length };
+  // Only items that are fully acceptable count toward the score numerator
+  const readyItems = mandatory.filter(i => PUBLISH_STATUSES.has(i.status));
+  const score = mandatory.length === 0 ? 100 : Math.round((readyItems.length / mandatory.length) * 100);
+  const canPublish = mandatory.every(i => PUBLISH_STATUSES.has(i.status));
+  const blockedItems = mandatory
+    .filter(i => !PUBLISH_STATUSES.has(i.status))
+    .map(i => ({ key: i.key, label: i.label, status: i.status, reason: i.visionTriageMessage ?? null }));
+  return {
+    score,
+    canPublish,
+    mandatoryComplete: readyItems.length,
+    totalMandatory: mandatory.length,
+    totalUploaded: items.filter(i => i.status !== "not_started").length,
+    blockedItems,
+  };
 }
 
 // GET /listings/:listingId/compliance
@@ -45,11 +59,11 @@ router.get("/listings/:listingId/compliance", requireAuth, async (req: AuthReque
   }
 
   const items = await db.select().from(complianceItemsTable).where(eq(complianceItemsTable.listingId, listingId));
-  const { score, canPublish } = calculateScore(items);
+  const scoreData = calculateScore(items);
 
-  await db.update(listingsTable).set({ complianceScore: score }).where(eq(listingsTable.id, listingId));
+  await db.update(listingsTable).set({ complianceScore: scoreData.score }).where(eq(listingsTable.id, listingId));
 
-  res.json({ listingId, items: items.map(formatItem), score, canPublish });
+  res.json({ listingId, items: items.map(formatItem), ...scoreData });
 });
 
 // PATCH /listings/:listingId/compliance/:itemKey
@@ -109,8 +123,8 @@ router.post("/listings/:listingId/compliance/:itemKey/upload", requireAuth, asyn
   if (!updated) { res.status(404).json({ error: "Compliance item not found" }); return; }
 
   const allItems = await db.select().from(complianceItemsTable).where(eq(complianceItemsTable.listingId, listingId));
-  const { score } = calculateScore(allItems);
-  await db.update(listingsTable).set({ complianceScore: score }).where(eq(listingsTable.id, listingId));
+  const scoreData = calculateScore(allItems);
+  await db.update(listingsTable).set({ complianceScore: scoreData.score }).where(eq(listingsTable.id, listingId));
 
   res.json(formatItem(updated));
 });

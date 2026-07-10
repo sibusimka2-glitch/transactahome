@@ -1,15 +1,17 @@
 import { Router, type IRouter } from "express";
-import { db, listingsTable, mediaAssetsTable, usersTable, favoritesTable, suburbMarketStatsTable } from "@workspace/db";
+import { db, listingsTable, mediaAssetsTable, usersTable, favoritesTable, suburbMarketStatsTable, complianceItemsTable } from "@workspace/db";
 import { eq, and, gte, lte, ilike, or, sql } from "drizzle-orm";
 import { requireAuth, optionalAuth, type AuthRequest } from "../middlewares/auth";
 import { getComplianceItemsForListing } from "../lib/compliance-items";
-import { complianceItemsTable } from "@workspace/db";
 
 const router: IRouter = Router();
+
+const SECTIONAL_TYPES = new Set(["sectional_title", "townhouse"]);
 
 function formatListing(l: typeof listingsTable.$inferSelect) {
   return {
     id: l.id,
+    title: `${l.beds}-bedroom ${l.propertyType.replace(/_/g, " ")} in ${l.suburb}`,
     status: l.status,
     suburb: l.suburb,
     city: l.city,
@@ -18,7 +20,7 @@ function formatListing(l: typeof listingsTable.$inferSelect) {
     latitude: l.latitude ?? null,
     longitude: l.longitude ?? null,
     propertyType: l.propertyType,
-    erfSize: l.erfSize,
+    erfSize: l.erfSize ?? null,
     floorSize: l.floorSize ?? null,
     beds: l.beds,
     baths: l.baths,
@@ -62,6 +64,7 @@ router.get("/listings", optionalAuth, async (req: AuthRequest, res): Promise<voi
   res.json({
     listings: listings.map(l => ({
       id: l.id,
+      title: `${l.beds}-bedroom ${l.propertyType.replace(/_/g, " ")} in ${l.suburb}`,
       status: l.status,
       suburb: l.suburb,
       city: l.city,
@@ -72,7 +75,8 @@ router.get("/listings", optionalAuth, async (req: AuthRequest, res): Promise<voi
       askingPrice: l.askingPrice,
       coverPhotoUrl: l.coverPhotoUrl ?? null,
       hasTour: l.hasTour,
-      erfSize: l.erfSize,
+      erfSize: l.erfSize ?? null,
+      floorSize: l.floorSize ?? null,
     })),
     total,
     page: pageNum,
@@ -95,13 +99,25 @@ router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<voi
 
   type FieldErrors = Record<string, string>;
   const fieldErrors: FieldErrors = {};
+  const isSectional = isSectionalTitle ?? SECTIONAL_TYPES.has(propertyType);
 
   if (!suburb || !String(suburb).trim()) fieldErrors.suburb = "Required";
   if (!city || !String(city).trim()) fieldErrors.city = "Required";
   if (!propertyType) fieldErrors.propertyType = "Required";
   else if (!VALID_PROPERTY_TYPES.includes(propertyType)) fieldErrors.propertyType = `Must be one of: ${VALID_PROPERTY_TYPES.join(", ")}`;
-  if (!erfSize && erfSize !== 0) fieldErrors.erfSize = "Required";
-  else if (isNaN(Number(erfSize)) || Number(erfSize) <= 0) fieldErrors.erfSize = "Must be a positive number";
+
+  // erfSize: required and positive for freehold; optional (can be 0/null) for sectional title
+  if (!isSectional) {
+    if (!erfSize && erfSize !== 0) fieldErrors.erfSize = "Required";
+    else if (isNaN(Number(erfSize)) || Number(erfSize) <= 0) fieldErrors.erfSize = "Must be a positive number";
+  }
+
+  // floorSize: required for sectional title
+  if (isSectional) {
+    if (!floorSize && floorSize !== 0) fieldErrors.floorSize = "Required for sectional title — enter the unit floor size in m²";
+    else if (isNaN(Number(floorSize)) || Number(floorSize) <= 0) fieldErrors.floorSize = "Must be a positive number";
+  }
+
   if (!beds && beds !== 0) fieldErrors.beds = "Required";
   else if (isNaN(Number(beds)) || Number(beds) < 0) fieldErrors.beds = "Must be a non-negative number";
   if (baths === undefined || baths === null || baths === "") fieldErrors.baths = "Required";
@@ -124,7 +140,7 @@ router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<voi
     latitude: latitude ?? null,
     longitude: longitude ?? null,
     propertyType,
-    erfSize: parseInt(erfSize, 10),
+    erfSize: (erfSize !== undefined && erfSize !== null && erfSize !== "") ? parseInt(erfSize, 10) : null,
     floorSize: floorSize ? parseInt(floorSize, 10) : null,
     beds: parseInt(beds, 10),
     baths: parseFloat(baths),
@@ -135,13 +151,13 @@ router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<voi
     description: description ?? null,
     features: features ?? {},
     maritalStatus: maritalStatus ?? null,
-    isSectionalTitle: isSectionalTitle ?? false,
-  }).returning();
+    isSectionalTitle: isSectional,
+  } as any).returning();
 
   // Auto-create compliance checklist items
   const feat = features ?? {};
   const complianceTemplates = getComplianceItemsForListing({
-    isSectionalTitle: isSectionalTitle ?? false,
+    isSectionalTitle: isSectional,
     hasGas: false,
     hasBorehole: feat.borehole ?? false,
     hasElectricFence: feat.electricFence ?? false,
@@ -270,6 +286,44 @@ router.patch("/listings/:listingId/status", requireAuth, async (req: AuthRequest
   const allowed = ["draft", "pending_compliance", "live", "under_offer", "sold", "archived"];
   if (!allowed.includes(status)) { res.status(400).json({ error: "Invalid status" }); return; }
 
+  // ── Go-live gate ──────────────────────────────────────────────────────────
+  if (status === "live" && req.userRole !== "admin") {
+    const unmetRequirements: string[] = [];
+
+    // 1. Must have at least one photo
+    if (listing.photoCount < 1) {
+      unmetRequirements.push("At least one photo is required");
+    }
+
+    // 2. All mandatory compliance items must be triage_passed or attorney_confirmed (not flagged)
+    const items = await db.select().from(complianceItemsTable).where(eq(complianceItemsTable.listingId, id));
+    const mandatory = items.filter(i => i.required && i.category !== "tour");
+    const PUBLISH_STATUSES = new Set(["triage_passed", "attorney_confirmed", "uploaded"]);
+    const blockedItems = mandatory.filter(i => !PUBLISH_STATUSES.has(i.status));
+    const flaggedItems = mandatory.filter(i => i.status === "triage_flagged");
+
+    if (blockedItems.length > 0) {
+      unmetRequirements.push(
+        `${blockedItems.length} mandatory compliance item(s) still need attention: ${blockedItems.map(i => i.label).join(", ")}`
+      );
+    }
+    if (flaggedItems.length > 0) {
+      unmetRequirements.push(
+        `${flaggedItems.length} item(s) were flagged and need to be re-uploaded: ${flaggedItems.map(i => i.label).join(", ")}`
+      );
+    }
+
+    if (unmetRequirements.length > 0) {
+      res.status(400).json({
+        error: "Listing cannot go live yet",
+        unmetRequirements,
+        photoCount: listing.photoCount,
+        complianceScore: listing.complianceScore ?? 0,
+      });
+      return;
+    }
+  }
+
   const [updated] = await db.update(listingsTable).set({ status }).where(eq(listingsTable.id, id)).returning();
   res.json(formatListing(updated));
 });
@@ -300,17 +354,14 @@ router.patch("/listings/:listingId/photos", requireAuth, async (req: AuthRequest
   const { photoIds, coverId } = req.body;
   if (!Array.isArray(photoIds)) { res.status(400).json({ error: "photoIds required" }); return; }
 
-  // Reset all isCover for this listing
   await db.update(mediaAssetsTable).set({ isCover: false }).where(eq(mediaAssetsTable.listingId, id));
 
-  // Update sort orders
   for (let i = 0; i < photoIds.length; i++) {
     await db.update(mediaAssetsTable)
       .set({ sortOrder: i, isCover: photoIds[i] === coverId })
       .where(and(eq(mediaAssetsTable.id, photoIds[i]), eq(mediaAssetsTable.listingId, id)));
   }
 
-  // Update listing cover photo
   if (coverId) {
     const [cover] = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.id, coverId));
     if (cover) {
@@ -344,14 +395,18 @@ router.get("/listings/:listingId/comparables", optionalAuth, async (req: AuthReq
   const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, id));
   if (!listing) { res.status(404).json({ error: "Not found" }); return; }
 
-  // Mock comparable sales based on suburb and property type
   const [stats] = await db.select().from(suburbMarketStatsTable).where(ilike(suburbMarketStatsTable.suburb, listing.suburb));
   const basePrice = stats?.medianSalePrice ?? listing.askingPrice;
+
+  // Use floorSize for sectional title comparisons, erfSize for freehold (avoid negatives)
+  const isSectional = listing.isSectionalTitle || SECTIONAL_TYPES.has(listing.propertyType);
+  const refSize = isSectional ? (listing.floorSize ?? 80) : (listing.erfSize ?? 300);
+
   const comparables = [
-    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, erfSize: listing.erfSize - 50, salePrice: Math.round(basePrice * 0.93), saleDate: "2025-03-15" },
-    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, erfSize: listing.erfSize + 30, salePrice: Math.round(basePrice * 1.02), saleDate: "2025-01-22" },
-    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, erfSize: listing.erfSize - 20, salePrice: Math.round(basePrice * 0.97), saleDate: "2024-11-08" },
-    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds + 1, erfSize: listing.erfSize + 100, salePrice: Math.round(basePrice * 1.12), saleDate: "2024-10-30" },
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, size: Math.max(1, refSize - 15), sizeType: isSectional ? "floor" : "erf", salePrice: Math.round(basePrice * 0.93), saleDate: "2025-03-15" },
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, size: refSize + 20, sizeType: isSectional ? "floor" : "erf", salePrice: Math.round(basePrice * 1.02), saleDate: "2025-01-22" },
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds, size: Math.max(1, refSize - 8), sizeType: isSectional ? "floor" : "erf", salePrice: Math.round(basePrice * 0.97), saleDate: "2024-11-08" },
+    { suburb: listing.suburb, propertyType: listing.propertyType, beds: listing.beds + 1, size: refSize + 35, sizeType: isSectional ? "floor" : "erf", salePrice: Math.round(basePrice * 1.12), saleDate: "2024-10-30" },
   ];
 
   const priceSpread = basePrice * 0.1;
@@ -375,7 +430,8 @@ router.get("/favorites", requireAuth, async (req: AuthRequest, res): Promise<voi
     id: f.listing.id, status: f.listing.status, suburb: f.listing.suburb,
     city: f.listing.city, propertyType: f.listing.propertyType, beds: f.listing.beds,
     baths: f.listing.baths, garages: f.listing.garages, askingPrice: f.listing.askingPrice,
-    coverPhotoUrl: f.listing.coverPhotoUrl ?? null, hasTour: f.listing.hasTour, erfSize: f.listing.erfSize,
+    coverPhotoUrl: f.listing.coverPhotoUrl ?? null, hasTour: f.listing.hasTour,
+    erfSize: f.listing.erfSize ?? null, floorSize: f.listing.floorSize ?? null,
   })));
 });
 

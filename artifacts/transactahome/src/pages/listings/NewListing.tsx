@@ -144,7 +144,10 @@ function NewListingContent() {
       if (!d.city.trim()) errs.city = "Required"
       if (!d.propertyType || !VALID_PROPERTY_TYPE_VALUES.includes(d.propertyType))
         errs.propertyType = "Select a property type"
-      if (!d.erfSize || Number(d.erfSize) <= 0) errs.erfSize = "Required — enter erf/land size in m²"
+      // erfSize is required for freehold types; sectional title requires floorSize instead
+      const isSectional = d.isSectionalTitle || d.propertyType === "sectional_title" || d.propertyType === "townhouse"
+      if (!isSectional && (!d.erfSize || Number(d.erfSize) <= 0)) errs.erfSize = "Required — enter erf/land size in m²"
+      if (isSectional && (!d.floorSize || Number(d.floorSize) <= 0)) errs.floorSize = "Required — enter floor size in m² for sectional title"
       if (d.beds === "" || isNaN(Number(d.beds)) || Number(d.beds) < 0) errs.beds = "Enter number of bedrooms"
       if (d.baths === "" || isNaN(Number(d.baths)) || Number(d.baths) < 0) errs.baths = "Enter number of bathrooms"
     }
@@ -218,7 +221,7 @@ function NewListingContent() {
           city: data.city,
           province: data.province || "Gauteng",
           propertyType: data.propertyType as any,
-          erfSize: Number(data.erfSize),
+          erfSize: (data.isSectionalTitle || data.propertyType === "sectional_title" || data.propertyType === "townhouse") ? (0 as any) : (Number(data.erfSize) || (0 as any)),
           floorSize: data.floorSize ? Number(data.floorSize) : undefined,
           beds: Number(data.beds),
           baths: Number(data.baths),
