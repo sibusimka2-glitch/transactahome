@@ -420,6 +420,25 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
       caseId,
       actionUrl: `/cases/${caseId}`,
     });
+
+    // Notify about any tasks already waiting in their lane
+    const pendingLaneTasks = await db.select().from(caseTasksTable).where(
+      and(
+        eq(caseTasksTable.caseId, caseId),
+        eq(caseTasksTable.lane, role as any),
+        inArray(caseTasksTable.status, ["pending", "in_progress"]),
+      )
+    );
+    for (const task of pendingLaneTasks) {
+      await db.insert(notificationsTable).values({
+        userId: invitedUser.id,
+        type: "task_assigned" as const,
+        title: `Action required: ${task.title}`,
+        message: task.description ?? `You have a task assigned to you on this case.`,
+        caseId,
+        actionUrl: `/cases/${caseId}`,
+      });
+    }
   } else {
     // User not found — create pending invite record
     const [p] = await db.insert(casePartiesTable).values({
