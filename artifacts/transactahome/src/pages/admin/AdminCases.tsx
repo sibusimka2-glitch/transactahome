@@ -7,7 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useToast } from "@/hooks/use-toast"
 import {
   Loader2, AlertTriangle, ShieldAlert, CheckCircle2,
-  ArrowRight, Clock, RefreshCw, User,
+  ArrowRight, Clock, RefreshCw, User, UserX,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -33,6 +33,8 @@ interface AdminCase {
   healthStatus: "on_track" | "at_risk" | "stalled"
   pendingTaskCount: number
   overdueTasks: OverdueTask[]
+  unassignedPros: boolean
+  missingRoles: string[]
   createdAt: string
   updatedAt: string
 }
@@ -66,6 +68,10 @@ const ROLE_LABELS: Record<string, string> = {
 
 function fmt(cents: number) {
   return `R ${(cents / 100).toLocaleString("en-ZA")}`
+}
+
+function daysSince(iso: string) {
+  return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000)
 }
 
 function StageBadge({ stage }: { stage: string }) {
@@ -150,6 +156,67 @@ function OverdueTaskRow({ task }: { task: OverdueTask }) {
               : (ROLE_LABELS[task.assignedRole] ?? task.assignedRole) + " — not yet assigned"}
           </span>
         </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Unassigned professionals section ────────────────────────────────────────
+
+const MISSING_ROLE_LABELS: Record<string, string> = {
+  transfer_attorney: "Transfer Attorney",
+  bond_attorney: "Bond Attorney",
+}
+
+function UnassignedProsSection({ cases }: { cases: AdminCase[] }) {
+  const unassigned = cases.filter(c => c.unassignedPros)
+  if (unassigned.length === 0) return null
+
+  return (
+    <div className="mb-8">
+      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
+        <UserX className="h-4 w-4 text-orange-500" />
+        Unassigned Professionals
+        <span className="ml-1 font-bold text-foreground">{unassigned.length}</span>
+      </h2>
+      <div className="space-y-3">
+        {unassigned.map(c => (
+          <Card key={c.id} className="border-orange-200 bg-orange-50/30 transition-colors">
+            <CardContent className="pt-4 pb-4">
+              <div className="flex items-start gap-4">
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap mb-1">
+                    <span className="font-semibold text-sm">{c.listingSuburb}</span>
+                    <StageBadge stage={c.stage} />
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-800">
+                      <UserX className="h-3 w-3" /> Unassigned
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mb-2">
+                    {fmt(c.offerPrice)} · Opened {daysSince(c.createdAt)}d ago
+                  </p>
+                  <div className="rounded-md border border-orange-200 bg-white/70 px-3 py-2 space-y-1">
+                    {c.missingRoles.map(role => (
+                      <div key={role} className="flex items-center gap-2 text-xs">
+                        <User className="h-3 w-3 text-orange-500 shrink-0" />
+                        <span className="text-orange-700 font-medium">
+                          {MISSING_ROLE_LABELS[role] ?? role} not yet assigned
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-col items-end gap-2 shrink-0">
+                  <Button variant="ghost" size="sm" asChild>
+                    <Link href={`/cases/${c.id}`}>
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
       </div>
     </div>
   )
@@ -331,6 +398,7 @@ function AdminCasesContent() {
 
   const { cases, summary } = data
 
+  const unassignedCount = cases.filter(c => c.unassignedPros).length
   const filtered = filter === "all" ? cases : cases.filter(c => c.healthStatus === filter)
   const stalled = filtered.filter(c => c.healthStatus === "stalled")
   const atRisk = filtered.filter(c => c.healthStatus === "at_risk")
@@ -369,6 +437,17 @@ function AdminCasesContent() {
       {/* Summary cards */}
       <SummaryCards summary={summary} />
 
+      {/* Unassigned professionals alert */}
+      {unassignedCount > 0 && (
+        <div className="mb-6 flex items-center gap-3 rounded-lg border border-orange-200 bg-orange-50 px-4 py-3">
+          <UserX className="h-5 w-5 text-orange-500 shrink-0" />
+          <p className="text-sm text-orange-800">
+            <span className="font-semibold">{unassignedCount} active {unassignedCount === 1 ? "case" : "cases"}</span>{" "}
+            {unassignedCount === 1 ? "has" : "have"} no transfer or bond attorney assigned yet. Tasks won't be generated until professionals are appointed.
+          </p>
+        </div>
+      )}
+
       {/* Filter tabs */}
       <div className="flex gap-2 mb-6 flex-wrap">
         {(["all", "stalled", "at_risk", "on_track"] as const).map(f => (
@@ -400,6 +479,9 @@ function AdminCasesContent() {
           Refresh
         </Button>
       </div>
+
+      {/* Unassigned professionals section — always shown regardless of filter */}
+      <UnassignedProsSection cases={cases} />
 
       {/* Case groups */}
       {filtered.length === 0 ? (

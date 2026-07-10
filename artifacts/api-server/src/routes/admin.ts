@@ -100,19 +100,33 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       });
     }
 
-    const result = allCases.map((c: any) => ({
-      id: c.id,
-      listingSuburb: c.suburb ?? "Property",
-      listingCoverPhotoUrl: c.cover_photo_url ?? null,
-      offerPrice: Number(c.offer_price ?? 0),
-      status: c.status,
-      stage: c.stage,
-      healthStatus: c.health_status ?? "on_track",
-      pendingTaskCount: taskCountMap[c.id] ?? 0,
-      overdueTasks: overdueByCase[c.id] ?? [],
-      createdAt: c.created_at,
-      updatedAt: c.updated_at,
-    }));
+    // Determine which cases are missing transfer_attorney or bond_attorney
+    const proRoles = new Set(["transfer_attorney", "bond_attorney"]);
+    const partiesByCase: Record<string, Set<string>> = {};
+    for (const p of allParties) {
+      if (!partiesByCase[p.case_id]) partiesByCase[p.case_id] = new Set();
+      partiesByCase[p.case_id].add(p.role);
+    }
+
+    const result = allCases.map((c: any) => {
+      const assignedRoles = partiesByCase[c.id] ?? new Set();
+      const missingRoles = [...proRoles].filter(r => !assignedRoles.has(r));
+      return {
+        id: c.id,
+        listingSuburb: c.suburb ?? "Property",
+        listingCoverPhotoUrl: c.cover_photo_url ?? null,
+        offerPrice: Number(c.offer_price ?? 0),
+        status: c.status,
+        stage: c.stage,
+        healthStatus: c.health_status ?? "on_track",
+        pendingTaskCount: taskCountMap[c.id] ?? 0,
+        overdueTasks: overdueByCase[c.id] ?? [],
+        unassignedPros: missingRoles.length > 0,
+        missingRoles,
+        createdAt: c.created_at,
+        updatedAt: c.updated_at,
+      };
+    });
 
     const summary = {
       stalled: result.filter((c: any) => c.healthStatus === "stalled").length,
