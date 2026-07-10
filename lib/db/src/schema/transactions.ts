@@ -52,6 +52,10 @@ export const casesTable = pgTable("cases", {
       "compliance_clearances", "lodgement", "registration", "closed",
     ],
   }).notNull().default("offer_submitted"),
+  // Extra columns added via ensure-tables.ts — included here so db.select() returns them
+  bondApplicationStatus: text("bond_application_status").notNull().default("not_started"),
+  healthStatus: text("health_status").notNull().default("on_track"),
+  suspensiveDeadline: text("suspensive_deadline"),  // DATE stored as text (ISO string)
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });

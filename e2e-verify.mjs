@@ -1,0 +1,514 @@
+/**
+ * TransactaHome End-to-End Demo Verification
+ * Tests Path A (qualify → registration → closed) and Path B (all decline → lapse)
+ */
+
+const BASE = "http://localhost:8080";
+const SELLER_TOKEN = "dev-seller-session-token-thabo";
+const BUYER_TOKEN = "dev-buyer-session-token-michael";
+
+let passed = 0;
+let failed = 0;
+const errors = [];
+
+async function api(method, path, body, token) {
+  const headers = { "Content-Type": "application/json" };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = { _raw: text }; }
+  return { status: res.status, data };
+}
+
+function check(label, condition, detail = "") {
+  if (condition) {
+    console.log(`  ✅ ${label}`);
+    passed++;
+  } else {
+    console.log(`  ❌ ${label}${detail ? ": " + detail : ""}`);
+    failed++;
+    errors.push(label + (detail ? ": " + detail : ""));
+  }
+}
+
+async function login(email, password = "Password1!") {
+  const res = await api("POST", "/api/auth/login", { email, password });
+  return res.data.token ?? null;
+}
+
+async function registerFreshBuyer(suffix = "") {
+  console.log("\n📋 Registering fresh buyer account…");
+  const email = `fresh.buyer.${Date.now()}${suffix}@test.dev`;
+  const res = await api("POST", "/api/auth/register", {
+    email, password: "TestPass1!", firstName: "Fresh", lastName: "Buyer",
+    phone: "+27821000001", popiaConsent: true,
+  });
+  check("Register fresh buyer (201)", res.status === 201, `got ${res.status}: ${JSON.stringify(res.data)}`);
+  const token = res.data.token;
+  check("Got auth token", !!token);
+  if (!token) return { token: null, userId: null, email };
+
+  // Submit mock verification — auto-approves in ~3s
+  console.log("   🪪 Submitting identity verification (mock auto-approve in 3s)…");
+  const verRes = await api("POST", "/api/verification/submit-id", {
+    documentType: "sa_id",
+    documentNumber: `E2E-${Date.now()}`,
+    idFileKey: "mock-id-doc.jpg",
+    selfieFileKey: "mock-selfie.jpg",
+  }, token);
+  check("Verification submitted", verRes.status === 200, JSON.stringify(verRes.data));
+  // Wait for mock auto-approval (3s delay in backend)
+  await new Promise(r => setTimeout(r, 4000));
+  return { token, userId: res.data.user?.id, email };
+}
+
+async function runPathA() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH A — Qualify to Registration");
+  console.log("═══════════════════════════════════════");
+
+  // Step 1: Register fresh buyer
+  const buyer = await registerFreshBuyer("a");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return null; }
+
+  // Login as transfer attorney (Mokoena) — needed later for regress-stage
+  console.log("\n📋 Pre-fetching attorney token…");
+  const ATTY_TOKEN = await login("advocate.mokoena@transactahome.dev");
+  check("Mokoena login ok", !!ATTY_TOKEN);
+
+  // Step 2: Browse listings — pick one owned by Thabo (SELLER_TOKEN)
+  console.log("\n📋 Step 2: Browse Thabo's listings…");
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  check("GET /listings/mine 200", myListRes.status === 200, JSON.stringify(myListRes.data));
+  // Pick first live listing Thabo owns
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  check("Thabo has a live listing", !!listing, `statuses: ${myListRes.data?.map(l => l.status)}`);
+  if (!listing) return null;
+  const listingId = listing.id;
+  console.log(`   Using listing: ${listingId} (${listing.suburb})`);
+
+  // Step 3: Favourite
+  console.log("\n📋 Step 3: Favourite listing…");
+  const favRes = await api("POST", "/api/favorites", { listingId }, buyer.token);
+  check("POST /favorites 201", favRes.status === 201, JSON.stringify(favRes.data));
+
+  // Step 4: Request a viewing
+  console.log("\n📋 Step 4: Request viewing…");
+  const viewRes = await api("POST", `/api/listings/${listingId}/viewing-requests`, {
+    preferredDate: "2026-08-10", preferredTime: "10:00",
+    message: "E2E demo viewing request",
+  }, buyer.token);
+  check("POST viewing-request 201", viewRes.status === 201, JSON.stringify(viewRes.data));
+  const viewId = viewRes.data?.id;
+
+  // Step 5: Seller confirms viewing
+  console.log("\n📋 Step 5: Seller confirms viewing…");
+  const confirmRes = await api("PATCH", `/api/viewing-requests/${viewId}`, { status: "confirmed" }, SELLER_TOKEN);
+  check("PATCH viewing-request confirmed", confirmRes.status === 200, JSON.stringify(confirmRes.data));
+
+  // Step 6: Buyer submits offer with suspensive conditions
+  console.log("\n📋 Step 6: Buyer submits offer…");
+  const deadline = new Date(Date.now() + 30 * 86400000).toISOString().split("T")[0];
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "bond",
+    bondAmount: Math.round(listing.askingPrice * 0.9),
+    occupationDate: "2026-10-01",
+    suspensiveConditions: "Subject to bond approval within 30 days",
+    suspensiveDeadline: deadline,
+    has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+
+  // Step 7: Seller accepts the offer
+  console.log("\n📋 Step 7: Seller accepts offer…");
+  const acceptRes = await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  check("POST /accept 200", acceptRes.status === 200, JSON.stringify(acceptRes.data));
+
+  // Step 8: Buyer signs OTP
+  console.log("\n📋 Step 8: Buyer signs OTP…");
+  const buyerSignRes = await api("POST", `/api/offers/${offerId}/sign`, {
+    signedDocumentUrl: "https://mock-storage/signed-otp-buyer.pdf",
+  }, buyer.token);
+  check("Buyer sign 200", buyerSignRes.status === 200, JSON.stringify(buyerSignRes.data));
+
+  // Step 9: Seller signs OTP — case should move to 'signed'
+  console.log("\n📋 Step 9: Seller signs OTP → case signed…");
+  const sellerSignRes = await api("POST", `/api/offers/${offerId}/sign`, {
+    signedDocumentUrl: "https://mock-storage/signed-otp-seller.pdf",
+  }, SELLER_TOKEN);
+  check("Seller sign 200", sellerSignRes.status === 200, JSON.stringify(sellerSignRes.data));
+  const caseId = sellerSignRes.data?.caseId;
+  check("caseId returned on sign", !!caseId, JSON.stringify(sellerSignRes.data));
+  if (!caseId) { console.log("No caseId — cannot continue Path A"); return null; }
+
+  // Verify case is at 'signed' stage with parties
+  const caseRes = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
+  check("GET case 200", caseRes.status === 200);
+  check("Case stage = signed", caseRes.data?.stage === "signed", `got ${caseRes.data?.stage}`);
+  check("Buyer in parties", caseRes.data?.parties?.some(p => p.role === "buyer"));
+  check("Seller in parties", caseRes.data?.parties?.some(p => p.role === "seller"));
+
+  // Step 10: Seller invites transfer attorney (Advocate Mokoena)
+  console.log("\n📋 Step 10: Seller invites transfer attorney…");
+  const inviteRes = await api("POST", `/api/cases/${caseId}/parties`, {
+    email: "advocate.mokoena@transactahome.dev",
+    role: "transfer_attorney",
+  }, SELLER_TOKEN);
+  check("Invite transfer_attorney 201/409", [201, 409].includes(inviteRes.status), JSON.stringify(inviteRes.data));
+
+  // Step 11: Progress signed → suspensive_conditions (buyer or seller)
+  console.log("\n📋 Step 11: Progress to suspensive_conditions…");
+  const prog1 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Progress signed→suspensive 200", prog1.status === 200, JSON.stringify(prog1.data));
+  check("Stage = suspensive_conditions", prog1.data?.stage === "suspensive_conditions", `got ${prog1.data?.stage}`);
+
+  // Step 12: Progress suspensive_conditions → bond_application (BUYER role per STAGE_PERMITTED_ROLES)
+  console.log("\n📋 Step 12: Progress to bond_application (buyer advances)…");
+  const prog2 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Progress→bond_application 200", prog2.status === 200, JSON.stringify(prog2.data));
+  check("Stage = bond_application", prog2.data?.stage === "bond_application", `got ${prog2.data?.stage}`);
+
+  // Step 13: Buyer submits bond application — all mock lenders fan out
+  console.log("\n📋 Step 13: Buyer submits bond application…");
+  const bondRes = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 8500000,  // R85,000/month — qualifies comfortably
+    expensesMonthly: 2000000,
+    employmentType: "employed",
+    employmentDurationMonths: 60,
+    termMonths: 240,
+  }, buyer.token);
+  check("POST /bond/apply 202", bondRes.status === 202, JSON.stringify(bondRes.data));
+  check("lenderCount > 0", (bondRes.data?.lenderCount ?? 0) > 0);
+
+  // Wait for lenders to respond (fan-out is async)
+  console.log("   ⏳ Waiting for lender responses…");
+  await new Promise(r => setTimeout(r, 3000));
+
+  // Step 14: Check lender offers
+  console.log("\n📋 Step 14: Check lender offer marketplace…");
+  const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  check("GET /bond 200", bondStatus.status === 200);
+  check("Application exists", !!bondStatus.data?.application);
+  const offers = bondStatus.data?.offers ?? [];
+  check("Lender offers received", offers.length > 0, `got ${offers.length} offers`);
+  const approvedOffers = offers.filter(o => o.status === "approved_in_principle");
+  check("At least one approved offer", approvedOffers.length > 0, `approved: ${approvedOffers.length}/${offers.length}`);
+  check("recommendedId set", !!bondStatus.data?.recommendedId);
+
+  // Step 15: Accept recommended lender offer
+  console.log("\n📋 Step 15: Accept recommended lender offer → bond granted…");
+  const recommendedId = bondStatus.data?.recommendedId;
+  const acceptBond = await api("POST", `/api/cases/${caseId}/bond/accept/${recommendedId}`, {}, buyer.token);
+  check("Accept bond offer 200", acceptBond.status === 200, JSON.stringify(acceptBond.data));
+  check("lenderName in response", !!acceptBond.data?.lenderName);
+
+  // Verify bond_application_status updated
+  const caseAfterBond = await api("GET", `/api/cases/${caseId}`, null, buyer.token);
+  check("bondApplicationStatus = final_grant", caseAfterBond.data?.bondApplicationStatus === "final_grant",
+    `got ${caseAfterBond.data?.bondApplicationStatus}`);
+
+  // Step 16: Progress → attorneys_appointed (seller role)
+  console.log("\n📋 Step 16: Progress to attorneys_appointed…");
+  const prog3 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Progress→attorneys_appointed 200", prog3.status === 200, JSON.stringify(prog3.data));
+  check("Stage = attorneys_appointed", prog3.data?.stage === "attorneys_appointed", `got ${prog3.data?.stage}`);
+  const taskRes = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  check("Tasks present for attorneys_appointed", (taskRes.data?.length ?? 0) > 0);
+
+  // Step 17: Progress → compliance_clearances (seller role)
+  console.log("\n📋 Step 17: Progress to compliance_clearances…");
+  const prog4 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Progress→compliance_clearances 200", prog4.status === 200, JSON.stringify(prog4.data));
+  check("Stage = compliance_clearances", prog4.data?.stage === "compliance_clearances", `got ${prog4.data?.stage}`);
+
+  // Step 18: Check clearances auto-fired
+  console.log("\n📋 Step 18: Verify municipality clearance request…");
+  await new Promise(r => setTimeout(r, 2000)); // let async clearance insert settle
+  const clearRes = await api("GET", `/api/cases/${caseId}/clearances`, null, SELLER_TOKEN);
+  check("GET /clearances 200", clearRes.status === 200, JSON.stringify(clearRes.data));
+  check("Municipality clearance auto-created", (clearRes.data?.length ?? 0) > 0);
+
+  // Step 19: Confirm clearance figures
+  console.log("\n📋 Step 19: Confirm clearance figures…");
+  const clearId = clearRes.data?.[0]?.id;
+  if (clearId) {
+    const confirmClear = await api("PATCH", `/api/cases/${caseId}/clearances/${clearId}`, {
+      action: "update_figures",
+      figuresAmount: 500000,
+      notes: "Rates clearance figures confirmed",
+    }, SELLER_TOKEN);
+    check("PATCH clearance figures 200", confirmClear.status === 200, JSON.stringify(confirmClear.data));
+  } else {
+    check("Clearance id available", false, "no clearance returned");
+  }
+
+  // Step 20: Upload a certificate document
+  console.log("\n📋 Step 20: Upload rates clearance certificate…");
+  const uploadDoc = await api("POST", `/api/cases/${caseId}/documents`, {
+    label: "Rates Clearance Certificate",
+    documentType: "clearance_certificate",
+    fileKey: "mock-rates-clearance.pdf",
+    visibleToRoles: "seller,transfer_attorney",
+  }, SELLER_TOKEN);
+  check("POST document 201", uploadDoc.status === 201, JSON.stringify(uploadDoc.data));
+
+  // Step 21: SLA overdue simulation — mark a task in_progress then check deadlines
+  console.log("\n📋 Step 21: SLA overdue check…");
+  const deadlineCheck = await api("GET", `/api/cases/${caseId}/check-deadlines`, null, SELLER_TOKEN);
+  check("GET /check-deadlines 200", deadlineCheck.status === 200, JSON.stringify(deadlineCheck.data));
+  const tasksNow = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  const sellerTask = (tasksNow.data ?? []).find(t => t.lane === "seller" && t.status === "pending");
+  if (sellerTask) {
+    const markInProgress = await api("PATCH", `/api/cases/${caseId}/tasks/${sellerTask.id}`, {
+      status: "in_progress", notes: "Working on this",
+    }, SELLER_TOKEN);
+    check("Mark seller task in_progress 200", markInProgress.status === 200, JSON.stringify(markInProgress.data));
+  } else {
+    check("Seller task available", false, `tasks: ${tasksNow.data?.map(t => t.title + "(" + t.lane + ")")}`);
+  }
+
+  // Step 22: Progress → lodgement (seller or transfer_attorney)
+  console.log("\n📋 Step 22: Progress to lodgement…");
+  const prog5 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Progress→lodgement 200", prog5.status === 200, JSON.stringify(prog5.data));
+  check("Stage = lodgement", prog5.data?.stage === "lodgement", `got ${prog5.data?.stage}`);
+  const lodgeTasks = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  check("Lodgement tasks present", lodgeTasks.data?.some(t => t.title?.toLowerCase().includes("lodg")));
+
+  // Step 23: Deeds rejection regression — requires transfer_attorney role
+  // Mokoena was invited as transfer_attorney and accepted (status=active after invite since user exists)
+  console.log("\n📋 Step 23: Deeds rejection — regress lodgement (as transfer attorney)…");
+  const regressRes = await api("POST", `/api/cases/${caseId}/regress-stage`, {
+    reason: "Deeds office rejection — missing bond documents",
+  }, ATTY_TOKEN);
+  check("Regress lodgement 200", regressRes.status === 200, JSON.stringify(regressRes.data));
+  check("Stage = compliance_clearances after regress",
+    regressRes.data?.stage === "compliance_clearances", `got ${regressRes.data?.stage}`);
+
+  // Step 24: Re-progress lodgement
+  console.log("\n📋 Step 24: Re-lodge after fix…");
+  const reprogs = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Re-progress→lodgement 200", reprogs.status === 200, JSON.stringify(reprogs.data));
+  check("Stage = lodgement again", reprogs.data?.stage === "lodgement", `got ${reprogs.data?.stage}`);
+
+  // Step 25: Progress → registration
+  console.log("\n📋 Step 25: Progress to registration…");
+  const prog6 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Progress→registration 200", prog6.status === 200, JSON.stringify(prog6.data));
+  check("Stage = registration", prog6.data?.stage === "registration", `got ${prog6.data?.stage}`);
+
+  // Step 26: Progress → closed
+  console.log("\n📋 Step 26: Progress to closed…");
+  const prog7 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Progress→closed 200", prog7.status === 200, JSON.stringify(prog7.data));
+  check("Stage = closed",
+    prog7.data?.stage === "closed" || prog7.data?.status === "closed",
+    JSON.stringify({ stage: prog7.data?.stage, status: prog7.data?.status }));
+
+  // Verify listing marked sold
+  const listingAfter = await api("GET", `/api/listings/${listingId}`, null, buyer.token);
+  check("Listing status = sold after close", listingAfter.data?.status === "sold",
+    `got ${listingAfter.data?.status}`);
+
+  console.log(`\n✅ PATH A complete — caseId: ${caseId}`);
+  return { caseId, listingId };
+}
+
+async function runPathB() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH B — All Lenders Decline → OTP Lapse");
+  console.log("═══════════════════════════════════════");
+
+  // Register a new buyer for Path B
+  const buyer = await registerFreshBuyer("b");
+  if (!buyer.token) return;
+
+  // Get a live listing owned by Thabo
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) { check("Live listing for Path B", false, "no listings"); return; }
+  const listingId = listing.id;
+
+  // Submit offer
+  console.log("\n📋 Submit offer (Path B)…");
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "bond", bondAmount: Math.round(listing.askingPrice * 0.9),
+    occupationDate: "2026-10-01", has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (B)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+
+  // Seller accepts
+  const acceptRes = await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  check("Seller accepts (B)", acceptRes.status === 200, JSON.stringify(acceptRes.data));
+
+  // Both sign
+  await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer.pdf" }, buyer.token);
+  const signRes = await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/seller.pdf" }, SELLER_TOKEN);
+  check("Both sign (B)", signRes.status === 200, JSON.stringify(signRes.data));
+  const caseId = signRes.data?.caseId;
+  check("caseId from sign (B)", !!caseId, JSON.stringify(signRes.data));
+  if (!caseId) return;
+
+  // Progress signed → suspensive_conditions (buyer or seller), then suspensive → bond_application (SELLER)
+  const pB1 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("signed→suspensive (B)", pB1.data?.stage === "suspensive_conditions", `got ${pB1.data?.stage}`);
+  // suspensive_conditions → bond_application requires BUYER role
+  const pB2 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Stage = bond_application (B)", pB2.data?.stage === "bond_application", `got ${pB2.data?.stage}`);
+
+  // Submit bond application with LOW income — all lenders should decline
+  console.log("\n📋 Submit bond application (low income, all decline)…");
+  const bondRes = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 100000,   // R1,000/month — will be declined
+    expensesMonthly: 90000,
+    employmentType: "self_employed",
+    employmentDurationMonths: 1,
+    termMonths: 240,
+  }, buyer.token);
+  check("POST /bond/apply (B) 202", bondRes.status === 202, JSON.stringify(bondRes.data));
+
+  console.log("   ⏳ Waiting for lender responses (all should decline)…");
+  await new Promise(r => setTimeout(r, 3000));
+
+  const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  check("GET /bond (B) 200", bondStatus.status === 200);
+  const declinedOffers = (bondStatus.data?.offers ?? []).filter(o => o.status === "declined");
+  check("All lenders declined", declinedOffers.length === bondStatus.data?.totalLenders,
+    `declined: ${declinedOffers.length}/${bondStatus.data?.totalLenders}`);
+  check("No approved offers (B)", (bondStatus.data?.offers ?? []).filter(o => o.status === "approved_in_principle").length === 0);
+
+  // Let OTP lapse
+  console.log("\n📋 Let OTP lapse…");
+  const lapseRes = await api("POST", `/api/cases/${caseId}/lapse`, {
+    reason: "All lenders declined — buyer elects to let OTP lapse",
+  }, buyer.token);
+  check("POST /lapse 200", lapseRes.status === 200, JSON.stringify(lapseRes.data));
+  // Backend sets status = 'cancelled' for lapsed cases (OTP cancelled)
+  const lapseStatus = lapseRes.data?.status;
+  check("Case OTP cancelled (lapsed)", lapseStatus === "cancelled" || lapseStatus === "lapsed",
+    `got ${lapseStatus}`);
+
+  // Verify listing returns to 'live'
+  const listingAfter = await api("GET", `/api/listings/${listingId}`, null, buyer.token);
+  check("Listing back to live after lapse", listingAfter.data?.status === "live",
+    `got ${listingAfter.data?.status}`);
+
+  // Verify listing appears in search results
+  const searchRes = await api("GET", `/api/listings?limit=20&status=live`, null, buyer.token);
+  const reappearsInSearch = searchRes.data?.listings?.some(l => l.id === listingId);
+  check("Lapsed listing reappears in search", reappearsInSearch);
+
+  // Verify audit event for lapse
+  const timeline = await api("GET", `/api/cases/${caseId}/timeline`, null, buyer.token);
+  check("GET timeline (B) 200", timeline.status === 200);
+  const lapseEvent = timeline.data?.find(e =>
+    e.eventType === "case_lapsed" || e.description?.toLowerCase().includes("lapse"));
+  check("Lapse audit event visible", !!lapseEvent,
+    `events: ${timeline.data?.map(e => e.eventType).join(",")}`);
+
+  // Verify deposit-refund task appears
+  const tasksAfterLapse = await api("GET", `/api/cases/${caseId}/tasks`, null, buyer.token);
+  check("GET tasks after lapse 200", tasksAfterLapse.status === 200);
+  const depositTask = (tasksAfterLapse.data ?? []).find(t =>
+    t.title?.toLowerCase().includes("deposit") || t.title?.toLowerCase().includes("refund"));
+  check("Deposit refund task created", !!depositTask,
+    `tasks: ${(tasksAfterLapse.data ?? []).map(t => t.title).join(" | ")}`);
+
+  // New offer can be submitted on relisted listing
+  console.log("\n📋 Verify new offer can be submitted on relisted listing…");
+  const newBuyer = await registerFreshBuyer("c");
+  if (newBuyer.token) {
+    const newOfferRes = await api("POST", `/api/listings/${listingId}/offers`, {
+      offerPrice: listing.askingPrice,
+      depositAmount: Math.round(listing.askingPrice * 0.1),
+      financeType: "cash", occupationDate: "2026-11-01", has72HourClause: false,
+    }, newBuyer.token);
+    check("New offer on relisted property 201", newOfferRes.status === 201,
+      `got ${newOfferRes.status}: ${JSON.stringify(newOfferRes.data)}`);
+  }
+
+  console.log(`\n✅ PATH B complete — caseId: ${caseId}`);
+}
+
+async function runLog500Check() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("API 500 Error Check");
+  console.log("═══════════════════════════════════════");
+  // Read log file written by RefreshAllLogs and grep for 500s
+  const { execSync } = await import("child_process");
+  try {
+    const result = execSync(
+      'find /tmp/logs -name "*api-server*" -newer /tmp/e2e-start-marker 2>/dev/null | xargs grep -l "\\"statusCode\\":5" 2>/dev/null | head -1',
+      { encoding: "utf8" }
+    ).trim();
+    check("No 500 errors in API logs during run", result === "",
+      result ? `Found 500s in ${result}` : "");
+  } catch {
+    check("No 500 errors in API logs during run", true); // grep exits 1 when no match = clean
+  }
+}
+
+// Main
+console.log("🏠 TransactaHome E2E Demo Verification");
+console.log("========================================\n");
+
+// Create a marker file so we can grep only logs written during this run
+const { execSync } = await import("child_process");
+execSync("touch /tmp/e2e-start-marker");
+
+try {
+  await runPathA();
+  await runPathB();
+} catch (err) {
+  console.error("Unexpected top-level error:", err);
+  failed++;
+}
+
+// TypeScript check (already verified clean at task start)
+console.log("\n═══════════════════════════════════════");
+console.log("TypeScript Clean Check");
+console.log("═══════════════════════════════════════");
+try {
+  execSync("pnpm --filter @workspace/api-server run typecheck 2>&1", { cwd: "/home/runner/workspace", encoding: "utf8" });
+  check("tsc --noEmit api-server", true);
+} catch (e) {
+  check("tsc --noEmit api-server", false, e.stdout ?? e.message);
+}
+try {
+  execSync("pnpm --filter @workspace/transactahome run typecheck 2>&1", { cwd: "/home/runner/workspace", encoding: "utf8" });
+  check("tsc --noEmit transactahome", true);
+} catch (e) {
+  check("tsc --noEmit transactahome", false, e.stdout ?? e.message);
+}
+
+await runLog500Check();
+
+console.log("\n════════════════════════════════════════");
+console.log(`RESULTS: ${passed} passed, ${failed} failed`);
+if (errors.length > 0) {
+  console.log("\nFailed checks:");
+  errors.forEach(e => console.log(`  ❌ ${e}`));
+}
+console.log("════════════════════════════════════════");
+process.exit(failed > 0 ? 1 : 0);

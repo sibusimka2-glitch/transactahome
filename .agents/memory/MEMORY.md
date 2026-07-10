@@ -8,3 +8,4 @@
 - [TransactaHome db.execute patterns](transactahome-db-execute.md) — QueryResult needs qrows() helper; case_documents uses storage_key not file_key; bond accept must scope offer by case_id
 - [TransactaHome multi-role model](transactahome-role-model.md) — capabilities TEXT[] is authoritative; seller auto-added on first listing; POST /users/me/capabilities; useMode uses availableModes from caps array
 - [TransactaHome missing raw-SQL tables](transactahome-missing-tables.md) — bond_applications/lender_offers/clearance_requests outside Drizzle; ensure-tables.ts creates them at startup
+- [TransactaHome Drizzle schema gap](transactahome-drizzle-schema-gap.md) — ALTER TABLE columns in ensure-tables.ts must also be in Drizzle schema or db.select() silently drops them

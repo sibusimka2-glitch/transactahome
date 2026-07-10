@@ -553,8 +553,10 @@ async function createStageTasks(caseId: string, nextStage: string) {
       .map(title => titleToId[title])
       .filter(Boolean);
     if (deps.length === 0) continue;
+    // Build a PostgreSQL text array literal e.g. {uuid1,uuid2} so the ::text[] cast works correctly
+    const pgArrayLiteral = `{${deps.join(",")}}`;
     await db.execute(sql`
-      UPDATE case_tasks SET depends_on = ${deps}::text[]
+      UPDATE case_tasks SET depends_on = ${pgArrayLiteral}::text[]
       WHERE id = ${insertedIds[i].id}
     `);
   }
