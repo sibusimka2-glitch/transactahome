@@ -1,86 +1,779 @@
-import { useEffect } from "react";
-import { Link, useLocation } from "wouter";
-import { useAuth } from "@/hooks/use-auth";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { useState } from "react"
+import { Link, useParams, useLocation } from "wouter"
+import { useAuth } from "@/hooks/use-auth"
+import { PrivateRoute } from "@/components/auth/PrivateRoute"
+import {
+  useGetCase, useGetCaseTimeline, useGetCaseTasks, useGetCaseDocuments,
+  useUpdateCaseTask, useAcceptOffer, useDeclineOffer, useCounterOffer,
+} from "@workspace/api-client-react"
+import { useQueryClient } from "@tanstack/react-query"
+import { uploadFile } from "@/lib/upload-utils"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Badge } from "@/components/ui/badge"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
+import { useToast } from "@/hooks/use-toast"
+import {
+  Loader2, ChevronLeft, CheckCircle2, Clock, Home, Upload, FileText, User2,
+  Lock, AlertCircle, CheckSquare, ArrowRight, PenLine, ZapOff, Zap,
+} from "lucide-react"
+import { cn } from "@/lib/utils"
 
-export default function CaseDetail() {
-  const { user, isAuthenticated } = useAuth();
-  const [location, setLocation] = useLocation();
+// ─── Stage definitions ────────────────────────────────────────────────────────
 
-  useEffect(() => {
-    if (!isAuthenticated) {
-      setLocation('/login');
-    }
-  }, [isAuthenticated, setLocation]);
+const STAGES = [
+  { key: "offer_submitted",       label: "Offer Submitted" },
+  { key: "negotiating",           label: "Negotiating" },
+  { key: "otp_signing",           label: "OTP Signing" },
+  { key: "signed",                label: "Signed" },
+  { key: "suspensive_conditions", label: "Suspensive Conditions" },
+  { key: "bond_application",      label: "Bond Application" },
+  { key: "attorneys_appointed",   label: "Attorneys Appointed" },
+  { key: "compliance_clearances", label: "Compliance Clearances" },
+  { key: "lodgement",             label: "Lodgement" },
+  { key: "registration",          label: "Registration" },
+  { key: "closed",                label: "Complete" },
+] as const
+
+type StageKey = typeof STAGES[number]["key"]
+
+const STAGE_IDX: Record<string, number> = Object.fromEntries(STAGES.map((s, i) => [s.key, i]))
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+function fmt(cents: number) {
+  return `R ${(cents / 100).toLocaleString("en-ZA")}`
+}
+
+function relDate(iso: string) {
+  return new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+}
+
+function StageBadge({ stage }: { stage: string }) {
+  const colors: Record<string, string> = {
+    offer_submitted: "bg-blue-100 text-blue-800",
+    negotiating: "bg-purple-100 text-purple-800",
+    otp_signing: "bg-amber-100 text-amber-800",
+    signed: "bg-teal-100 text-teal-800",
+    suspensive_conditions: "bg-yellow-100 text-yellow-800",
+    bond_application: "bg-indigo-100 text-indigo-800",
+    attorneys_appointed: "bg-sky-100 text-sky-800",
+    compliance_clearances: "bg-orange-100 text-orange-800",
+    lodgement: "bg-emerald-100 text-emerald-800",
+    registration: "bg-green-100 text-green-800",
+    closed: "bg-gray-100 text-gray-800",
+  }
+  const label = STAGES.find(s => s.key === stage)?.label ?? stage
+  return <span className={cn("px-2.5 py-1 rounded-full text-xs font-semibold", colors[stage] ?? "bg-muted text-muted-foreground")}>{label}</span>
+}
+
+// ─── Stage tracker ────────────────────────────────────────────────────────────
+
+function StageTracker({ current }: { current: string }) {
+  const currentIdx = STAGE_IDX[current] ?? 0
+  return (
+    <div className="overflow-x-auto">
+      <div className="flex items-start min-w-max gap-0">
+        {STAGES.map((s, i) => {
+          const done = i < currentIdx
+          const active = i === currentIdx
+          const future = i > currentIdx
+          return (
+            <div key={s.key} className="flex items-center">
+              <div className="flex flex-col items-center w-24">
+                <div className={cn(
+                  "h-8 w-8 rounded-full flex items-center justify-center border-2 text-xs font-bold shrink-0",
+                  done ? "bg-primary border-primary text-primary-foreground" :
+                  active ? "bg-primary/10 border-primary text-primary" :
+                  "bg-muted border-muted-foreground/20 text-muted-foreground"
+                )}>
+                  {done ? <CheckCircle2 className="h-4 w-4" /> : i + 1}
+                </div>
+                <p className={cn(
+                  "text-xs text-center mt-1.5 leading-tight",
+                  active ? "font-semibold text-primary" :
+                  done ? "text-foreground" : "text-muted-foreground"
+                )}>{s.label}</p>
+              </div>
+              {i < STAGES.length - 1 && (
+                <div className={cn(
+                  "h-0.5 w-8 mt-[-20px] shrink-0",
+                  done ? "bg-primary" : "bg-muted-foreground/20"
+                )} />
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// ─── Offer panel ──────────────────────────────────────────────────────────────
+
+function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string; onRefresh: () => void }) {
+  const offer = txCase.currentOffer
+  const { toast } = useToast()
+  const acceptOffer = useAcceptOffer()
+  const declineOffer = useDeclineOffer()
+  const counterOffer = useCounterOffer()
+
+  const [showCounter, setShowCounter] = useState(false)
+  const [showDecline, setShowDecline] = useState(false)
+  const [declineReason, setDeclineReason] = useState("")
+  const [counterPrice, setCounterPrice] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+
+  if (!offer) return (
+    <div className="text-center py-8 text-muted-foreground">
+      <FileText className="h-10 w-10 mx-auto mb-2 opacity-30" />
+      <p className="text-sm">No offer data available</p>
+    </div>
+  )
+
+  const statusLabel: Record<string, string> = {
+    pending: "Awaiting response",
+    accepted: "Accepted",
+    declined: "Declined",
+    countered: "Countered",
+    signed_buyer: "Signed by buyer",
+    signed_seller: "Signed by seller",
+    withdrawn: "Withdrawn",
+  }
+
+  const canSellerAct = myRole === "seller" && ["pending"].includes(offer.status)
+  const canBuyerAct = myRole === "buyer" && ["countered"].includes(offer.status)
+  const canSign = (offer.status === "accepted") &&
+    ((myRole === "buyer" && !["signed_buyer", "signed_seller"].includes(offer.status)) ||
+     (myRole === "seller" && !["signed_seller"].includes(offer.status)))
+
+  const signUrl = offer ? `/offers/${offer.id}/sign` : "#"
+
+  async function doAccept() {
+    setSubmitting(true)
+    try {
+      await acceptOffer.mutateAsync({ offerId: offer.id })
+      toast({ title: "Offer accepted", description: "Both parties will be notified to sign the OTP." })
+      onRefresh()
+    } catch { toast({ variant: "destructive", title: "Failed to accept offer" }) }
+    finally { setSubmitting(false) }
+  }
+
+  async function doDecline() {
+    setSubmitting(true)
+    try {
+      await declineOffer.mutateAsync({ offerId: offer.id, data: { reason: declineReason } as any })
+      toast({ title: "Offer declined" })
+      setShowDecline(false)
+      onRefresh()
+    } catch { toast({ variant: "destructive", title: "Failed to decline" }) }
+    finally { setSubmitting(false) }
+  }
+
+  async function doCounter() {
+    const cents = Math.round(parseFloat(counterPrice.replace(/\s|,/g, "")) * 100)
+    if (!cents || cents < 1000) { toast({ variant: "destructive", title: "Enter a valid price" }); return }
+    setSubmitting(true)
+    try {
+      await counterOffer.mutateAsync({
+        offerId: offer.id,
+        data: {
+          offerPrice: cents,
+          depositAmount: offer.depositAmount,
+          financeType: offer.financeType,
+          bondAmount: offer.bondAmount ?? undefined,
+          occupationDate: offer.occupationDate,
+          occupationalRent: offer.occupationalRent ?? undefined,
+          fixturesList: offer.fixturesList ?? undefined,
+          has72HourClause: offer.has72HourClause,
+        } as any,
+      })
+      toast({ title: "Counter-offer sent" })
+      setShowCounter(false)
+      onRefresh()
+    } catch { toast({ variant: "destructive", title: "Failed to counter" }) }
+    finally { setSubmitting(false) }
+  }
 
   return (
-    <div className="container py-8 max-w-5xl space-y-8">
-      <div className="flex items-center gap-2 mb-2">
-        <Button variant="ghost" size="sm" asChild className="px-2">
-          <Link href="/cases">← Back to Cases</Link>
+    <div className="space-y-4">
+      {/* Offer card */}
+      <div className="rounded-xl border border-primary/20 bg-primary/5 p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs text-muted-foreground font-medium uppercase tracking-wider">
+            Offer v{offer.version}
+          </span>
+          <span className={cn(
+            "text-xs px-2 py-0.5 rounded-full font-semibold",
+            offer.status === "accepted" ? "bg-green-100 text-green-800" :
+            offer.status === "declined" ? "bg-red-100 text-red-800" :
+            offer.status === "countered" ? "bg-purple-100 text-purple-800" :
+            "bg-muted text-muted-foreground"
+          )}>
+            {statusLabel[offer.status] ?? offer.status}
+          </span>
+        </div>
+
+        <div className="text-3xl font-bold text-primary">{fmt(offer.offerPrice)}</div>
+
+        <div className="grid grid-cols-2 gap-2 text-sm">
+          <div><span className="text-muted-foreground">Deposit </span><span className="font-semibold">{fmt(offer.depositAmount)}</span></div>
+          <div><span className="text-muted-foreground">Finance </span><span className="font-semibold capitalize">{offer.financeType}</span></div>
+          {offer.bondAmount && <div><span className="text-muted-foreground">Bond </span><span className="font-semibold">{fmt(offer.bondAmount)}</span></div>}
+          <div>
+            <span className="text-muted-foreground">Occupation </span>
+            <span className="font-semibold">
+              {offer.occupationDate ? new Date(offer.occupationDate).toLocaleDateString("en-ZA") : "—"}
+            </span>
+          </div>
+          {offer.has72HourClause && <div className="col-span-2 text-amber-700 text-xs flex items-center gap-1"><AlertCircle className="h-3 w-3" />72-hour clause</div>}
+        </div>
+      </div>
+
+      {/* Sign CTA */}
+      {offer.status === "accepted" && (
+        <div className="rounded-lg bg-green-50 border border-green-200 p-4 flex items-center justify-between gap-3">
+          <div>
+            <p className="font-semibold text-green-900 text-sm">Offer accepted — sign now</p>
+            <p className="text-xs text-green-700">Both parties must sign the OTP to proceed.</p>
+          </div>
+          <Button size="sm" asChild>
+            <Link href={signUrl}><PenLine className="mr-1.5 h-3 w-3" />Sign OTP</Link>
+          </Button>
+        </div>
+      )}
+
+      {/* Negotiation actions */}
+      {(canSellerAct || canBuyerAct) && (
+        <div className="flex flex-wrap gap-2">
+          {canSellerAct && (
+            <Button size="sm" onClick={doAccept} disabled={submitting}>
+              {submitting ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="mr-1.5 h-3 w-3" />}
+              Accept Offer
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => setShowCounter(true)}>
+            Counter Offer
+          </Button>
+          {canSellerAct && (
+            <Button size="sm" variant="destructive" onClick={() => setShowDecline(true)}>
+              Decline
+            </Button>
+          )}
+        </div>
+      )}
+
+      {/* Counter dialog */}
+      <Dialog open={showCounter} onOpenChange={setShowCounter}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Counter Offer</DialogTitle></DialogHeader>
+          <div className="space-y-4 py-2">
+            <p className="text-sm text-muted-foreground">Enter a new price. All other terms carry over from the current offer.</p>
+            <div className="space-y-1.5">
+              <Label htmlFor="counterPrice">Counter price (ZAR)</Label>
+              <div className="relative">
+                <span className="absolute left-3 top-2.5 text-muted-foreground text-sm font-medium">R</span>
+                <Input id="counterPrice" className="pl-7" value={counterPrice}
+                  onChange={e => setCounterPrice(e.target.value)} placeholder="0" inputMode="numeric" />
+              </div>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowCounter(false)}>Cancel</Button>
+            <Button onClick={doCounter} disabled={submitting}>
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Send Counter Offer"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Decline dialog */}
+      <Dialog open={showDecline} onOpenChange={setShowDecline}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Decline Offer</DialogTitle></DialogHeader>
+          <div className="space-y-4 py-2">
+            <p className="text-sm text-muted-foreground">Optionally provide a reason for declining.</p>
+            <Textarea placeholder="Reason (optional)…" value={declineReason} onChange={e => setDeclineReason(e.target.value)} rows={3} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowDecline(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={doDecline} disabled={submitting}>
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Decline Offer"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
+
+// ─── Task lane ────────────────────────────────────────────────────────────────
+
+function TasksTab({ caseId, myRole }: { caseId: string; myRole: string }) {
+  const { data: tasks = [], isLoading, refetch } = useGetCaseTasks(caseId, { query: { enabled: !!caseId } as any })
+  const updateTask = useUpdateCaseTask()
+  const { toast } = useToast()
+  const [completing, setCompleting] = useState<string | null>(null)
+  const [showAll, setShowAll] = useState(false)
+
+  async function complete(taskId: string) {
+    setCompleting(taskId)
+    try {
+      await updateTask.mutateAsync({ caseId, taskId, data: { status: "completed" } as any })
+      toast({ title: "Task marked complete" })
+      refetch()
+    } catch { toast({ variant: "destructive", title: "Failed to update task" }) }
+    finally { setCompleting(null) }
+  }
+
+  if (isLoading) return <div className="py-8 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
+
+  const myTasks = tasks.filter(t => t.assignedRole === myRole || t.assignedRole === "both")
+  const otherTasks = tasks.filter(t => t.assignedRole !== myRole && t.assignedRole !== "both")
+  const displayed = showAll ? tasks : myTasks
+
+  const statusIcon = (status: string) => {
+    if (status === "completed") return <CheckCircle2 className="h-5 w-5 text-primary shrink-0" />
+    if (status === "blocked") return <Lock className="h-5 w-5 text-muted-foreground shrink-0" />
+    return <Clock className="h-5 w-5 text-amber-500 shrink-0" />
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <p className="text-sm text-muted-foreground">
+          {myTasks.filter(t => t.status !== "completed").length} task{myTasks.filter(t => t.status !== "completed").length !== 1 ? "s" : ""} pending for you
+        </p>
+        <Button size="sm" variant="ghost" onClick={() => setShowAll(v => !v)}>
+          {showAll ? "My tasks only" : `Show all ${tasks.length}`}
         </Button>
       </div>
 
-      <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
-        <div>
-          <div className="flex items-center gap-2 mb-2">
-            <span className="px-2.5 py-1 bg-primary/10 text-primary rounded text-xs font-semibold uppercase tracking-wider">
-              OTP Signing
-            </span>
-          </div>
-          <h1 className="text-3xl font-display font-bold text-foreground">Case: 42 Ocean View Drive</h1>
-          <p className="text-muted-foreground mt-1">Offer accepted. Pending final signatures.</p>
+      {displayed.length === 0 ? (
+        <div className="text-center py-10 text-muted-foreground">
+          <CheckSquare className="h-10 w-10 mx-auto mb-2 opacity-30" />
+          <p className="text-sm">No tasks yet for this stage.</p>
         </div>
+      ) : (
+        <div className="space-y-2">
+          {displayed.map(t => {
+            const isBlocked = t.isBlocked && t.status !== "completed"
+            const isMine = t.assignedRole === myRole || t.assignedRole === "both"
+            return (
+              <div key={t.id} className={cn(
+                "flex items-start gap-3 p-4 rounded-lg border",
+                t.status === "completed" && "opacity-60 bg-muted/30",
+                isBlocked && "border-dashed",
+                !isMine && "bg-muted/20"
+              )}>
+                {statusIcon(t.status)}
+                <div className="flex-1 min-w-0">
+                  <p className={cn("font-medium text-sm", t.status === "completed" && "line-through text-muted-foreground")}>
+                    {t.title}
+                  </p>
+                  {t.description && <p className="text-xs text-muted-foreground mt-0.5">{t.description}</p>}
+                  <div className="flex items-center gap-3 mt-1.5">
+                    <span className="text-xs text-muted-foreground capitalize">{t.assignedRole?.replace(/_/g, " ")}</span>
+                    {t.dueDate && (
+                      <span className="text-xs text-muted-foreground">
+                        Due {new Date(t.dueDate).toLocaleDateString("en-ZA")}
+                      </span>
+                    )}
+                    {isBlocked && (
+                      <span className="text-xs text-amber-700 flex items-center gap-1">
+                        <ZapOff className="h-3 w-3" />Blocked
+                      </span>
+                    )}
+                  </div>
+                </div>
+                {isMine && t.status !== "completed" && !isBlocked && (
+                  <Button
+                    size="sm" variant="outline"
+                    className="shrink-0"
+                    disabled={completing === t.id}
+                    onClick={() => complete(t.id)}
+                  >
+                    {completing === t.id ? <Loader2 className="h-3 w-3 animate-spin" /> : "Complete"}
+                  </Button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Timeline tab ─────────────────────────────────────────────────────────────
+
+function TimelineTab({ caseId }: { caseId: string }) {
+  const { data: events = [], isLoading } = useGetCaseTimeline(caseId, { query: { enabled: !!caseId } as any })
+
+  if (isLoading) return <div className="py-8 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
+  if (events.length === 0) return <p className="text-center py-8 text-sm text-muted-foreground">No events yet.</p>
+
+  return (
+    <div className="relative pl-6 border-l-2 border-primary/20 space-y-6 py-2">
+      {[...events].reverse().map((e: any, i) => (
+        <div key={e.id} className="relative">
+          <div className={cn(
+            "absolute -left-[33px] h-4 w-4 rounded-full border-4 border-background",
+            e.milestone ? "bg-primary" : "bg-muted-foreground/40"
+          )} />
+          <div>
+            <p className={cn("font-semibold text-sm", e.milestone && "text-primary")}>{e.description}</p>
+            <div className="flex items-center gap-2 mt-0.5 text-xs text-muted-foreground">
+              <span>{relDate(e.createdAt)}</span>
+              {e.createdByName && <><span>·</span><span>{e.createdByName}</span></>}
+              {e.stage && <><span>·</span><StageBadge stage={e.stage} /></>}
+            </div>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+// ─── Documents tab ────────────────────────────────────────────────────────────
+
+function DocumentsTab({ caseId }: { caseId: string }) {
+  const { data: docs = [], isLoading, refetch } = useGetCaseDocuments(caseId, { query: { enabled: !!caseId } as any })
+  const { toast } = useToast()
+  const [showUpload, setShowUpload] = useState(false)
+  const [docLabel, setDocLabel] = useState("")
+  const [docType, setDocType] = useState("general")
+  const [file, setFile] = useState<File | null>(null)
+  const [uploading, setUploading] = useState(false)
+
+  async function handleDocUpload() {
+    if (!file || !docLabel.trim()) { toast({ variant: "destructive", title: "Provide a label and file" }); return }
+    setUploading(true)
+    try {
+      const uploaded = await uploadFile(file)
+      const token = localStorage.getItem("transactahome_token")
+      await fetch(`/api/cases/${caseId}/documents`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ label: docLabel, documentType: docType, fileKey: uploaded.fileKey }),
+      })
+      toast({ title: "Document uploaded" })
+      setShowUpload(false)
+      setFile(null)
+      setDocLabel("")
+      refetch()
+    } catch { toast({ variant: "destructive", title: "Upload failed" }) }
+    finally { setUploading(false) }
+  }
+
+  if (isLoading) return <div className="py-8 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
+
+  return (
+    <div className="space-y-4">
+      <div className="flex justify-end">
+        <Button size="sm" variant="outline" onClick={() => setShowUpload(v => !v)}>
+          <Upload className="mr-1.5 h-3.5 w-3.5" />Upload Document
+        </Button>
       </div>
 
-      {/* Simplified mock case view */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="md:col-span-2 space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Case Timeline</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-6">
-              <div className="relative pl-6 border-l-2 border-primary/20 space-y-8">
-                <div className="relative">
-                  <div className="absolute -left-[33px] bg-primary h-4 w-4 rounded-full border-4 border-background"></div>
-                  <h4 className="font-bold">OTP Generated</h4>
-                  <p className="text-sm text-muted-foreground">Today at 10:45 AM</p>
-                </div>
-                <div className="relative">
-                  <div className="absolute -left-[33px] bg-muted-foreground h-4 w-4 rounded-full border-4 border-background"></div>
-                  <h4 className="font-bold">Offer Accepted</h4>
-                  <p className="text-sm text-muted-foreground">Yesterday at 4:30 PM</p>
-                </div>
+      {showUpload && (
+        <Card className="border-primary/20">
+          <CardContent className="p-5 space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <Label htmlFor="docLabel">Document label</Label>
+                <Input id="docLabel" value={docLabel} onChange={e => setDocLabel(e.target.value)} placeholder="e.g. Bond approval letter" />
               </div>
-            </CardContent>
-          </Card>
+              <div className="space-y-1.5">
+                <Label htmlFor="docType">Document type</Label>
+                <select id="docType" value={docType} onChange={e => setDocType(e.target.value)}
+                  className="w-full h-10 rounded-md border bg-background px-3 py-2 text-sm">
+                  <option value="general">General</option>
+                  <option value="bond_approval">Bond Approval</option>
+                  <option value="clearance_certificate">Clearance Certificate</option>
+                  <option value="otp">OTP Document</option>
+                  <option value="mandate">Mandate</option>
+                </select>
+              </div>
+            </div>
+            <label htmlFor="doc-file"
+              className={cn(
+                "flex flex-col items-center justify-center h-28 border-2 border-dashed rounded-lg cursor-pointer transition-colors",
+                file ? "border-primary bg-primary/5" : "border-muted-foreground/30 hover:border-primary/50"
+              )}>
+              {file ? (
+                <><CheckCircle2 className="h-6 w-6 text-primary mb-1" /><p className="text-sm font-medium">{file.name}</p></>
+              ) : (
+                <><Upload className="h-6 w-6 text-muted-foreground/40 mb-1" /><p className="text-sm text-muted-foreground">Click to select file</p></>
+              )}
+              <input id="doc-file" type="file" className="hidden"
+                onChange={e => { const f = e.target.files?.[0]; if (f) setFile(f) }} />
+            </label>
+            <div className="flex gap-2 justify-end">
+              <Button size="sm" variant="outline" onClick={() => setShowUpload(false)}>Cancel</Button>
+              <Button size="sm" onClick={handleDocUpload} disabled={!file || !docLabel.trim() || uploading}>
+                {uploading ? <Loader2 className="h-3 w-3 animate-spin" /> : "Upload"}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {docs.length === 0 ? (
+        <div className="text-center py-10 text-muted-foreground">
+          <FileText className="h-10 w-10 mx-auto mb-2 opacity-30" />
+          <p className="text-sm">No documents uploaded yet.</p>
         </div>
-        
-        <div className="space-y-6">
+      ) : (
+        <div className="space-y-2">
+          {docs.map((d: any) => (
+            <div key={d.id} className="flex items-center gap-3 p-3 rounded-lg border hover:bg-muted/30">
+              <FileText className="h-5 w-5 text-primary shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="font-medium text-sm truncate">{d.label}</p>
+                <p className="text-xs text-muted-foreground">{d.uploadedByName} · {relDate(d.createdAt)}</p>
+              </div>
+              <span className="text-xs bg-muted px-2 py-0.5 rounded capitalize">{d.documentType?.replace(/_/g, " ")}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── Progress stage button ────────────────────────────────────────────────────
+
+function ProgressStageButton({ caseId, stage, onDone }: { caseId: string; stage: string; onDone: () => void }) {
+  const { toast } = useToast()
+  const [loading, setLoading] = useState(false)
+  const currentIdx = STAGE_IDX[stage] ?? 0
+  const isLast = currentIdx >= STAGES.length - 1
+
+  if (isLast) return null
+
+  const nextStage = STAGES[currentIdx + 1]
+
+  async function advance() {
+    setLoading(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/cases/${caseId}/progress-stage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) {
+        const err = await res.json()
+        throw new Error(err.error ?? "Failed")
+      }
+      toast({ title: "Stage advanced", description: `Now at: ${nextStage.label}` })
+      onDone()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Cannot advance stage", description: err.message })
+    } finally { setLoading(false) }
+  }
+
+  return (
+    <Button size="sm" variant="outline" className="w-full border-primary/40 text-primary hover:bg-primary/5" onClick={advance} disabled={loading}>
+      {loading ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Zap className="mr-1.5 h-3 w-3" />}
+      Advance to {nextStage.label}
+    </Button>
+  )
+}
+
+// ─── Main page ────────────────────────────────────────────────────────────────
+
+function CaseDetailContent() {
+  const { id: caseId } = useParams<{ id: string }>()
+  const { user, isAuthenticated } = useAuth()
+  const queryClient = useQueryClient()
+
+  const { data: txCase, isLoading, refetch } = useGetCase(caseId ?? "", {
+    query: { enabled: !!caseId && isAuthenticated } as any,
+  })
+
+  function refresh() {
+    queryClient.invalidateQueries({ queryKey: [`/api/cases/${caseId}`] })
+    refetch()
+  }
+
+  if (isLoading) {
+    return (
+      <div className="container py-20 flex justify-center">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    )
+  }
+
+  if (!txCase) {
+    return (
+      <div className="container py-16 text-center space-y-4">
+        <AlertCircle className="h-12 w-12 mx-auto text-muted-foreground/40" />
+        <p className="text-muted-foreground">Case not found or you don't have access.</p>
+        <Button asChild variant="outline"><Link href="/cases">Back to Cases</Link></Button>
+      </div>
+    )
+  }
+
+  const myParty = txCase.parties?.find((p: any) => p.userId === user?.id)
+  const myRole: string = myParty?.role ?? user?.role ?? "buyer"
+  const counterparty = txCase.parties?.find((p: any) => p.userId !== user?.id && ["buyer", "seller"].includes(p.role))
+
+  return (
+    <div className="container py-8 max-w-6xl">
+      {/* Back */}
+      <div className="mb-6">
+        <Button variant="ghost" size="sm" className="px-2" asChild>
+          <Link href="/cases"><ChevronLeft className="h-4 w-4 mr-1" />All Cases</Link>
+        </Button>
+      </div>
+
+      {/* Header */}
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-end gap-4 mb-6">
+        <div>
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <StageBadge stage={txCase.stage} />
+            <span className="text-xs text-muted-foreground capitalize">You: {myRole.replace(/_/g, " ")}</span>
+          </div>
+          <h1 className="text-2xl md:text-3xl font-display font-bold">
+            {txCase.listing?.suburb ?? "Property"}, {txCase.listing?.city ?? ""}
+          </h1>
+          {txCase.currentOffer && (
+            <p className="text-muted-foreground mt-1">
+              {fmt(txCase.currentOffer.offerPrice)} · {txCase.listing?.propertyType?.replace(/_/g, " ")}
+            </p>
+          )}
+        </div>
+        {txCase.listing && (
+          <Button variant="outline" size="sm" asChild>
+            <Link href={`/listings/${txCase.listingId}`}><Home className="mr-1.5 h-3.5 w-3.5" />View Listing</Link>
+          </Button>
+        )}
+      </div>
+
+      {/* Stage tracker */}
+      <Card className="mb-6 overflow-hidden">
+        <CardContent className="p-5">
+          <StageTracker current={txCase.stage} />
+        </CardContent>
+      </Card>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {/* Main */}
+        <div className="lg:col-span-2">
+          <Tabs defaultValue="offer">
+            <TabsList className="w-full justify-start mb-4 h-auto flex-wrap gap-1">
+              <TabsTrigger value="offer">Offer</TabsTrigger>
+              <TabsTrigger value="tasks">Tasks</TabsTrigger>
+              <TabsTrigger value="timeline">Timeline</TabsTrigger>
+              <TabsTrigger value="documents">Documents</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="offer">
+              <Card>
+                <CardHeader>
+                  <CardTitle className="text-base">Offer to Purchase</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <OfferPanel txCase={txCase} myRole={myRole} onRefresh={refresh} />
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="tasks">
+              <Card>
+                <CardHeader><CardTitle className="text-base">Tasks</CardTitle></CardHeader>
+                <CardContent><TasksTab caseId={caseId!} myRole={myRole} /></CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="timeline">
+              <Card>
+                <CardHeader><CardTitle className="text-base">Audit Timeline</CardTitle></CardHeader>
+                <CardContent><TimelineTab caseId={caseId!} /></CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="documents">
+              <Card>
+                <CardHeader><CardTitle className="text-base">Document Vault</CardTitle></CardHeader>
+                <CardContent><DocumentsTab caseId={caseId!} /></CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </div>
+
+        {/* Sidebar */}
+        <div className="space-y-4">
+          {/* Parties */}
           <Card>
-            <CardHeader>
-              <CardTitle className="text-lg">Parties</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="text-sm">
-                  <p className="font-semibold">Seller</p>
-                  <p className="text-muted-foreground">You</p>
+            <CardHeader><CardTitle className="text-base">Parties</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              {txCase.parties?.map((p: any) => (
+                <div key={p.role + p.userId} className="flex items-start gap-3">
+                  <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center shrink-0">
+                    <User2 className="h-4 w-4 text-muted-foreground" />
+                  </div>
+                  <div>
+                    <p className="font-medium text-sm leading-tight">{p.name}</p>
+                    <p className="text-xs text-muted-foreground capitalize">{p.role.replace(/_/g, " ")}</p>
+                    <span className={cn(
+                      "text-xs px-1.5 py-0.5 rounded",
+                      p.status === "active" ? "bg-green-100 text-green-800" : "bg-muted text-muted-foreground"
+                    )}>{p.status}</span>
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center justify-between">
-                <div className="text-sm">
-                  <p className="font-semibold">Buyer</p>
-                  <p className="text-muted-foreground">Jane Doe</p>
-                </div>
-                <span className="text-xs bg-secondary/20 text-secondary-foreground px-2 py-1 rounded">Verified</span>
-              </div>
+              ))}
             </CardContent>
           </Card>
+
+          {/* Stage info */}
+          <Card>
+            <CardHeader><CardTitle className="text-base">Stage Progress</CardTitle></CardHeader>
+            <CardContent className="space-y-3">
+              <div className="text-sm text-muted-foreground">
+                Stage {(STAGE_IDX[txCase.stage] ?? 0) + 1} of {STAGES.length}
+              </div>
+              <div className="h-2 w-full bg-muted rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-primary rounded-full transition-all"
+                  style={{ width: `${(((STAGE_IDX[txCase.stage] ?? 0) + 1) / STAGES.length) * 100}%` }}
+                />
+              </div>
+              <ProgressStageButton caseId={caseId!} stage={txCase.stage} onDone={refresh} />
+            </CardContent>
+          </Card>
+
+          {/* Listing summary */}
+          {txCase.listing && (
+            <Card>
+              <CardHeader><CardTitle className="text-base">Property</CardTitle></CardHeader>
+              <CardContent className="space-y-2 text-sm">
+                <p className="font-semibold">{txCase.listing.suburb}, {txCase.listing.city}</p>
+                <p className="text-muted-foreground capitalize">{txCase.listing.propertyType?.replace(/_/g, " ")}</p>
+                <div className="flex gap-3 text-xs text-muted-foreground">
+                  <span>{txCase.listing.beds} bed</span>
+                  <span>{txCase.listing.baths} bath</span>
+                  <span>{txCase.listing.garages} garage</span>
+                </div>
+                <p className="font-bold text-primary">{fmt(txCase.listing.askingPrice ?? 0)}</p>
+              </CardContent>
+            </Card>
+          )}
         </div>
       </div>
     </div>
-  );
+  )
+}
+
+export default function CaseDetail() {
+  return (
+    <PrivateRoute>
+      <CaseDetailContent />
+    </PrivateRoute>
+  )
 }

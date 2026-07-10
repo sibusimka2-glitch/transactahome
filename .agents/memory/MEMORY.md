@@ -1,2 +1,4 @@
 - [TransactaHome API routing](transactahome-routing.md) — API at `/api/*` (not `/api-server`); setBaseUrl must be empty string; ZAR in cents; session tokens in DB
 - [TransactaHome seller journey](transactahome-seller-journey.md) — VisionService abstraction, feature key names, PhotoOrderInput shape, query-options pattern
+- [TransactaHome auth fix](transactahome-auth-fix.md) — login() must update both localStorage AND React token state; PrivateRoute redirect loop guard required
+- [TransactaHome stage progression](transactahome-stage-progression.md) — stage map starts at "signed"; notification type "milestone" not "case"; lane values are enum not free string

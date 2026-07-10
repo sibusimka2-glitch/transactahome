@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react"
+import { useRef, useState } from "react"
 import { Link, useParams } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
+import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import {
   useGetComplianceChecklist,
   useGetListing,
@@ -220,14 +221,10 @@ function ComplianceCard({
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-export default function ComplianceChecklist() {
+function ComplianceChecklist() {
   const { id: listingId } = useParams<{ id: string }>()
-  const { user, isAuthenticated, isLoading: isAuthLoading } = useAuth()
+  const { isAuthenticated } = useAuth()
   const queryClient = useQueryClient()
-
-  useEffect(() => {
-    if (!isAuthLoading && !isAuthenticated) window.location.href = "/login"
-  }, [isAuthenticated, isAuthLoading])
 
   const enabled = !!listingId && isAuthenticated
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -246,7 +243,7 @@ export default function ComplianceChecklist() {
     queryClient.invalidateQueries({ queryKey: ["getListing", listingId] })
   }
 
-  if (isAuthLoading || !listingId) return null
+  if (!listingId) return null
 
   const mandatory = checklist?.items.filter((i) => i.required && i.category !== "tour") ?? []
   const conditional = checklist?.items.filter((i) => !i.required && i.category === "conditional") ?? []
@@ -335,5 +332,15 @@ export default function ComplianceChecklist() {
         </section>
       )}
     </div>
+  )
+}
+
+const ComplianceInner = ComplianceChecklist
+
+export default function ComplianceChecklistPage() {
+  return (
+    <PrivateRoute>
+      <ComplianceInner />
+    </PrivateRoute>
   )
 }

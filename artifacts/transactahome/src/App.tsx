@@ -18,6 +18,9 @@ import ListingsPage from '@/pages/Listings';
 import ListingDetail from '@/pages/ListingDetail';
 import NewListing from '@/pages/listings/NewListing';
 import ManageListing from '@/pages/listings/ManageListing';
+import MakeOffer from '@/pages/listings/MakeOffer';
+import QualifyBuyer from '@/pages/listings/QualifyBuyer';
+import SignOffer from '@/pages/offers/SignOffer';
 import VerifyIdentity from '@/pages/buyer/VerifyIdentity';
 import ComplianceChecklist from '@/pages/listings/Compliance';
 
@@ -35,12 +38,17 @@ function Router() {
         <Route path="/cases" component={CasesList} />
         <Route path="/cases/:id" component={CaseDetail} />
         <Route path="/listings" component={ListingsPage} />
+        {/* Specific listing sub-routes before the catch-all :id route */}
         <Route path="/listings/new" component={NewListing} />
         <Route path="/listings/:id/manage" component={ManageListing} />
         <Route path="/listings/:id/compliance" component={ComplianceChecklist} />
+        <Route path="/listings/:id/offer" component={MakeOffer} />
+        <Route path="/listings/:id/qualify" component={QualifyBuyer} />
         <Route path="/listings/:id" component={ListingDetail} />
+        {/* Offer signing */}
+        <Route path="/offers/:id/sign" component={SignOffer} />
         <Route path="/verify-identity" component={VerifyIdentity} />
-        
+
         {/* Fallback */}
         <Route component={NotFound} />
       </Switch>

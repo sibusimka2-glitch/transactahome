@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Link, useParams, useLocation } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
+import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import {
   useGetListing,
   useGetComplianceScore,
@@ -111,16 +112,12 @@ function ComplianceSummary({
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-export default function ManageListing() {
+function ManageListingPage() {
   const { id: listingId } = useParams<{ id: string }>()
-  const { user, isAuthenticated, isLoading: isAuthLoading } = useAuth()
+  const { isAuthenticated } = useAuth()
   const [, setLocation] = useLocation()
   const queryClient = useQueryClient()
   const [transitionError, setTransitionError] = useState("")
-
-  useEffect(() => {
-    if (!isAuthLoading && !isAuthenticated) setLocation("/login")
-  }, [isAuthenticated, isAuthLoading, setLocation])
 
   const enabled = !!listingId && isAuthenticated
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -129,7 +126,7 @@ export default function ManageListing() {
   const { data: scoreData, isLoading: scoreLoading } = useGetComplianceScore(listingId ?? "", { query: { enabled } as any })
   const updateStatus = useUpdateListingStatus()
 
-  if (isAuthLoading || listingLoading) {
+  if (listingLoading) {
     return (
       <div className="container py-16 flex items-center justify-center text-muted-foreground">
         <Loader2 className="h-6 w-6 animate-spin mr-3" /> Loading…
@@ -335,5 +332,15 @@ function DetailRow({ label, value, bold }: { label: string; value: string; bold?
       <span className="text-muted-foreground">{label}</span>
       <span className={cn("font-medium text-right capitalize", bold && "text-primary font-bold")}>{value}</span>
     </div>
+  )
+}
+
+const ManageListingInner = ManageListingPage
+
+export default function ManageListing() {
+  return (
+    <PrivateRoute>
+      <ManageListingInner />
+    </PrivateRoute>
   )
 }

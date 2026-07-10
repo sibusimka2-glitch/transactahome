@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react"
 import { useLocation } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
+import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import { useCreateListing } from "@workspace/api-client-react"
 import type { ListingFeatures } from "@workspace/api-client-react"
 import { uploadListingPhoto } from "@/lib/upload-utils"
@@ -98,8 +99,8 @@ function parseZarToCents(formatted: string): number {
 
 // ─── Main component ───────────────────────────────────────────────────────────
 
-export default function NewListing() {
-  const { user, isAuthenticated, isLoading: isAuthLoading } = useAuth()
+function NewListingContent() {
+  const { user } = useAuth()
   const [, setLocation] = useLocation()
   const [step, setStep] = useState(0)
   const [data, setData] = useState<WizardData>(INITIAL)
@@ -108,11 +109,6 @@ export default function NewListing() {
   const [photoPreviews, setPhotoPreviews] = useState<{ file: File; url: string }[]>([])
 
   const createListing = useCreateListing()
-
-  useEffect(() => {
-    if (!isAuthLoading && !isAuthenticated) setLocation("/login")
-    if (user && user.role !== "seller" && user.role !== "admin") setLocation("/dashboard")
-  }, [isAuthenticated, isAuthLoading, user, setLocation])
 
   // Sync isSectionalTitle with property type
   useEffect(() => {
@@ -208,8 +204,6 @@ export default function NewListing() {
   }
 
   // ─── Render ─────────────────────────────────────────────────────────────────
-
-  if (isAuthLoading) return null
 
   return (
     <div className="container py-8 max-w-2xl">
@@ -577,5 +571,13 @@ function ReviewRow({ label, value, highlight }: { label: string; value: string; 
       <span className="text-muted-foreground shrink-0">{label}</span>
       <span className={cn("font-medium text-right", highlight && "text-primary font-bold text-base")}>{value}</span>
     </div>
+  )
+}
+
+export default function NewListing() {
+  return (
+    <PrivateRoute allowedRoles={["seller", "admin"]} wrongRoleMessage="Only sellers can create listings. Switch to a seller account or register as a seller.">
+      <NewListingContent />
+    </PrivateRoute>
   )
 }

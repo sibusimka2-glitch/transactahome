@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { useLocation } from "wouter"
+import { useLocation, useSearch } from "wouter"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useForm } from "react-hook-form"
 import { z } from "zod"
@@ -22,37 +22,42 @@ type LoginFormValues = z.infer<typeof loginSchema>
 
 export default function LoginPage() {
   const [, setLocation] = useLocation()
-  const { refetchUser } = useAuth()
+  const search = useSearch()
+  const { login } = useAuth()
   const { toast } = useToast()
   const [showPassword, setShowPassword] = useState(false)
-  
+
+  // Capture ?redirect= so the user lands where they intended after login
+  const redirectTo = new URLSearchParams(search).get("redirect") ?? null
+
   const loginMutation = useLogin()
 
   const form = useForm<LoginFormValues>({
     resolver: zodResolver(loginSchema),
-    defaultValues: {
-      email: "",
-      password: "",
-    },
+    defaultValues: { email: "", password: "" },
   })
 
   async function onSubmit(data: LoginFormValues) {
     try {
       const response = await loginMutation.mutateAsync({ data })
-      localStorage.setItem("transactahome_token", response.token)
-      refetchUser()
-      
+
+      // login() sets BOTH localStorage and React token state atomically —
+      // avoids the race where the in-page storage event doesn't fire
+      login(response.token)
+
       toast({
         title: "Welcome back",
         description: "You have successfully logged in.",
       })
-      
-      if (response.user.role === 'seller') {
-        setLocation('/dashboard')
+
+      if (redirectTo) {
+        setLocation(redirectTo)
+      } else if (response.user.role === "seller") {
+        setLocation("/dashboard")
       } else {
-        setLocation('/buyer-dashboard')
+        setLocation("/buyer-dashboard")
       }
-    } catch (error) {
+    } catch {
       toast({
         variant: "destructive",
         title: "Login failed",
@@ -65,10 +70,10 @@ export default function LoginPage() {
     <div className="container flex items-center justify-center min-h-[calc(100vh-4rem)] py-12">
       <Card className="w-full max-w-md shadow-lg border-muted">
         <CardHeader className="space-y-2 text-center pb-8">
-          <CardTitle className="text-3xl font-display font-bold tracking-tight text-primary">Sign in to your account</CardTitle>
-          <CardDescription className="text-base">
-            Welcome back to TransactaHome
-          </CardDescription>
+          <CardTitle className="text-3xl font-display font-bold tracking-tight text-primary">
+            Sign in to your account
+          </CardTitle>
+          <CardDescription className="text-base">Welcome back to TransactaHome</CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
@@ -80,6 +85,7 @@ export default function LoginPage() {
                   id="email"
                   placeholder="name@example.com"
                   className="pl-10"
+                  autoComplete="email"
                   {...form.register("email")}
                 />
               </div>
@@ -87,7 +93,7 @@ export default function LoginPage() {
                 <p className="text-sm font-medium text-destructive">{form.formState.errors.email.message}</p>
               )}
             </div>
-            
+
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <Label htmlFor="password">Password</Label>
@@ -101,6 +107,7 @@ export default function LoginPage() {
                   id="password"
                   type={showPassword ? "text" : "password"}
                   className="pl-10 pr-10"
+                  autoComplete="current-password"
                   {...form.register("password")}
                 />
                 <button
@@ -117,13 +124,13 @@ export default function LoginPage() {
               )}
             </div>
 
-            <Button 
-              type="submit" 
-              className="w-full" 
+            <Button
+              type="submit"
+              className="w-full"
               size="lg"
               disabled={loginMutation.isPending}
             >
-              {loginMutation.isPending ? "Signing in..." : "Sign in"}
+              {loginMutation.isPending ? "Signing in…" : "Sign in"}
             </Button>
           </form>
         </CardContent>

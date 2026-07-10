@@ -1,6 +1,6 @@
-import { useEffect } from "react"
-import { useLocation, Link } from "wouter"
+import { Link } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
+import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import { useGetSellerDashboard, useGetMyListings } from "@workspace/api-client-react"
 import type { Listing } from "@workspace/api-client-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -147,26 +147,16 @@ function ListingCard({ listing }: { listing: Listing }) {
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
-export default function SellerDashboard() {
-  const { user, isAuthenticated, isLoading: isAuthLoading } = useAuth()
-  const [, setLocation] = useLocation()
-
-  useEffect(() => {
-    if (!isAuthLoading && !isAuthenticated) setLocation("/login")
-    else if (user && user.role !== "seller" && user.role !== "admin") setLocation("/")
-  }, [isAuthenticated, isAuthLoading, user, setLocation])
-
-  const isSeller = isAuthenticated && user?.role === "seller"
+function SellerDashboardContent() {
+  const { user, isAuthenticated } = useAuth()
 
   // Dashboard summary (viewing requests, offers, tasks, active cases)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: dashboard, isLoading: dashLoading } = useGetSellerDashboard({ query: { enabled: isSeller } as any })
+  const { data: dashboard, isLoading: dashLoading } = useGetSellerDashboard({ query: { enabled: isAuthenticated } as any })
 
   // Full listing list with compliance scores
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: myListings = [], isLoading: listingsLoading } = useGetMyListings({ query: { enabled: isSeller } as any })
-
-  if (isAuthLoading) return null
+  const { data: myListings = [], isLoading: listingsLoading } = useGetMyListings({ query: { enabled: isAuthenticated } as any })
 
   const isLoading = dashLoading || listingsLoading
 
@@ -268,7 +258,7 @@ export default function SellerDashboard() {
                 <Card
                   key={c.id}
                   className="cursor-pointer hover:border-primary/40 transition-colors"
-                  onClick={() => setLocation(`/cases/${c.id}`)}
+                  onClick={() => { window.location.href = `/cases/${c.id}` }}
                 >
                   <CardContent className="p-4">
                     <div className="flex items-center gap-2 mb-2 flex-wrap">
@@ -329,5 +319,13 @@ export default function SellerDashboard() {
         </div>
       </div>
     </div>
+  )
+}
+
+export default function SellerDashboard() {
+  return (
+    <PrivateRoute allowedRoles={["seller", "admin"]} wrongRoleMessage="This dashboard is for sellers only.">
+      <SellerDashboardContent />
+    </PrivateRoute>
   )
 }
