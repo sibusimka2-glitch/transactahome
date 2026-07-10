@@ -57,8 +57,12 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
   const result = await Promise.all(cases.map(async c => {
     const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, c.offerId));
     const [listing] = await db.select({ suburb: listingsTable.suburb, coverPhotoUrl: listingsTable.coverPhotoUrl }).from(listingsTable).where(eq(listingsTable.id, c.listingId));
-    const pendingTasks = await db.select({ count: sql<number>`count(*)` }).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`));
     const myParty = await db.select({ role: casePartiesTable.role }).from(casePartiesTable).where(and(eq(casePartiesTable.caseId, c.id), eq(casePartiesTable.userId, req.userId!)));
+    const myRole = myParty[0]?.role ?? req.userRole ?? "";
+    // For pros, count only tasks in their lane; admins and sellers/buyers see their own lane tasks
+    const pendingTasks = req.userRole === "admin"
+      ? await db.select({ count: sql<number>`count(*)` }).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`))
+      : await db.select({ count: sql<number>`count(*)` }).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), eq(caseTasksTable.lane, myRole as any), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`));
     return {
       id: c.id,
       listingId: c.listingId,
@@ -534,7 +538,7 @@ async function createStageTasks(caseId: string, nextStage: string) {
   if (templates.length === 0) return 0;
 
   // Use raw SQL to include target_days (not in Drizzle schema)
-  const insertedIds: { id: string; title: string }[] = [];
+  const insertedIds: { id: string; title: string; lane: TaskLane }[] = [];
   for (const t of templates) {
     const id = crypto.randomUUID();
     const dueDate = t.daysUntilDue ? new Date(Date.now() + t.daysUntilDue * 86400000).toISOString() : null;
@@ -543,7 +547,7 @@ async function createStageTasks(caseId: string, nextStage: string) {
       VALUES (${id}, ${caseId}, ${t.title}, ${t.assignedRole}, ${t.lane}, ${t.description},
         'pending', '{}', ${dueDate}::timestamptz, ${t.daysUntilDue ?? null})
     `);
-    insertedIds.push({ id, title: t.title });
+    insertedIds.push({ id, title: t.title, lane: t.lane });
   }
 
   // Second pass: update dependsOn by resolving title → ID
@@ -559,6 +563,38 @@ async function createStageTasks(caseId: string, nextStage: string) {
       UPDATE case_tasks SET depends_on = ${pgArrayLiteral}::text[]
       WHERE id = ${insertedIds[i].id}
     `);
+  }
+
+  // Third pass: send task_assigned notifications to filled party slots
+  const caseParties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
+  // Build lane → userId map (only for parties with a linked user)
+  const laneUserMap: Record<string, string> = {};
+  for (const p of caseParties) {
+    if (p.userId) laneUserMap[p.role] = p.userId;
+  }
+
+  // Group tasks by lane so we send one notification per lane (covering all tasks assigned to them)
+  const laneTaskGroups: Record<string, Array<{ id: string; title: string; lane: TaskLane }>> = {};
+  for (const task of insertedIds) {
+    if (!laneTaskGroups[task.lane]) laneTaskGroups[task.lane] = [];
+    laneTaskGroups[task.lane].push(task);
+  }
+
+  for (const [lane, tasks] of Object.entries(laneTaskGroups)) {
+    const userId = laneUserMap[lane];
+    if (!userId) continue; // Unfilled party slot — skip; rely on invite-to-case flow
+
+    for (const task of tasks) {
+      const template = templates.find(t => t.title === task.title);
+      await db.insert(notificationsTable).values({
+        userId,
+        type: "task_assigned" as const,
+        title: `Action required: ${task.title}`,
+        message: template?.description ?? `You have a new task assigned to you on this case.`,
+        caseId,
+        actionUrl: `/cases/${caseId}`,
+      });
+    }
   }
 
   return templates.length;
