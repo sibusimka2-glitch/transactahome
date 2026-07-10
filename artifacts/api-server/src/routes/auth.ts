@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import bcrypt from "bcryptjs";
-import { db, usersTable, sessionsTable, otpCodesTable } from "@workspace/db";
-import { eq, and, gt, sql } from "drizzle-orm";
+import { db, usersTable, sessionsTable, otpCodesTable, casePartiesTable, caseTasksTable, notificationsTable } from "@workspace/db";
+import { eq, and, gt, sql, inArray } from "drizzle-orm";
 import { formatUser } from "../lib/format";
 import { type AuthRequest, requireAuth } from "../middlewares/auth";
 
@@ -60,7 +60,59 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
-  req.log.info({ userId: user.id }, "User registered");
+  // Link any pending invites for this email and send backfill task notifications
+  const pendingInvites = await db
+    .select()
+    .from(casePartiesTable)
+    .where(
+      and(
+        eq(casePartiesTable.email, user.email),
+        eq(casePartiesTable.status, "invited"),
+      )
+    );
+
+  for (const invite of pendingInvites) {
+    // Activate the party row
+    await db
+      .update(casePartiesTable)
+      .set({ userId: user.id, status: "active" })
+      .where(eq(casePartiesTable.id, invite.id));
+
+    // Notify about the case itself
+    await db.insert(notificationsTable).values({
+      userId: user.id,
+      type: "milestone" as const,
+      title: "You have been added to a case",
+      message: `You have been added as ${invite.role.replace(/_/g, " ")} to a property transaction case.`,
+      caseId: invite.caseId,
+      actionUrl: `/cases/${invite.caseId}`,
+    });
+
+    // Backfill any pending tasks in their lane
+    const pendingLaneTasks = await db
+      .select()
+      .from(caseTasksTable)
+      .where(
+        and(
+          eq(caseTasksTable.caseId, invite.caseId),
+          eq(caseTasksTable.lane, invite.role as any),
+          inArray(caseTasksTable.status, ["pending", "in_progress"]),
+        )
+      );
+
+    for (const task of pendingLaneTasks) {
+      await db.insert(notificationsTable).values({
+        userId: user.id,
+        type: "task_assigned" as const,
+        title: `Action required: ${task.title}`,
+        message: task.description ?? `You have a task assigned to you on this case.`,
+        caseId: invite.caseId,
+        actionUrl: `/cases/${invite.caseId}`,
+      });
+    }
+  }
+
+  req.log.info({ userId: user.id, linkedInvites: pendingInvites.length }, "User registered");
   res.status(201).json({ user: formatUser(user), token });
 });
 
