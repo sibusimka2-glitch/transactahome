@@ -1,0 +1,160 @@
+import { Router, type IRouter } from "express";
+import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable } from "@workspace/db";
+import { eq, and, sql, inArray } from "drizzle-orm";
+import { requireAuth, type AuthRequest } from "../middlewares/auth";
+
+const router: IRouter = Router();
+function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
+
+// ─── Admin-only guard ──────────────────────────────────────────────────────────
+
+function requireAdmin(req: AuthRequest, res: any, next: any) {
+  if (req.userRole !== "admin") {
+    res.status(403).json({ error: "Admin access required" });
+    return;
+  }
+  next();
+}
+
+// ─── GET /admin/cases ─────────────────────────────────────────────────────────
+// Returns all active cases with health status, overdue tasks, and responsible
+// party details — for the cross-case admin oversight view.
+
+router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  try {
+    // Fetch all active + at_risk + stalled cases
+    const allCases = qrows(await db.execute(sql`
+      SELECT c.id, c.listing_id, c.offer_id, c.status, c.stage,
+             c.health_status, c.created_at, c.updated_at,
+             l.suburb, l.cover_photo_url,
+             o.offer_price
+      FROM cases c
+      LEFT JOIN listings l ON l.id = c.listing_id
+      LEFT JOIN offers o ON o.id = c.offer_id
+      WHERE c.status = 'active'
+      ORDER BY
+        CASE c.health_status
+          WHEN 'stalled'   THEN 1
+          WHEN 'at_risk'   THEN 2
+          ELSE 3
+        END,
+        c.updated_at DESC
+    `));
+
+    if (allCases.length === 0) {
+      res.json({ cases: [], summary: { stalled: 0, at_risk: 0, on_track: 0 } });
+      return;
+    }
+
+    const caseIds = allCases.map((c: any) => c.id);
+
+    // Fetch all overdue tasks in one query
+    const now = new Date().toISOString();
+    const overdueTasks = qrows(await db.execute(sql`
+      SELECT ct.id, ct.case_id, ct.title, ct.assigned_role,
+             ct.due_date, ct.target_days,
+             EXTRACT(DAY FROM NOW() - ct.due_date)::int AS days_overdue
+      FROM case_tasks ct
+      WHERE ct.case_id = ANY(${caseIds}::text[])
+        AND ct.status IN ('pending', 'in_progress')
+        AND ct.due_date IS NOT NULL
+        AND ct.due_date < NOW()
+      ORDER BY ct.due_date ASC
+    `));
+
+    // Fetch all parties for these cases to find responsible person names
+    const allParties = qrows(await db.execute(sql`
+      SELECT cp.case_id, cp.role, cp.name, cp.email, cp.user_id
+      FROM case_parties cp
+      WHERE cp.case_id = ANY(${caseIds}::text[])
+    `));
+
+    // Pending task counts
+    const taskCounts = qrows(await db.execute(sql`
+      SELECT case_id, COUNT(*)::int AS count
+      FROM case_tasks
+      WHERE case_id = ANY(${caseIds}::text[])
+        AND status IN ('pending', 'in_progress')
+      GROUP BY case_id
+    `));
+    const taskCountMap: Record<string, number> = {};
+    for (const row of taskCounts) taskCountMap[row.case_id] = row.count;
+
+    // Group overdue tasks by case
+    const overdueByCase: Record<string, any[]> = {};
+    for (const task of overdueTasks) {
+      if (!overdueByCase[task.case_id]) overdueByCase[task.case_id] = [];
+      // Find the responsible party for this task's role
+      const responsible = allParties.find(
+        (p: any) => p.case_id === task.case_id && p.role === task.assigned_role
+      );
+      overdueByCase[task.case_id].push({
+        taskId: task.id,
+        taskTitle: task.title,
+        assignedRole: task.assigned_role,
+        dueDate: task.due_date,
+        daysOverdue: Math.max(0, Number(task.days_overdue) || 0),
+        responsiblePartyName: responsible?.name ?? null,
+        responsiblePartyEmail: responsible?.email ?? null,
+      });
+    }
+
+    const result = allCases.map((c: any) => ({
+      id: c.id,
+      listingSuburb: c.suburb ?? "Property",
+      listingCoverPhotoUrl: c.cover_photo_url ?? null,
+      offerPrice: Number(c.offer_price ?? 0),
+      status: c.status,
+      stage: c.stage,
+      healthStatus: c.health_status ?? "on_track",
+      pendingTaskCount: taskCountMap[c.id] ?? 0,
+      overdueTasks: overdueByCase[c.id] ?? [],
+      createdAt: c.created_at,
+      updatedAt: c.updated_at,
+    }));
+
+    const summary = {
+      stalled: result.filter((c: any) => c.healthStatus === "stalled").length,
+      at_risk: result.filter((c: any) => c.healthStatus === "at_risk").length,
+      on_track: result.filter((c: any) => c.healthStatus === "on_track").length,
+    };
+
+    res.json({ cases: result, summary });
+  } catch (err) {
+    console.error("Admin cases error:", err);
+    res.status(500).json({ error: "Failed to fetch admin cases" });
+  }
+});
+
+// ─── PATCH /admin/cases/:caseId/health ────────────────────────────────────────
+// Reset (or set) a case's healthStatus. Admins use this after manually
+// intervening to unblock a stalled transaction.
+
+router.patch("/admin/cases/:caseId/health", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+  const { healthStatus } = req.body;
+
+  const VALID = ["on_track", "at_risk", "stalled"];
+  if (!VALID.includes(healthStatus)) {
+    res.status(400).json({ error: `healthStatus must be one of: ${VALID.join(", ")}` });
+    return;
+  }
+
+  await db.execute(sql`
+    UPDATE cases SET health_status = ${healthStatus}, updated_at = NOW()
+    WHERE id = ${caseId}
+  `);
+
+  // Audit the reset
+  await db.insert(auditEventsTable).values({
+    caseId,
+    eventType: "admin_health_reset",
+    description: `Admin reset health status to "${healthStatus}"`,
+    milestone: false,
+    createdBy: req.userId!,
+  });
+
+  res.json({ caseId, healthStatus });
+});
+
+export default router;

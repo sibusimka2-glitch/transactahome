@@ -13,6 +13,7 @@ import dashboardRouter from "./dashboard";
 import uploadRouter from "./upload";
 import bondRouter from "./bond";
 import capabilitiesRouter from "./capabilities";
+import adminRouter from "./admin";
 
 const router: IRouter = Router();
 
@@ -30,5 +31,6 @@ router.use(marketRouter);
 router.use(dashboardRouter);
 router.use(uploadRouter);
 router.use(bondRouter);
+router.use(adminRouter);
 
 export default router;

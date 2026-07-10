@@ -13,7 +13,7 @@ import {
 import {
   Home, Menu, User, Bell, LogOut, ArrowRight, Search,
   Building2, FileText, Heart, ShieldCheck, Settings,
-  Calendar, Briefcase, LayoutDashboard, Tag, X, Sparkles, CheckCircle2,
+  Calendar, Briefcase, LayoutDashboard, Tag, X, Sparkles, CheckCircle2, ShieldAlert,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
@@ -321,6 +321,16 @@ function NavDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
             </>
           )}
 
+          {/* Admin section */}
+          {user?.role === "admin" && (
+            <>
+              <div className="pt-2 pb-1">
+                <p className="px-3 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">Admin</p>
+              </div>
+              <NavLink href="/admin/cases" icon={<ShieldAlert />} label="Case Health" onClick={close} active={location === "/admin/cases"} />
+            </>
+          )}
+
           {/* Account section */}
           {user && (
             <>
@@ -418,6 +428,17 @@ export function Navbar() {
                     <DropdownMenuItem asChild><Link href="/favorites" className="cursor-pointer">Favourites</Link></DropdownMenuItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem asChild><Link href="/profile" className="cursor-pointer">Settings</Link></DropdownMenuItem>
+                    {user?.role === "admin" && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem asChild>
+                          <Link href="/admin/cases" className="cursor-pointer flex items-center gap-2">
+                            <ShieldAlert className="h-3.5 w-3.5 text-red-500" />
+                            Case Health
+                          </Link>
+                        </DropdownMenuItem>
+                      </>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </>

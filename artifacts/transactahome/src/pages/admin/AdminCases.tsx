@@ -1,0 +1,400 @@
+import { useState, useEffect, useCallback } from "react"
+import { Link } from "wouter"
+import { useAuth } from "@/hooks/use-auth"
+import { PrivateRoute } from "@/components/auth/PrivateRoute"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { useToast } from "@/hooks/use-toast"
+import {
+  Loader2, AlertTriangle, ShieldAlert, CheckCircle2,
+  ArrowRight, Clock, RefreshCw, User,
+} from "lucide-react"
+import { cn } from "@/lib/utils"
+
+// ─── Types ────────────────────────────────────────────────────────────────────
+
+interface OverdueTask {
+  taskId: string
+  taskTitle: string
+  assignedRole: string
+  dueDate: string
+  daysOverdue: number
+  responsiblePartyName: string | null
+  responsiblePartyEmail: string | null
+}
+
+interface AdminCase {
+  id: string
+  listingSuburb: string
+  listingCoverPhotoUrl: string | null
+  offerPrice: number
+  status: string
+  stage: string
+  healthStatus: "on_track" | "at_risk" | "stalled"
+  pendingTaskCount: number
+  overdueTasks: OverdueTask[]
+  createdAt: string
+  updatedAt: string
+}
+
+interface AdminCasesData {
+  cases: AdminCase[]
+  summary: { stalled: number; at_risk: number; on_track: number }
+}
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+const STAGE_LABELS: Record<string, string> = {
+  signed: "Signed",
+  suspensive_conditions: "Suspensive Conditions",
+  bond_application: "Bond Application",
+  attorneys_appointed: "Attorneys Appointed",
+  compliance_clearances: "Compliance Clearances",
+  lodgement: "Lodgement",
+  registration: "Registration",
+  closed: "Closed",
+}
+
+const ROLE_LABELS: Record<string, string> = {
+  seller: "Seller",
+  buyer: "Buyer",
+  transfer_attorney: "Transfer Attorney",
+  bond_attorney: "Bond Attorney",
+  bond_originator: "Bond Originator",
+  admin: "Admin",
+}
+
+function fmt(cents: number) {
+  return `R ${(cents / 100).toLocaleString("en-ZA")}`
+}
+
+function StageBadge({ stage }: { stage: string }) {
+  return (
+    <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-muted text-muted-foreground">
+      {STAGE_LABELS[stage] ?? stage}
+    </span>
+  )
+}
+
+function HealthBadge({ status }: { status: string }) {
+  if (status === "stalled") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-800">
+        <ShieldAlert className="h-3 w-3" /> Stalled
+      </span>
+    )
+  }
+  if (status === "at_risk") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
+        <AlertTriangle className="h-3 w-3" /> At Risk
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800">
+      <CheckCircle2 className="h-3 w-3" /> On Track
+    </span>
+  )
+}
+
+// ─── Summary stat cards ───────────────────────────────────────────────────────
+
+function SummaryCards({ summary }: { summary: AdminCasesData["summary"] }) {
+  return (
+    <div className="grid grid-cols-3 gap-4 mb-8">
+      <Card className="border-red-200">
+        <CardContent className="pt-6">
+          <div className="text-3xl font-bold text-red-600">{summary.stalled}</div>
+          <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1">
+            <ShieldAlert className="h-3.5 w-3.5 text-red-500" /> Stalled cases
+          </p>
+        </CardContent>
+      </Card>
+      <Card className="border-amber-200">
+        <CardContent className="pt-6">
+          <div className="text-3xl font-bold text-amber-600">{summary.at_risk}</div>
+          <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1">
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-500" /> At-risk cases
+          </p>
+        </CardContent>
+      </Card>
+      <Card className="border-green-200">
+        <CardContent className="pt-6">
+          <div className="text-3xl font-bold text-green-600">{summary.on_track}</div>
+          <p className="text-sm text-muted-foreground mt-1 flex items-center gap-1">
+            <CheckCircle2 className="h-3.5 w-3.5 text-green-500" /> On-track cases
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+// ─── Overdue task detail ──────────────────────────────────────────────────────
+
+function OverdueTaskRow({ task }: { task: OverdueTask }) {
+  return (
+    <div className="flex items-start gap-2 py-1.5 border-t first:border-t-0">
+      <Clock className="h-3.5 w-3.5 text-red-500 shrink-0 mt-0.5" />
+      <div className="flex-1 min-w-0">
+        <p className="text-xs font-medium truncate">{task.taskTitle}</p>
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[10px] text-red-600 font-semibold">
+            {task.daysOverdue === 0 ? "Due today" : `${task.daysOverdue}d overdue`}
+          </span>
+          <span className="text-[10px] text-muted-foreground flex items-center gap-0.5">
+            <User className="h-2.5 w-2.5" />
+            {task.responsiblePartyName
+              ? `${task.responsiblePartyName} (${ROLE_LABELS[task.assignedRole] ?? task.assignedRole})`
+              : (ROLE_LABELS[task.assignedRole] ?? task.assignedRole) + " — not yet assigned"}
+          </span>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── Case group section ───────────────────────────────────────────────────────
+
+function CaseGroup({
+  title,
+  icon,
+  cases,
+  onResetHealth,
+  resetting,
+}: {
+  title: string
+  icon: React.ReactNode
+  cases: AdminCase[]
+  onResetHealth: (caseId: string) => void
+  resetting: string | null
+}) {
+  if (cases.length === 0) return null
+
+  return (
+    <div className="mb-8">
+      <h2 className="text-sm font-semibold text-muted-foreground uppercase tracking-wider mb-3 flex items-center gap-2">
+        {icon}
+        {title}
+        <span className="ml-1 font-bold text-foreground">{cases.length}</span>
+      </h2>
+      <div className="space-y-3">
+        {cases.map(c => (
+          <Card key={c.id} className={cn(
+            "transition-colors",
+            c.healthStatus === "stalled" && "border-red-200 bg-red-50/30",
+            c.healthStatus === "at_risk" && "border-amber-200 bg-amber-50/20",
+          )}>
+            <CardContent className="pt-4 pb-4">
+              <div className="flex items-start gap-4">
+                {/* Left: case info */}
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap mb-1">
+                    <span className="font-semibold text-sm">{c.listingSuburb}</span>
+                    <StageBadge stage={c.stage} />
+                    <HealthBadge status={c.healthStatus} />
+                  </div>
+                  <p className="text-xs text-muted-foreground mb-2">{fmt(c.offerPrice)}</p>
+
+                  {/* Overdue tasks */}
+                  {c.overdueTasks.length > 0 ? (
+                    <div className="rounded-md border bg-white/70 px-3 py-2 space-y-0">
+                      {c.overdueTasks.map(t => (
+                        <OverdueTaskRow key={t.taskId} task={t} />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground italic">
+                      No overdue tasks — health status was set by a previous escalation.
+                    </p>
+                  )}
+                </div>
+
+                {/* Right: actions */}
+                <div className="flex flex-col items-end gap-2 shrink-0">
+                  <Button variant="ghost" size="sm" asChild>
+                    <Link href={`/cases/${c.id}`}>
+                      <ArrowRight className="h-4 w-4" />
+                    </Link>
+                  </Button>
+                  {c.healthStatus !== "on_track" && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="text-xs h-7"
+                      disabled={resetting === c.id}
+                      onClick={() => onResetHealth(c.id)}
+                    >
+                      {resetting === c.id ? (
+                        <Loader2 className="h-3 w-3 animate-spin mr-1" />
+                      ) : (
+                        <RefreshCw className="h-3 w-3 mr-1" />
+                      )}
+                      Reset to on-track
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+// ─── Main page content ─────────────────────────────────────────────────────────
+
+function AdminCasesContent() {
+  const [data, setData] = useState<AdminCasesData | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [resetting, setResetting] = useState<string | null>(null)
+  const [filter, setFilter] = useState<"all" | "stalled" | "at_risk" | "on_track">("all")
+  const { toast } = useToast()
+
+  const fetchData = useCallback(async () => {
+    setLoading(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch("/api/admin/cases", {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) throw new Error(await res.text())
+      setData(await res.json())
+    } catch (err: any) {
+      toast({ title: "Failed to load cases", description: err.message, variant: "destructive" })
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { fetchData() }, [fetchData])
+
+  const handleResetHealth = async (caseId: string) => {
+    setResetting(caseId)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/admin/cases/${caseId}/health`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ healthStatus: "on_track" }),
+      })
+      if (!res.ok) throw new Error(await res.text())
+      toast({ title: "Health status reset", description: "Case marked as on-track." })
+      await fetchData()
+    } catch (err: any) {
+      toast({ title: "Reset failed", description: err.message, variant: "destructive" })
+    } finally {
+      setResetting(null)
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex justify-center py-20">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    )
+  }
+
+  if (!data) return null
+
+  const { cases, summary } = data
+
+  const filtered = filter === "all" ? cases : cases.filter(c => c.healthStatus === filter)
+  const stalled = filtered.filter(c => c.healthStatus === "stalled")
+  const atRisk = filtered.filter(c => c.healthStatus === "at_risk")
+  const onTrack = filtered.filter(c => c.healthStatus === "on_track")
+
+  return (
+    <div className="container py-8 max-w-4xl">
+      {/* Header */}
+      <div className="mb-8">
+        <div className="flex items-center gap-2 mb-1">
+          <ShieldAlert className="h-5 w-5 text-red-600" />
+          <span className="text-sm font-medium text-red-600">Admin</span>
+        </div>
+        <h1 className="text-3xl font-display font-bold">Case Health Overview</h1>
+        <p className="text-muted-foreground mt-1">
+          Monitor stalled and at-risk transactions across all active cases.
+        </p>
+      </div>
+
+      {/* Summary cards */}
+      <SummaryCards summary={summary} />
+
+      {/* Filter tabs */}
+      <div className="flex gap-2 mb-6 flex-wrap">
+        {(["all", "stalled", "at_risk", "on_track"] as const).map(f => (
+          <button
+            key={f}
+            onClick={() => setFilter(f)}
+            className={cn(
+              "px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors",
+              filter === f
+                ? "bg-primary text-primary-foreground border-primary"
+                : "bg-background border-border text-muted-foreground hover:border-primary"
+            )}
+          >
+            {f === "all" ? "All cases" : f === "at_risk" ? "At Risk" : f === "on_track" ? "On Track" : "Stalled"}
+            {" "}
+            <span className={cn("opacity-70", filter === f && "opacity-100")}>
+              ({f === "all" ? cases.length : cases.filter(c => c.healthStatus === f).length})
+            </span>
+          </button>
+        ))}
+        <Button
+          variant="outline"
+          size="sm"
+          className="ml-auto h-7 text-xs"
+          onClick={fetchData}
+          disabled={loading}
+        >
+          <RefreshCw className={cn("h-3 w-3 mr-1", loading && "animate-spin")} />
+          Refresh
+        </Button>
+      </div>
+
+      {/* Case groups */}
+      {filtered.length === 0 ? (
+        <div className="text-center py-16 text-muted-foreground">
+          <CheckCircle2 className="h-12 w-12 mx-auto mb-3 opacity-30" />
+          <p className="text-sm">No cases in this category.</p>
+        </div>
+      ) : (
+        <>
+          <CaseGroup
+            title="Stalled"
+            icon={<ShieldAlert className="h-4 w-4 text-red-500" />}
+            cases={stalled}
+            onResetHealth={handleResetHealth}
+            resetting={resetting}
+          />
+          <CaseGroup
+            title="At Risk"
+            icon={<AlertTriangle className="h-4 w-4 text-amber-500" />}
+            cases={atRisk}
+            onResetHealth={handleResetHealth}
+            resetting={resetting}
+          />
+          <CaseGroup
+            title="On Track"
+            icon={<CheckCircle2 className="h-4 w-4 text-green-500" />}
+            cases={onTrack}
+            onResetHealth={handleResetHealth}
+            resetting={resetting}
+          />
+        </>
+      )}
+    </div>
+  )
+}
+
+export default function AdminCases() {
+  return (
+    <PrivateRoute allowedRoles={["admin"]} wrongRoleMessage="This page is for admins only.">
+      <AdminCasesContent />
+    </PrivateRoute>
+  )
+}

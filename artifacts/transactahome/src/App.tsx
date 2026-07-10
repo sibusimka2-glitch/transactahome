@@ -29,6 +29,7 @@ import FavoritesPage from '@/pages/Favorites';
 import ViewingsPage from '@/pages/Viewings';
 import MyOffersPage from '@/pages/MyOffers';
 import ProfilePage from '@/pages/Profile';
+import AdminCases from '@/pages/admin/AdminCases';
 
 const queryClient = new QueryClient();
 
@@ -66,6 +67,7 @@ function Router() {
         <Route path="/viewings" component={ViewingsPage} />
         <Route path="/offers" component={MyOffersPage} />
         <Route path="/profile" component={ProfilePage} />
+        <Route path="/admin/cases" component={AdminCases} />
 
         {/* Fallback */}
         <Route component={NotFound} />
