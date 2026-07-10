@@ -16,6 +16,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useToast } from "@/hooks/use-toast"
 import {
   Loader2, ChevronLeft, CheckCircle2, Clock, Home, Upload, FileText, User2,
@@ -533,6 +534,27 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
 
 // ─── Task lane ────────────────────────────────────────────────────────────────
 
+/** Topological sort: tasks with no pending dependencies come first within each lane. */
+function sortTasksByDependency(tasks: any[]): any[] {
+  const byId = new Map(tasks.map(t => [t.id, t]))
+  const visited = new Set<string>()
+  const result: any[] = []
+
+  function visit(t: any) {
+    if (visited.has(t.id)) return
+    visited.add(t.id)
+    // Visit dependencies first
+    for (const depId of (t.dependsOn ?? [])) {
+      const dep = byId.get(depId)
+      if (dep) visit(dep)
+    }
+    result.push(t)
+  }
+
+  for (const t of tasks) visit(t)
+  return result
+}
+
 function TasksTab({ caseId, myRole }: { caseId: string; myRole: string }) {
   const { data: tasks = [], isLoading, refetch } = useGetCaseTasks(caseId, { query: { enabled: !!caseId } as any })
   const updateTask = useUpdateCaseTask()
@@ -553,80 +575,108 @@ function TasksTab({ caseId, myRole }: { caseId: string; myRole: string }) {
   if (isLoading) return <div className="py-8 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
 
   const myTasks = tasks.filter(t => t.assignedRole === myRole || t.assignedRole === "both")
-  const otherTasks = tasks.filter(t => t.assignedRole !== myRole && t.assignedRole !== "both")
-  const displayed = showAll ? tasks : myTasks
+  const displayed = sortTasksByDependency(showAll ? tasks : myTasks)
 
-  const statusIcon = (status: string) => {
-    if (status === "completed") return <CheckCircle2 className="h-5 w-5 text-primary shrink-0" />
-    if (status === "blocked") return <Lock className="h-5 w-5 text-muted-foreground shrink-0" />
+  const statusIcon = (t: any) => {
+    if (t.status === "completed") return <CheckCircle2 className="h-5 w-5 text-primary shrink-0" />
+    if (t.isBlocked && t.status !== "completed") return <Lock className="h-5 w-5 text-muted-foreground/60 shrink-0" />
     return <Clock className="h-5 w-5 text-amber-500 shrink-0" />
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <p className="text-sm text-muted-foreground">
-          {myTasks.filter(t => t.status !== "completed").length} task{myTasks.filter(t => t.status !== "completed").length !== 1 ? "s" : ""} pending for you
-        </p>
-        <Button size="sm" variant="ghost" onClick={() => setShowAll(v => !v)}>
-          {showAll ? "My tasks only" : `Show all ${tasks.length}`}
-        </Button>
-      </div>
+    <TooltipProvider>
+      <div className="space-y-4">
+        <div className="flex items-center justify-between">
+          <p className="text-sm text-muted-foreground">
+            {myTasks.filter(t => t.status !== "completed" && !t.isBlocked).length} task{myTasks.filter(t => t.status !== "completed" && !t.isBlocked).length !== 1 ? "s" : ""} ready for you
+            {myTasks.filter(t => t.isBlocked && t.status !== "completed").length > 0 && (
+              <span className="ml-2 text-muted-foreground/70">
+                · {myTasks.filter(t => t.isBlocked && t.status !== "completed").length} waiting on prerequisite{myTasks.filter(t => t.isBlocked && t.status !== "completed").length !== 1 ? "s" : ""}
+              </span>
+            )}
+          </p>
+          <Button size="sm" variant="ghost" onClick={() => setShowAll(v => !v)}>
+            {showAll ? "My tasks only" : `Show all ${tasks.length}`}
+          </Button>
+        </div>
 
-      {displayed.length === 0 ? (
-        <div className="text-center py-10 text-muted-foreground">
-          <CheckSquare className="h-10 w-10 mx-auto mb-2 opacity-30" />
-          <p className="text-sm">No tasks yet for this stage.</p>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {displayed.map(t => {
-            const isBlocked = t.isBlocked && t.status !== "completed"
-            const isMine = t.assignedRole === myRole || t.assignedRole === "both"
-            return (
-              <div key={t.id} className={cn(
-                "flex items-start gap-3 p-4 rounded-lg border",
-                t.status === "completed" && "opacity-60 bg-muted/30",
-                isBlocked && "border-dashed",
-                !isMine && "bg-muted/20"
-              )}>
-                {statusIcon(t.status)}
-                <div className="flex-1 min-w-0">
-                  <p className={cn("font-medium text-sm", t.status === "completed" && "line-through text-muted-foreground")}>
-                    {t.title}
-                  </p>
-                  {t.description && <p className="text-xs text-muted-foreground mt-0.5">{t.description}</p>}
-                {(t as any).notes && <p className="text-xs mt-1 bg-muted/60 px-2 py-1 rounded text-foreground italic">{(t as any).notes}</p>}
-                  <div className="flex items-center gap-3 mt-1.5">
-                    <span className="text-xs text-muted-foreground capitalize">{t.assignedRole?.replace(/_/g, " ")}</span>
-                    {t.dueDate && (
-                      <span className="text-xs text-muted-foreground">
-                        Due {new Date(t.dueDate).toLocaleDateString("en-ZA")}
-                      </span>
-                    )}
-                    {isBlocked && (
-                      <span className="text-xs text-amber-700 flex items-center gap-1">
-                        <ZapOff className="h-3 w-3" />Blocked
-                      </span>
-                    )}
+        {displayed.length === 0 ? (
+          <div className="text-center py-10 text-muted-foreground">
+            <CheckSquare className="h-10 w-10 mx-auto mb-2 opacity-30" />
+            <p className="text-sm">No tasks yet for this stage.</p>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {displayed.map(t => {
+              const isBlocked = t.isBlocked && t.status !== "completed"
+              const isMine = t.assignedRole === myRole || t.assignedRole === "both"
+              const blockedReason: string = (t as any).blockedReason ?? "Complete prerequisite tasks first"
+              return (
+                <div key={t.id} className={cn(
+                  "flex items-start gap-3 p-4 rounded-lg border transition-opacity",
+                  t.status === "completed" && "opacity-60 bg-muted/30",
+                  isBlocked && "opacity-50 border-dashed bg-muted/10",
+                  !isBlocked && t.status !== "completed" && isMine && "border-primary/20",
+                  !isMine && !isBlocked && t.status !== "completed" && "bg-muted/20"
+                )}>
+                  {statusIcon(t)}
+                  <div className="flex-1 min-w-0">
+                    <p className={cn(
+                      "font-medium text-sm",
+                      t.status === "completed" && "line-through text-muted-foreground",
+                      isBlocked && "text-muted-foreground"
+                    )}>
+                      {t.title}
+                    </p>
+                    {t.description && <p className="text-xs text-muted-foreground mt-0.5">{t.description}</p>}
+                    {(t as any).notes && <p className="text-xs mt-1 bg-muted/60 px-2 py-1 rounded text-foreground italic">{(t as any).notes}</p>}
+                    <div className="flex flex-wrap items-center gap-3 mt-1.5">
+                      <span className="text-xs text-muted-foreground capitalize">{t.assignedRole?.replace(/_/g, " ")}</span>
+                      {t.dueDate && (
+                        <span className="text-xs text-muted-foreground">
+                          Due {new Date(t.dueDate).toLocaleDateString("en-ZA")}
+                        </span>
+                      )}
+                      {isBlocked && (
+                        <span className="text-xs text-muted-foreground flex items-center gap-1">
+                          <Lock className="h-3 w-3" />
+                          {blockedReason}
+                        </span>
+                      )}
+                    </div>
                   </div>
+                  {isMine && t.status !== "completed" && (
+                    isBlocked ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="shrink-0">
+                            <Button size="sm" variant="outline" className="shrink-0 opacity-50 cursor-not-allowed" disabled>
+                              <Lock className="h-3 w-3 mr-1" />Complete
+                            </Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="left" className="max-w-[220px] text-center">
+                          {blockedReason}
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : (
+                      <Button
+                        size="sm" variant="outline"
+                        className="shrink-0"
+                        disabled={completing === t.id}
+                        onClick={() => complete(t.id)}
+                      >
+                        {completing === t.id ? <Loader2 className="h-3 w-3 animate-spin" /> : "Complete"}
+                      </Button>
+                    )
+                  )}
                 </div>
-                {isMine && t.status !== "completed" && !isBlocked && (
-                  <Button
-                    size="sm" variant="outline"
-                    className="shrink-0"
-                    disabled={completing === t.id}
-                    onClick={() => complete(t.id)}
-                  >
-                    {completing === t.id ? <Loader2 className="h-3 w-3 animate-spin" /> : "Complete"}
-                  </Button>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      )}
-    </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </TooltipProvider>
   )
 }
 
