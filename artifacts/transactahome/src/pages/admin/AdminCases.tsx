@@ -6,8 +6,17 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useToast } from "@/hooks/use-toast"
 import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
   Loader2, AlertTriangle, ShieldAlert, CheckCircle2,
-  ArrowRight, Clock, RefreshCw, User, UserX,
+  ArrowRight, Clock, RefreshCw, User, UserX, UserPlus,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -168,7 +177,115 @@ const MISSING_ROLE_LABELS: Record<string, string> = {
   bond_attorney: "Bond Attorney",
 }
 
-function UnassignedProsSection({ cases }: { cases: AdminCase[] }) {
+// Dialog that lets an admin invite a professional for a specific role on a case.
+function InvitePartyDialog({
+  caseId,
+  role,
+  onSuccess,
+}: {
+  caseId: string
+  role: string
+  onSuccess: () => void
+}) {
+  const { toast } = useToast()
+  const [open, setOpen] = useState(false)
+  const [name, setName] = useState("")
+  const [email, setEmail] = useState("")
+  const [submitting, setSubmitting] = useState(false)
+
+  async function handleInvite() {
+    if (!email.trim()) {
+      toast({ variant: "destructive", title: "Email is required" })
+      return
+    }
+    setSubmitting(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/cases/${caseId}/parties`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ email: email.trim(), role, name: name.trim() || undefined }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "Failed to invite professional")
+      toast({ title: "Professional invited", description: data.message })
+      setOpen(false)
+      setName("")
+      setEmail("")
+      onSuccess()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Invite failed", description: err.message })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const roleLabel = MISSING_ROLE_LABELS[role] ?? role
+
+  return (
+    <>
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-7 text-xs border-orange-300 text-orange-700 hover:bg-orange-50"
+        onClick={() => setOpen(true)}
+      >
+        <UserPlus className="h-3 w-3 mr-1" />
+        Invite {roleLabel}
+      </Button>
+
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Invite {roleLabel}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="invite-name">Full name <span className="text-muted-foreground font-normal">(optional)</span></Label>
+              <Input
+                id="invite-name"
+                placeholder="Jane Smith"
+                value={name}
+                onChange={e => setName(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="invite-email">Email address</Label>
+              <Input
+                id="invite-email"
+                type="email"
+                placeholder="attorney@lawfirm.co.za"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                onKeyDown={e => e.key === "Enter" && handleInvite()}
+              />
+              <p className="text-xs text-muted-foreground">
+                If they are already registered, they will be added immediately. Otherwise an invitation placeholder is created.
+              </p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)} disabled={submitting}>
+              Cancel
+            </Button>
+            <Button onClick={handleInvite} disabled={submitting}>
+              {submitting ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <UserPlus className="h-4 w-4 mr-1" />}
+              Invite
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+function UnassignedProsSection({
+  cases,
+  onInviteSuccess,
+}: {
+  cases: AdminCase[]
+  onInviteSuccess: () => void
+}) {
   const unassigned = cases.filter(c => c.unassignedPros)
   if (unassigned.length === 0) return null
 
@@ -195,13 +312,20 @@ function UnassignedProsSection({ cases }: { cases: AdminCase[] }) {
                   <p className="text-xs text-muted-foreground mb-2">
                     {fmt(c.offerPrice)} · Opened {daysSince(c.createdAt)}d ago
                   </p>
-                  <div className="rounded-md border border-orange-200 bg-white/70 px-3 py-2 space-y-1">
+                  <div className="rounded-md border border-orange-200 bg-white/70 px-3 py-2 space-y-2">
                     {c.missingRoles.map(role => (
-                      <div key={role} className="flex items-center gap-2 text-xs">
-                        <User className="h-3 w-3 text-orange-500 shrink-0" />
-                        <span className="text-orange-700 font-medium">
-                          {MISSING_ROLE_LABELS[role] ?? role} not yet assigned
-                        </span>
+                      <div key={role} className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs">
+                          <User className="h-3 w-3 text-orange-500 shrink-0" />
+                          <span className="text-orange-700 font-medium">
+                            {MISSING_ROLE_LABELS[role] ?? role} not yet assigned
+                          </span>
+                        </div>
+                        <InvitePartyDialog
+                          caseId={c.id}
+                          role={role}
+                          onSuccess={onInviteSuccess}
+                        />
                       </div>
                     ))}
                   </div>
@@ -481,7 +605,7 @@ function AdminCasesContent() {
       </div>
 
       {/* Unassigned professionals section — always shown regardless of filter */}
-      <UnassignedProsSection cases={cases} />
+      <UnassignedProsSection cases={cases} onInviteSuccess={fetchData} />
 
       {/* Case groups */}
       {filtered.length === 0 ? (
