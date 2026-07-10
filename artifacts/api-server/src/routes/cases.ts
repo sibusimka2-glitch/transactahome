@@ -39,7 +39,7 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
     isBlocked,
     blockedReason: isBlocked ? "Waiting for prerequisite tasks to be completed" : null,
     createdAt: t.createdAt.toISOString(),
-    targetDays: (t as any).targetDays ?? (t as any).target_days ?? null,
+    targetDays: t.targetDays ?? null,
   };
 }
 
@@ -74,8 +74,8 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
       offerPrice: offer?.offerPrice ?? 0,
       myRole: myParty[0]?.role ?? req.userRole ?? "buyer",
       pendingTaskCount: Number(pendingTasks[0]?.count ?? 0),
-      bondApplicationStatus: (c as any).bondApplicationStatus ?? "not_started",
-      healthStatus: (c as any).healthStatus ?? (c as any).health_status ?? "on_track",
+      bondApplicationStatus: c.bondApplicationStatus,
+      healthStatus: c.healthStatus,
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
     };
@@ -116,9 +116,9 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
     currentOffer: offer ? formatOfferFull(offer) : null,
     status: txCase.status,
     stage: txCase.stage,
-    bondApplicationStatus: (txCase as any).bondApplicationStatus ?? "not_started",
-    healthStatus: (txCase as any).healthStatus ?? (txCase as any).health_status ?? "on_track",
-    suspensiveDeadline: (txCase as any).suspensiveDeadline ?? (txCase as any).suspensive_deadline ?? null,
+    bondApplicationStatus: txCase.bondApplicationStatus,
+    healthStatus: txCase.healthStatus,
+    suspensiveDeadline: txCase.suspensiveDeadline ?? null,
     parties: parties.map(p => ({
       role: p.role, userId: p.userId ?? null, name: p.name,
       email: p.email ?? null, status: p.status,

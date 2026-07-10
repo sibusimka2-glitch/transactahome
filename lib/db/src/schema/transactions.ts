@@ -91,6 +91,8 @@ export const caseTasksTable = pgTable("case_tasks", {
   completedAt: timestamp("completed_at", { withTimezone: true }),
   dependsOn: text("depends_on").array().default([]),
   notes: text("notes"),
+  // Extra column added via ensure-tables.ts — included here so db.select() returns it
+  targetDays: integer("target_days"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });

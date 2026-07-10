@@ -3,6 +3,12 @@
  * Creates any tables that are not part of the Drizzle schema but are used via
  * raw SQL in the API (bond marketplace, clearance requests).
  * Safe to run on every startup — uses CREATE TABLE IF NOT EXISTS.
+ *
+ * IMPORTANT: Every column added here via ALTER TABLE that is also read by
+ * API routes using db.select() MUST be declared in the corresponding Drizzle
+ * table schema (lib/db/src/schema/transactions.ts). Drizzle's db.select()
+ * only fetches schema-declared columns — columns missing from the schema are
+ * silently dropped, causing reads to fall through to hardcoded defaults.
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
