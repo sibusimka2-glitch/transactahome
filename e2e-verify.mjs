@@ -834,6 +834,143 @@ async function runPathE() {
   console.log(`\n✅ PATH E complete — caseId: ${caseId}`);
 }
 
+async function runPathF() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH F — All Decline → Revise & Resubmit");
+  console.log("═══════════════════════════════════════");
+  console.log("Verifies: after all lenders decline, buyer can POST /bond/apply again (202, not 409)");
+
+  // Register fresh buyer
+  const buyer = await registerFreshBuyer("f1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  // Get a live listing owned by Thabo
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) { check("Live listing for Path F", false, "no live listings"); return; }
+  const listingId = listing.id;
+  console.log(`   Using listing: ${listingId} (${listing.suburb})`);
+
+  // Submit offer → seller accepts → both sign
+  console.log("\n📋 Submit offer, accept, sign OTP (F)…");
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "bond",
+    bondAmount: Math.round(listing.askingPrice * 0.9),
+    occupationDate: "2026-10-01",
+    has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (F)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+  if (!offerId) { check("offerId present (F)", false, JSON.stringify(offerRes.data)); return; }
+
+  await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer-f.pdf" }, buyer.token);
+  const sellerSign = await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/seller-f.pdf" }, SELLER_TOKEN);
+  check("Both sign (F)", sellerSign.status === 200, JSON.stringify(sellerSign.data));
+  const caseId = sellerSign.data?.caseId;
+  check("caseId from sign (F)", !!caseId, JSON.stringify(sellerSign.data));
+  if (!caseId) return;
+
+  // Progress: signed → suspensive_conditions → bond_application
+  const pF1 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("signed→suspensive (F)", pF1.data?.stage === "suspensive_conditions", `got ${pF1.data?.stage}`);
+  const pF2 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Stage = bond_application (F)", pF2.data?.stage === "bond_application", `got ${pF2.data?.stage}`);
+
+  // First application — low income so all lenders decline
+  console.log("\n📋 Submit first bond application (low income → all decline)…");
+  const bond1Res = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 100000,   // R1,000/month — will be declined by every lender
+    expensesMonthly: 90000,
+    employmentType: "self_employed",
+    employmentDurationMonths: 1,
+    termMonths: 240,
+  }, buyer.token);
+  check("POST /bond/apply first attempt 202 (F)", bond1Res.status === 202, JSON.stringify(bond1Res.data));
+  const firstApplicationId = bond1Res.data?.applicationId;
+  check("firstApplicationId returned (F)", !!firstApplicationId, JSON.stringify(bond1Res.data));
+
+  // Poll until all lender responses arrive and application status = 'declined'
+  console.log("   ⏳ Polling for all-decline result…");
+  const allDeclined = await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    const received = s.data?.offers?.length ?? 0;
+    const appStatus = s.data?.application?.status;
+    return total > 0 && received >= total && appStatus === "declined";
+  }, 15000, 500);
+  check("All lenders declined and application status = 'declined' (F)", allDeclined,
+    "Timed out waiting for declined status");
+
+  // Verify the bond status endpoint agrees
+  const bondStatus1 = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  check("GET /bond after decline 200 (F)", bondStatus1.status === 200);
+  const declinedOffers = (bondStatus1.data?.offers ?? []).filter(o => o.status === "declined");
+  check("All lender offers are declined (F)",
+    declinedOffers.length === bondStatus1.data?.totalLenders,
+    `declined: ${declinedOffers.length}/${bondStatus1.data?.totalLenders}`);
+  check("Application status = declined (F)",
+    bondStatus1.data?.application?.status === "declined",
+    `got ${bondStatus1.data?.application?.status}`);
+
+  // ── Core of Path F: Revise & Resubmit ─────────────────────────────────────
+  console.log("\n📋 Revise & Resubmit — POST second /bond/apply (should be 202, not 409)…");
+  const bond2Res = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 8500000,   // R85,000/month — qualifies comfortably this time
+    expensesMonthly: 2000000,
+    employmentType: "employed",
+    employmentDurationMonths: 60,
+    termMonths: 240,
+  }, buyer.token);
+  check("POST /bond/apply second attempt 202 (F) — not 409",
+    bond2Res.status === 202,
+    `got ${bond2Res.status}: ${JSON.stringify(bond2Res.data)}`);
+  const secondApplicationId = bond2Res.data?.applicationId;
+  check("New applicationId returned (F)", !!secondApplicationId, JSON.stringify(bond2Res.data));
+  check("New applicationId differs from first (F)",
+    !!secondApplicationId && secondApplicationId !== firstApplicationId,
+    `first=${firstApplicationId}, second=${secondApplicationId}`);
+  check("lenderCount > 0 on resubmission (F)",
+    (bond2Res.data?.lenderCount ?? 0) > 0,
+    `lenderCount=${bond2Res.data?.lenderCount}`);
+
+  // Poll until second fan-out completes
+  console.log("   ⏳ Polling for second-round lender responses…");
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    // After resubmit the GET /bond endpoint returns the latest application's offers
+    return total > 0 && (s.data?.offers?.length ?? 0) >= total;
+  }, 15000, 500);
+
+  // Verify new application's offers are visible and at least one approved
+  const bondStatus2 = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  check("GET /bond after resubmit 200 (F)", bondStatus2.status === 200);
+  check("Latest application id matches second submission (F)",
+    bondStatus2.data?.application?.id === secondApplicationId,
+    `got ${bondStatus2.data?.application?.id}`);
+  const resubmitOffers = bondStatus2.data?.offers ?? [];
+  check("Lender offers populated after resubmit (F)", resubmitOffers.length > 0,
+    `got ${resubmitOffers.length} offers`);
+  const approvedAfterResubmit = resubmitOffers.filter(o => o.status === "approved_in_principle");
+  check("At least one approved offer after resubmit (F)", approvedAfterResubmit.length > 0,
+    `approved: ${approvedAfterResubmit.length}/${resubmitOffers.length}`);
+  check("recommendedId set after resubmit (F)", !!bondStatus2.data?.recommendedId);
+
+  console.log(`\n✅ PATH F complete — caseId: ${caseId}`);
+}
+
 // Main
 console.log("🏠 TransactaHome E2E Demo Verification");
 console.log("========================================\n");
@@ -866,6 +1003,7 @@ try {
   await runPathC();
   await runPathD();
   await runPathE();
+  await runPathF();
 } catch (err) {
   console.error("Unexpected top-level error:", err);
   failed++;
