@@ -20,6 +20,8 @@ import type {
 } from '@tanstack/react-query';
 
 import type {
+  AddCapability200,
+  AddCapabilityBody,
   AuthSession,
   BuyerDashboard,
   CaseDetail,
@@ -36,6 +38,7 @@ import type {
   ComplianceScore,
   ErrorResponse,
   FavoriteInput,
+  GetCapabilities200,
   GetNotificationsParams,
   HealthStatus,
   IdentityDocumentInput,
@@ -682,6 +685,154 @@ export const useAcceptPopia = <TError = ErrorType<unknown>,
         TContext
       > => {
       return useMutation(getAcceptPopiaMutationOptions(options));
+    }
+
+export const getGetCapabilitiesUrl = () => {
+
+
+
+
+  return `/api/users/me/capabilities`
+}
+
+/**
+ * @summary Get the current user's capability set
+ */
+export const getCapabilities = async ( options?: RequestInit): Promise<GetCapabilities200> => {
+
+  return customFetch<GetCapabilities200>(getGetCapabilitiesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetCapabilitiesQueryKey = () => {
+    return [
+    `/api/users/me/capabilities`
+    ] as const;
+    }
+
+
+export const getGetCapabilitiesQueryOptions = <TData = Awaited<ReturnType<typeof getCapabilities>>, TError = ErrorType<void>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCapabilities>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetCapabilitiesQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getCapabilities>>> = ({ signal }) => getCapabilities({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getCapabilities>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetCapabilitiesQueryResult = NonNullable<Awaited<ReturnType<typeof getCapabilities>>>
+export type GetCapabilitiesQueryError = ErrorType<void>
+
+
+/**
+ * @summary Get the current user's capability set
+ */
+
+export function useGetCapabilities<TData = Awaited<ReturnType<typeof getCapabilities>>, TError = ErrorType<void>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getCapabilities>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetCapabilitiesQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getAddCapabilityUrl = () => {
+
+
+
+
+  return `/api/users/me/capabilities`
+}
+
+/**
+ * @summary Add a capability to the current user's account
+ */
+export const addCapability = async (addCapabilityBody: AddCapabilityBody, options?: RequestInit): Promise<AddCapability200> => {
+
+  return customFetch<AddCapability200>(getAddCapabilityUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(addCapabilityBody)
+  }
+);}
+
+
+
+
+
+export const getAddCapabilityMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addCapability>>, TError,{data: BodyType<AddCapabilityBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addCapability>>, TError,{data: BodyType<AddCapabilityBody>}, TContext> => {
+
+const mutationKey = ['addCapability'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addCapability>>, {data: BodyType<AddCapabilityBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  addCapability(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AddCapabilityMutationResult = NonNullable<Awaited<ReturnType<typeof addCapability>>>
+    export type AddCapabilityMutationBody = BodyType<AddCapabilityBody>
+    export type AddCapabilityMutationError = ErrorType<void>
+
+    /**
+ * @summary Add a capability to the current user's account
+ */
+export const useAddCapability = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addCapability>>, TError,{data: BodyType<AddCapabilityBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof addCapability>>,
+        TError,
+        {data: BodyType<AddCapabilityBody>},
+        TContext
+      > => {
+      return useMutation(getAddCapabilityMutationOptions(options));
     }
 
 export const getUpdateProfileUrl = () => {

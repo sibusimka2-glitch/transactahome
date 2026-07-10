@@ -6,6 +6,9 @@
  * OpenAPI spec version: 0.1.0
  */
 
+export * from './addCapability200';
+export * from './addCapabilityBody';
+export * from './addCapabilityBodyCapability';
 export * from './authSession';
 export * from './buyerDashboard';
 export * from './caseDetail';
@@ -34,6 +37,7 @@ export * from './complianceItemUpdateStatus';
 export * from './complianceScore';
 export * from './errorResponse';
 export * from './favoriteInput';
+export * from './getCapabilities200';
 export * from './getNotificationsParams';
 export * from './healthStatus';
 export * from './identityDocumentInput';
@@ -74,7 +78,6 @@ export * from './profileUpdate';
 export * from './proofOfFundsInput';
 export * from './proofOfFundsInputDocumentType';
 export * from './registerInput';
-export * from './registerInputRole';
 export * from './savedSearch';
 export * from './savedSearchInput';
 export * from './searchListingsParams';

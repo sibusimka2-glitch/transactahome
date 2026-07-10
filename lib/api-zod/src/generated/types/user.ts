@@ -15,6 +15,8 @@ export interface User {
   /** @nullable */
   phone?: string | null;
   role: UserRole;
+  /** Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator. */
+  capabilities: string[];
   /** 0=public, 1=identity verified, 2=proof of funds verified */
   verificationTier: number;
   emailVerified: boolean;

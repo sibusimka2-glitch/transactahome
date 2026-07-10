@@ -3,14 +3,28 @@ import { useAuth } from "./use-auth"
 
 export type AppMode = "buying" | "selling" | "professional"
 
-const PROFESSIONAL_ROLES = new Set(["transfer_attorney", "bond_attorney", "bond_originator", "admin"])
+const PROFESSIONAL_CAPS = new Set(["transfer_attorney", "bond_attorney", "bond_originator"])
 const STORAGE_KEY = "transactahome_mode"
+
+/** Helper: derive the available modes from a capabilities array */
+export function modesFromCapabilities(capabilities: string[]): AppMode[] {
+  const modes: AppMode[] = ["buying"]
+  if (capabilities.includes("seller")) modes.push("selling")
+  if (PROFESSIONAL_CAPS.size > 0 && capabilities.some(c => PROFESSIONAL_CAPS.has(c))) modes.push("professional")
+  return modes
+}
 
 interface ModeContextType {
   mode: AppMode
   setMode: (m: AppMode) => void
+  /** The user has at least one professional capability */
   isProfessional: boolean
+  /** The user has the seller capability */
+  hasSeller: boolean
+  /** Convenience: non-professional logged-in user (buyer/seller individual) */
   isIndividual: boolean
+  /** Available modes based on capabilities */
+  availableModes: AppMode[]
   hasStoredPreference: boolean
 }
 
@@ -18,16 +32,25 @@ const ModeContext = createContext<ModeContextType>({
   mode: "buying",
   setMode: () => {},
   isProfessional: false,
+  hasSeller: false,
   isIndividual: false,
+  availableModes: ["buying"],
   hasStoredPreference: false,
 })
 
-function resolveInitialMode(userRole?: string): { mode: AppMode; stored: boolean } {
-  if (userRole && PROFESSIONAL_ROLES.has(userRole)) {
+function resolveInitialMode(
+  capabilities: string[],
+): { mode: AppMode; stored: boolean } {
+  // Professional-only accounts default to professional mode
+  const hasPro = capabilities.some(c => PROFESSIONAL_CAPS.has(c))
+  const hasNonPro = capabilities.includes("buyer") || capabilities.includes("seller")
+  if (hasPro && !hasNonPro) {
     return { mode: "professional", stored: true }
   }
-  const stored = localStorage.getItem(STORAGE_KEY)
-  if (stored === "buying" || stored === "selling") {
+  // Try stored preference
+  const stored = localStorage.getItem(STORAGE_KEY) as AppMode | null
+  const available = modesFromCapabilities(capabilities)
+  if (stored && available.includes(stored)) {
     return { mode: stored, stored: true }
   }
   return { mode: "buying", stored: false }
@@ -36,34 +59,46 @@ function resolveInitialMode(userRole?: string): { mode: AppMode; stored: boolean
 export function ModeProvider({ children }: { children: React.ReactNode }) {
   const { user } = useAuth()
 
-  const isProfessional = !!user && PROFESSIONAL_ROLES.has(user.role)
-  // Individual = any non-professional logged-in user (includes legacy "buyer"/"seller" roles)
-  const isIndividual = !!user && !PROFESSIONAL_ROLES.has(user.role)
+  const capabilities: string[] = user?.capabilities ?? ["buyer"]
+  const isProfessional = capabilities.some(c => PROFESSIONAL_CAPS.has(c))
+  const hasSeller = capabilities.includes("seller")
+  const isIndividual = !!user && !isProfessional
+  const availableModes = user ? modesFromCapabilities(capabilities) : ["buying" as AppMode]
 
   const [mode, setModeState] = useState<AppMode>("buying")
   const [hasStoredPreference, setHasStoredPreference] = useState(false)
 
-  // Re-resolve mode when the user identity changes
+  // Re-resolve whenever user identity or capabilities change
   useEffect(() => {
     if (!user) {
       setModeState("buying")
       setHasStoredPreference(false)
       return
     }
-    const { mode: resolved, stored } = resolveInitialMode(user.role)
+    const { mode: resolved, stored } = resolveInitialMode(capabilities)
     setModeState(resolved)
     setHasStoredPreference(stored)
-  }, [user?.id, user?.role])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, JSON.stringify(capabilities)])
 
   function setMode(m: AppMode) {
-    if (isProfessional) return // professional mode is fixed
+    // Only allow switching to modes the user actually has
+    if (!availableModes.includes(m)) return
     localStorage.setItem(STORAGE_KEY, m)
     setModeState(m)
     setHasStoredPreference(true)
   }
 
   return (
-    <ModeContext.Provider value={{ mode, setMode, isProfessional, isIndividual, hasStoredPreference }}>
+    <ModeContext.Provider value={{
+      mode,
+      setMode,
+      isProfessional,
+      hasSeller,
+      isIndividual,
+      availableModes,
+      hasStoredPreference,
+    }}>
       {children}
     </ModeContext.Provider>
   )

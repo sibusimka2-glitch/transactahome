@@ -9,6 +9,8 @@ export function formatUser(user: typeof usersTable.$inferSelect) {
     lastName: user.lastName,
     phone: user.phone ?? null,
     role: user.role,
+    /** Authoritative capability set — the frontend should use this for mode/access checks */
+    capabilities: user.capabilities ?? ["buyer"],
     verificationTier: user.verificationTier,
     emailVerified: user.emailVerified,
     phoneVerified: user.phoneVerified,

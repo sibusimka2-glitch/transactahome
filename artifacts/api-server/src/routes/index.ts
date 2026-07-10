@@ -12,11 +12,13 @@ import marketRouter from "./market";
 import dashboardRouter from "./dashboard";
 import uploadRouter from "./upload";
 import bondRouter from "./bond";
+import capabilitiesRouter from "./capabilities";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
 router.use(authRouter);
+router.use(capabilitiesRouter);
 router.use(listingsRouter);
 router.use(complianceRouter);
 router.use(verificationRouter);

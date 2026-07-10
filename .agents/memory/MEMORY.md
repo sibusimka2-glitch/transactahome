@@ -6,4 +6,4 @@
 - [TransactaHome offers signing](transactahome-offers-signing.md) — "fully_signed" terminal state; proposedBy column for accept auth; accept requires status=pending
 - [TransactaHome regress-stage](transactahome-regress-stage.md) — lodgement only; reopens title-matched tasks for current+target stages only (not all tasks)
 - [TransactaHome db.execute patterns](transactahome-db-execute.md) — QueryResult needs qrows() helper; case_documents uses storage_key not file_key; bond accept must scope offer by case_id
-- [TransactaHome multi-role model](transactahome-role-model.md) — "individual" replaces buyer/seller; ModeProvider for UI context; case-party role (not user.role) governs case authz
+- [TransactaHome multi-role model](transactahome-role-model.md) — capabilities TEXT[] is authoritative; seller auto-added on first listing; POST /users/me/capabilities; useMode uses availableModes from caps array

@@ -10,6 +10,7 @@ export type UserRole = typeof UserRole[keyof typeof UserRole];
 
 
 export const UserRole = {
+  individual: 'individual',
   seller: 'seller',
   buyer: 'buyer',
   transfer_attorney: 'transfer_attorney',

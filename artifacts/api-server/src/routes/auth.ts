@@ -7,40 +7,26 @@ import { type AuthRequest, requireAuth } from "../middlewares/auth";
 
 const router: IRouter = Router();
 
-// Roles that can self-register
-const SELF_REGISTER_ROLES = new Set([
-  "individual",
-  // Legacy values accepted for backward compatibility but normalised to "individual" below
-  "seller",
-  "buyer",
-  "transfer_attorney",
-  "bond_attorney",
-  "bond_originator",
-]);
+const PROFESSIONAL_CAPABILITIES = new Set(["transfer_attorney", "bond_attorney", "bond_originator"]);
 
-// Professional roles that require a firm name
-const PROFESSIONAL_ROLES = new Set(["transfer_attorney", "bond_attorney", "bond_originator"]);
-
-// Normalise legacy buyer/seller registrations to the unified "individual" role
-function normaliseRole(role: string): string {
-  if (role === "buyer" || role === "seller") return "individual";
-  return role;
+/**
+ * Derive initial capabilities from a role string (for backward compat and
+ * professional registrations that still pass a role).
+ */
+function capabilitiesForRole(role: string): string[] {
+  if (PROFESSIONAL_CAPABILITIES.has(role)) return ["buyer", role];
+  // individual / buyer / seller all start with just buyer
+  return ["buyer"];
 }
 
 // POST /auth/register
+// Simplified: no role required. Everyone starts with capabilities = ["buyer"].
+// Professional capabilities can be added later via POST /users/me/capabilities.
 router.post("/auth/register", async (req, res): Promise<void> => {
-  const { email, password, firstName, lastName, role, phone, firmName, popiaConsent } = req.body;
+  const { email, password, firstName, lastName, phone, popiaConsent } = req.body;
 
-  if (!email || !password || !firstName || !lastName || !role) {
-    res.status(400).json({ error: "Missing required fields" });
-    return;
-  }
-  if (!SELF_REGISTER_ROLES.has(role)) {
-    res.status(400).json({ error: `Invalid role. Must be one of: ${[...SELF_REGISTER_ROLES].join(", ")}` });
-    return;
-  }
-  if (PROFESSIONAL_ROLES.has(role) && !firmName?.trim()) {
-    res.status(400).json({ error: "firmName is required for professional accounts" });
+  if (!email || !password || !firstName || !lastName) {
+    res.status(400).json({ error: "firstName, lastName, email, and password are required" });
     return;
   }
   if (!popiaConsent) {
@@ -65,7 +51,8 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     firstName,
     lastName,
     phone: phone ?? null,
-    role: normaliseRole(role) as any,
+    role: "individual",
+    capabilities: ["buyer"],
     popiaConsentAt: new Date(),
   }).returning();
 
@@ -73,7 +60,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
-  req.log.info({ userId: user.id, role }, "User registered");
+  req.log.info({ userId: user.id }, "User registered");
   res.status(201).json({ user: formatUser(user), token });
 });
 

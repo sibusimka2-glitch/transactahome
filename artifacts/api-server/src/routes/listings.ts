@@ -86,11 +86,15 @@ router.get("/listings", optionalAuth, async (req: AuthRequest, res): Promise<voi
 
 // POST /listings — create
 router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  // "individual" is the new unified role; legacy "seller" accounts are also allowed
-  const canSell = req.userRole === "individual" || req.userRole === "seller" || req.userRole === "admin";
-  if (!canSell) {
-    res.status(403).json({ error: "Only registered users can create listings" });
-    return;
+  // Any authenticated user can list a property.
+  // Auto-activate seller capability on first listing if they don't already have it.
+  if (!req.userCapabilities?.includes("seller")) {
+    await db.execute(sql`
+      UPDATE users
+      SET capabilities = array_append(capabilities, 'seller'), updated_at = NOW()
+      WHERE id = ${req.userId!}::text
+        AND NOT ('seller' = ANY(capabilities))
+    `);
   }
   const { streetAddress, suburb, city, province, postalCode, latitude, longitude,
     propertyType, erfSize, floorSize, beds, baths, garages, askingPrice,

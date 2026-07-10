@@ -53,19 +53,22 @@ async function seedUsers() {
   const pw = await bcrypt.hash("Password1!", 12);
   const now = new Date();
 
+  // Thabo: multi-capability demo — buyer + seller + transfer_attorney on ONE account
   const [seller1] = await db.insert(usersTable).values({
     email: "thabo.nkosi@transactahome.dev",
     passwordHash: pw,
     firstName: "Thabo",
     lastName: "Nkosi",
     phone: "+27831234001",
-    role: "individual",
+    role: "transfer_attorney",
+    capabilities: ["buyer", "seller", "transfer_attorney"],
     verificationTier: 1,
     emailVerified: true,
     phoneVerified: true,
     popiaConsentAt: now,
   }).returning();
 
+  // Priya: buyer + seller (active seller)
   const [seller2] = await db.insert(usersTable).values({
     email: "priya.patel@transactahome.dev",
     passwordHash: pw,
@@ -73,11 +76,13 @@ async function seedUsers() {
     lastName: "Patel",
     phone: "+27831234002",
     role: "individual",
+    capabilities: ["buyer", "seller"],
     verificationTier: 1,
     emailVerified: true,
     popiaConsentAt: now,
   }).returning();
 
+  // Michael: buyer only — can activate selling by creating a listing
   const [buyer1] = await db.insert(usersTable).values({
     email: "michael.van.der.berg@transactahome.dev",
     passwordHash: pw,
@@ -85,12 +90,14 @@ async function seedUsers() {
     lastName: "van der Berg",
     phone: "+27831234003",
     role: "individual",
+    capabilities: ["buyer"],
     verificationTier: 1,
     emailVerified: true,
     phoneVerified: true,
     popiaConsentAt: now,
   }).returning();
 
+  // Lindiwe: buyer only (unverified)
   const [buyer2] = await db.insert(usersTable).values({
     email: "lindiwe.dube@transactahome.dev",
     passwordHash: pw,
@@ -98,10 +105,12 @@ async function seedUsers() {
     lastName: "Dube",
     phone: "+27831234004",
     role: "individual",
+    capabilities: ["buyer"],
     verificationTier: 0,
     popiaConsentAt: now,
   }).returning();
 
+  // Advocate Mokoena: buyer + transfer_attorney (professional with buying capability)
   const [attorney1] = await db.insert(usersTable).values({
     email: "advocate.mokoena@transactahome.dev",
     passwordHash: pw,
@@ -109,6 +118,7 @@ async function seedUsers() {
     lastName: "Mokoena",
     phone: "+27831234005",
     role: "transfer_attorney",
+    capabilities: ["buyer", "transfer_attorney"],
     verificationTier: 2,
     emailVerified: true,
     phoneVerified: true,

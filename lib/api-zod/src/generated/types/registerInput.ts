@@ -5,7 +5,6 @@
  * TransactaHome API - FSBO property transaction platform for South Africa
  * OpenAPI spec version: 0.1.0
  */
-import type { RegisterInputRole } from './registerInputRole';
 
 export interface RegisterInput {
   email: string;
@@ -14,6 +13,5 @@ export interface RegisterInput {
   firstName: string;
   lastName: string;
   phone?: string;
-  role: RegisterInputRole;
   popiaConsent: boolean;
 }

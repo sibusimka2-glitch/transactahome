@@ -1,54 +1,92 @@
 ---
-name: TransactaHome multi-role model
-description: How the account/role model works after the individual-account refactor — key rules for future auth, route guards, and DB changes
+name: TransactaHome multi-role / capabilities model
+description: How the account capability set works — schema, backend checks, frontend mode system, and extension patterns
 ---
 
-## Role model
+## Capabilities model (authoritative)
 
-`users.role` enum values:
-- **`individual`** — any ordinary user; can both buy (make offers, viewings) AND sell (create listings, receive offers). This is the default for all new registrations.
-- **`transfer_attorney`**, **`bond_attorney`**, **`bond_originator`** — professional roles; require firm name; land on ProDashboard; mode is fixed at "professional".
-- **`admin`** — superuser; passes all role checks.
-- **`buyer`**, **`seller`** — legacy values kept in schema enum for backward compat; existing records may still carry them. All new seeded users use `individual`.
+`users.capabilities TEXT[]` is the single source of truth for access control. Values:
 
-**Why:** forced a single-credential login for both sides of a property transaction.
+| Capability | Meaning | Default |
+|---|---|---|
+| `"buyer"` | Can browse, make offers, request viewings | Yes — everyone |
+| `"seller"` | Can create listings, receive offers, access compliance | Auto-added on first listing creation |
+| `"transfer_attorney"` | Transfer attorney case access | Must be explicitly added |
+| `"bond_attorney"` | Bond attorney case access | Must be explicitly added |
+| `"bond_originator"` | Bond originator case access | Must be explicitly added |
 
-## Mode context (frontend)
+**`users.role`** is kept for display purposes only (legacy compat + professional title rendering). Authorization must never use `req.userRole === X` — always use `req.userCapabilities.includes(X)`.
 
-`use-mode.tsx` provides `ModeProvider` and `useMode()`.
+## Backend patterns
 
-- Mode is `"buying" | "selling" | "professional"`, stored in `localStorage` (`transactahome_mode`).
-- Professional accounts always get `"professional"` (non-switchable).
-- Individual accounts can toggle freely.
-- Auto-default: if no stored preference, Dashboard auto-detects seller listings on first load and sets mode to "selling".
+### Auth middleware
+```typescript
+req.userCapabilities = user.capabilities ?? ["buyer"];  // string[]
+req.userRole = user.role;  // kept for display/compat
+```
 
-## Route guards
+### Capability-based guard
+```typescript
+if (!req.userCapabilities?.includes("seller")) { ... }
+```
 
-`PrivateRoute` uses `roleAllowed(userRole, allowedRoles)`:
-- `individual` (and legacy `buyer`/`seller`) satisfies `["buyer"]`, `["seller"]`, or both.
-- `admin` bypasses all role checks.
-- Professional roles only match explicitly.
+### Auto-add seller on first listing (idempotent)
+```sql
+UPDATE users SET capabilities = array_append(capabilities, 'seller'), updated_at = NOW()
+WHERE id = $userId AND NOT ('seller' = ANY(capabilities))
+```
 
-**Any new page with `allowedRoles={["seller"]}` or `allowedRoles={["buyer"]}` automatically works for individual users.**
+### Add-capability endpoint
+`POST /users/me/capabilities` — body `{ capability, firmName? }`. Protected by requireAuth. Idempotent.
 
-## Backend authz
+## Frontend patterns
 
-- `POST /listings` allows `individual | seller | admin`.
-- All other listing mutations use ownership check (`sellerId === req.userId`) — safe for individual users.
-- Case actions use case-party membership (`casePartiesTable`) — NOT `users.role`. The party role (`"seller"`, `"buyer"`, `"transfer_attorney"`) in `case_parties` is set at case creation time and is the source of truth for per-case authorization.
-- `req.userRole` from the auth middleware is the account type role, not the case party role.
+### useMode hook
+- `user.capabilities` (from API response) drives available modes
+- `availableModes: AppMode[]` — computed from capabilities via `modesFromCapabilities()`
+- `hasSeller: boolean` — capabilities.includes("seller")
+- `isProfessional: boolean` — has any of transfer_attorney/bond_attorney/bond_originator
+- `setMode(m)` — no-ops if mode not in availableModes (prevents invalid state)
 
-## Dashboard routing
+### useAddCapability hook
+```typescript
+const { addCapability, isPending } = useAddCapability();
+await addCapability("seller");  // calls POST /users/me/capabilities, then refetchUser()
+```
 
-- `/dashboard` → `Dashboard.tsx` (unified, mode-aware)
-- `/buyer-dashboard`, `/seller-dashboard` → redirect to `/dashboard`
-- `/pro-dashboard` → `ProDashboard.tsx` directly
-- `SellerDashboardContent` and `BuyerDashboardContent` are named exports; `Dashboard.tsx` renders one based on mode.
+### Drawer mode switcher
+- Always shows "Buying" button
+- Shows "Selling" button only if `hasSeller`; otherwise shows dashed "Activate selling" CTA
+- Shows "Professional" button only if `isProfessional`
+- Capability badges shown in drawer user header
 
-## DB / type notes
+### Dashboard tab strip
+- Renders tabs only for `availableModes`
+- If `mode === "selling"` and `!hasSeller`: renders `<ActivateSellingPrompt>` instead of `<SellerDashboardContent>`
 
-- After any schema change to `users.ts`, run `cd lib/db && npx tsc --build` to rebuild declarations used by api-server.
-- Re-run `pnpm --filter @workspace/api-server run seed` after changing seed roles — it wipes and re-inserts.
-- Drizzle `text("role", { enum: [...] })` does NOT create a Postgres CHECK constraint — TypeScript-only. Safe to add new values without DB migration.
+## Seed user capabilities
 
-**How to apply:** any new feature that adds a role check should use `roleAllowed()` on the frontend and check against case-party membership (not `req.userRole`) on the backend for case-scoped actions.
+| Email | capabilities | Notes |
+|---|---|---|
+| thabo.nkosi | `["buyer","seller","transfer_attorney"]` | Multi-cap demo |
+| priya.patel | `["buyer","seller"]` | Active seller |
+| michael.van.der.berg | `["buyer"]` | Buyer only — activates selling via listing |
+| lindiwe.dube | `["buyer"]` | Buyer only |
+| advocate.mokoena | `["buyer","transfer_attorney"]` | Pro with buyer access |
+
+## Home page
+- Logged-out: marketing landing (hero, value props, how-it-works)
+- Logged-in: `<LoggedInHome>` — welcome, mode cards (Buying/Selling/Professional) with live status, quick action links
+
+## Registration
+- No role selection at all — just name / email / phone / password / POPIA
+- All users start with `capabilities: ["buyer"]`, `role: "individual"`
+- Professional capabilities added post-signup via `POST /users/me/capabilities`
+
+## Case-party auth (unchanged)
+`case_parties.role` ("buyer"/"seller"/"transfer_attorney" etc.) governs per-case authorization — NOT `users.capabilities`. `req.userCapabilities` is only for account-level feature access.
+
+## Drizzle schema note
+`text("capabilities").array().notNull().default(sql\`ARRAY['buyer']::text[]\`)` — after any schema change, run `cd lib/db && npx tsc --build` then `pnpm --filter @workspace/db run push-force`.
+
+**Why:** A single role column can't represent a user who is simultaneously a buyer, seller, and professional on the same account. The capabilities array allows one account to hold any combination while keeping the role column for display labels.

@@ -6,14 +6,12 @@
  * OpenAPI spec version: 0.1.0
  */
 
-export type RegisterInputRole = typeof RegisterInputRole[keyof typeof RegisterInputRole];
+export type AddCapabilityBodyCapability = typeof AddCapabilityBodyCapability[keyof typeof AddCapabilityBodyCapability];
 
 
-export const RegisterInputRole = {
+export const AddCapabilityBodyCapability = {
   seller: 'seller',
-  buyer: 'buyer',
   transfer_attorney: 'transfer_attorney',
   bond_attorney: 'bond_attorney',
   bond_originator: 'bond_originator',
-  admin: 'admin',
 } as const;

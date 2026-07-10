@@ -29,7 +29,6 @@ export const RegisterBody = zod.object({
   "firstName": zod.string(),
   "lastName": zod.string(),
   "phone": zod.string().optional(),
-  "role": zod.enum(['seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
   "popiaConsent": zod.boolean()
 })
 
@@ -40,7 +39,8 @@ export const RegisterResponse = zod.object({
   "firstName": zod.string(),
   "lastName": zod.string(),
   "phone": zod.string().nullish(),
-  "role": zod.enum(['seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "role": zod.enum(['individual', 'seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "capabilities": zod.array(zod.string()).describe('Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator.'),
   "verificationTier": zod.number().describe('0=public, 1=identity verified, 2=proof of funds verified'),
   "emailVerified": zod.boolean(),
   "phoneVerified": zod.boolean(),
@@ -67,7 +67,8 @@ export const LoginResponse = zod.object({
   "firstName": zod.string(),
   "lastName": zod.string(),
   "phone": zod.string().nullish(),
-  "role": zod.enum(['seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "role": zod.enum(['individual', 'seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "capabilities": zod.array(zod.string()).describe('Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator.'),
   "verificationTier": zod.number().describe('0=public, 1=identity verified, 2=proof of funds verified'),
   "emailVerified": zod.boolean(),
   "phoneVerified": zod.boolean(),
@@ -97,7 +98,8 @@ export const GetMeResponse = zod.object({
   "firstName": zod.string(),
   "lastName": zod.string(),
   "phone": zod.string().nullish(),
-  "role": zod.enum(['seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "role": zod.enum(['individual', 'seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "capabilities": zod.array(zod.string()).describe('Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator.'),
   "verificationTier": zod.number().describe('0=public, 1=identity verified, 2=proof of funds verified'),
   "emailVerified": zod.boolean(),
   "phoneVerified": zod.boolean(),
@@ -148,6 +150,41 @@ export const AcceptPopiaResponse = zod.object({
 
 
 /**
+ * @summary Get the current user's capability set
+ */
+export const GetCapabilitiesResponse = zod.object({
+  "capabilities": zod.array(zod.string())
+})
+
+
+/**
+ * @summary Add a capability to the current user's account
+ */
+export const AddCapabilityBody = zod.object({
+  "capability": zod.enum(['seller', 'transfer_attorney', 'bond_attorney', 'bond_originator']),
+  "firmName": zod.string().optional()
+})
+
+export const AddCapabilityResponse = zod.object({
+  "user": zod.object({
+  "id": zod.string(),
+  "email": zod.string(),
+  "firstName": zod.string(),
+  "lastName": zod.string(),
+  "phone": zod.string().nullish(),
+  "role": zod.enum(['individual', 'seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "capabilities": zod.array(zod.string()).describe('Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator.'),
+  "verificationTier": zod.number().describe('0=public, 1=identity verified, 2=proof of funds verified'),
+  "emailVerified": zod.boolean(),
+  "phoneVerified": zod.boolean(),
+  "popiaConsentAt": zod.string().nullable(),
+  "avatarUrl": zod.string().nullish(),
+  "createdAt": zod.string().optional()
+})
+})
+
+
+/**
  * @summary Update user profile
  */
 export const UpdateProfileBody = zod.object({
@@ -162,7 +199,8 @@ export const UpdateProfileResponse = zod.object({
   "firstName": zod.string(),
   "lastName": zod.string(),
   "phone": zod.string().nullish(),
-  "role": zod.enum(['seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "role": zod.enum(['individual', 'seller', 'buyer', 'transfer_attorney', 'bond_attorney', 'bond_originator', 'admin']),
+  "capabilities": zod.array(zod.string()).describe('Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator.'),
   "verificationTier": zod.number().describe('0=public, 1=identity verified, 2=proof of funds verified'),
   "emailVerified": zod.boolean(),
   "phoneVerified": zod.boolean(),

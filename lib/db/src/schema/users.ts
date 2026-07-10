@@ -1,4 +1,5 @@
 import { pgTable, text, timestamp, boolean, integer } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
@@ -9,11 +10,16 @@ export const usersTable = pgTable("users", {
   firstName: text("first_name").notNull(),
   lastName: text("last_name").notNull(),
   phone: text("phone"),
+  // `role` is kept for display and legacy compat — it reflects the primary/display account type.
+  // Authorisation must use `capabilities` (the array below), not this column.
   role: text("role", {
-    // "individual" = any ordinary user who can both buy and sell
-    // Legacy "buyer"/"seller" values kept in enum for existing records; new registrations use "individual"
     enum: ["individual", "seller", "buyer", "transfer_attorney", "bond_attorney", "bond_originator", "admin"],
   }).notNull().default("individual"),
+  // `capabilities` is the authoritative capability set.
+  // Every account gets ["buyer"] by default.
+  // "seller" is added automatically on first listing creation or via /users/me/capabilities.
+  // Professional capabilities ("transfer_attorney" etc.) are added via the add-capability flow.
+  capabilities: text("capabilities").array().notNull().default(sql`ARRAY['buyer']::text[]`),
   verificationTier: integer("verification_tier").notNull().default(0),
   emailVerified: boolean("email_verified").notNull().default(false),
   phoneVerified: boolean("phone_verified").notNull().default(false),

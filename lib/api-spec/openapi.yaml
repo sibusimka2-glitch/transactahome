@@ -204,6 +204,63 @@ paths:
                 $ref: "#/components/schemas/SuccessResponse"
 
   # ─── USERS ──────────────────────────────────────────────────────────
+  /users/me/capabilities:
+    get:
+      operationId: getCapabilities
+      tags: [users]
+      summary: Get the current user's capability set
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Capability list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [capabilities]
+                properties:
+                  capabilities:
+                    type: array
+                    items:
+                      type: string
+        "401":
+          description: Unauthenticated
+    post:
+      operationId: addCapability
+      tags: [users]
+      summary: Add a capability to the current user's account
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [capability]
+              properties:
+                capability:
+                  type: string
+                  enum: [seller, transfer_attorney, bond_attorney, bond_originator]
+                firmName:
+                  type: string
+      responses:
+        "200":
+          description: Capability added
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user:
+                    $ref: "#/components/schemas/User"
+        "400":
+          description: Validation error
+        "401":
+          description: Unauthenticated
+
   /users/me:
     patch:
       operationId: updateProfile
@@ -1282,7 +1339,7 @@ components:
     # ── Auth / User ────────────────────────────────────────────────
     RegisterInput:
       type: object
-      required: [email, password, firstName, lastName, role, popiaConsent]
+      required: [email, password, firstName, lastName, popiaConsent]
       properties:
         email:
           type: string
@@ -1295,9 +1352,6 @@ components:
           type: string
         phone:
           type: string
-        role:
-          type: string
-          enum: [seller, buyer, transfer_attorney, bond_attorney, bond_originator, admin]
         popiaConsent:
           type: boolean
 
@@ -1321,7 +1375,7 @@ components:
 
     User:
       type: object
-      required: [id, email, firstName, lastName, role, verificationTier, emailVerified, phoneVerified, popiaConsentAt]
+      required: [id, email, firstName, lastName, role, capabilities, verificationTier, emailVerified, phoneVerified, popiaConsentAt]
       properties:
         id:
           type: string
@@ -1335,7 +1389,12 @@ components:
           type: ["string", "null"]
         role:
           type: string
-          enum: [seller, buyer, transfer_attorney, bond_attorney, bond_originator, admin]
+          enum: [individual, seller, buyer, transfer_attorney, bond_attorney, bond_originator, admin]
+        capabilities:
+          type: array
+          items:
+            type: string
+          description: "Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator."
         verificationTier:
           type: integer
           description: "0=public, 1=identity verified, 2=proof of funds verified"

@@ -18,18 +18,6 @@ export interface SuccessResponse {
   message?: string;
 }
 
-export type RegisterInputRole = typeof RegisterInputRole[keyof typeof RegisterInputRole];
-
-
-export const RegisterInputRole = {
-  seller: 'seller',
-  buyer: 'buyer',
-  transfer_attorney: 'transfer_attorney',
-  bond_attorney: 'bond_attorney',
-  bond_originator: 'bond_originator',
-  admin: 'admin',
-} as const;
-
 export interface RegisterInput {
   email: string;
   /** @minLength 8 */
@@ -37,7 +25,6 @@ export interface RegisterInput {
   firstName: string;
   lastName: string;
   phone?: string;
-  role: RegisterInputRole;
   popiaConsent: boolean;
 }
 
@@ -50,6 +37,7 @@ export type UserRole = typeof UserRole[keyof typeof UserRole];
 
 
 export const UserRole = {
+  individual: 'individual',
   seller: 'seller',
   buyer: 'buyer',
   transfer_attorney: 'transfer_attorney',
@@ -66,6 +54,8 @@ export interface User {
   /** @nullable */
   phone?: string | null;
   role: UserRole;
+  /** Authoritative capability set. Values: buyer (always present), seller (activated on first listing), transfer_attorney, bond_attorney, bond_originator. */
+  capabilities: string[];
   /** 0=public, 1=identity verified, 2=proof of funds verified */
   verificationTier: number;
   emailVerified: boolean;
@@ -963,6 +953,29 @@ export interface BuyerDashboard {
   recentSearches: SavedSearch[];
   pendingViewings?: ViewingRequest[];
 }
+
+export type GetCapabilities200 = {
+  capabilities: string[];
+};
+
+export type AddCapabilityBodyCapability = typeof AddCapabilityBodyCapability[keyof typeof AddCapabilityBodyCapability];
+
+
+export const AddCapabilityBodyCapability = {
+  seller: 'seller',
+  transfer_attorney: 'transfer_attorney',
+  bond_attorney: 'bond_attorney',
+  bond_originator: 'bond_originator',
+} as const;
+
+export type AddCapabilityBody = {
+  capability: AddCapabilityBodyCapability;
+  firmName?: string;
+};
+
+export type AddCapability200 = {
+  user: User;
+};
 
 export type SearchListingsParams = {
 suburb?: string;
