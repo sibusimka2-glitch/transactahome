@@ -1065,6 +1065,179 @@ async function runPathG() {
   console.log(`\n✅ PATH G complete — caseId: ${caseId}`);
 }
 
+async function runPathH() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH H — Escalation Chaser Health Badges");
+  console.log("═══════════════════════════════════════");
+  console.log("Verifies: POST /admin/escalation-chaser updates health_status on overdue cases");
+
+  const ADMIN_TOKEN = "dev-admin-session-token";
+
+  // ── 1. Non-admin gets 403 ────────────────────────────────────────────────────
+  console.log("\n📋 Step 1: Non-admin is blocked with 403…");
+  const nonadminRes = await api("POST", "/api/admin/escalation-chaser", {}, SELLER_TOKEN);
+  check("Non-admin POST /admin/escalation-chaser returns 403", nonadminRes.status === 403,
+    `got ${nonadminRes.status}: ${JSON.stringify(nonadminRes.data)}`);
+
+  // ── 2. Build a fresh case and get it to attorneys_appointed (creates tasks with target_days) ──
+  console.log("\n📋 Step 2: Create case and advance to attorneys_appointed…");
+  const buyer = await registerFreshBuyer("h1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  // Create a fresh listing so PATH H is not dependent on earlier paths leaving one live
+  console.log("   📝 Creating dedicated listing for PATH H…");
+  const newListRes = await api("POST", "/api/listings", {
+    suburb: "Path H Test",
+    city: "Cape Town",
+    province: "Western Cape",
+    postalCode: "8001",
+    propertyType: "freehold",
+    erfSize: 500,
+    beds: 3,
+    baths: 2,
+    garages: 1,
+    askingPrice: 350000000,   // R3.5m in cents
+    maritalStatus: "single",
+    isSectionalTitle: false,
+  }, SELLER_TOKEN);
+  check("Create listing for PATH H 201", newListRes.status === 201, JSON.stringify(newListRes.data));
+  if (newListRes.status !== 201) return;
+  // Mark listing as live
+  const listingId = newListRes.data?.id;
+  await api("PATCH", `/api/listings/${listingId}/status`, { status: "live" }, SELLER_TOKEN);
+  const listing = { askingPrice: 350000000, id: listingId, suburb: "Path H Test" };
+  console.log(`   Using listing: ${listingId} (${listing.suburb})`);
+
+  // Submit offer → seller accepts → both sign
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "bond", bondAmount: Math.round(listing.askingPrice * 0.9),
+    occupationDate: "2026-10-01", has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (H)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+  if (!offerId) { check("offerId present (H)", false, JSON.stringify(offerRes.data)); return; }
+
+  await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer-h.pdf" }, buyer.token);
+  const sellerSign = await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/seller-h.pdf" }, SELLER_TOKEN);
+  check("Both sign (H)", sellerSign.status === 200, JSON.stringify(sellerSign.data));
+  const caseId = sellerSign.data?.caseId;
+  check("caseId from sign (H)", !!caseId, JSON.stringify(sellerSign.data));
+  if (!caseId) return;
+
+  // Progress to bond_application
+  const pH1 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("signed→suspensive (H)", pH1.data?.stage === "suspensive_conditions", `got ${pH1.data?.stage}`);
+  const pH2 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Stage = bond_application (H)", pH2.data?.stage === "bond_application", `got ${pH2.data?.stage}`);
+
+  // Accept a bond so we can advance to attorneys_appointed
+  const bondRes = await api("POST", "/api/bond/apply", {
+    caseId,
+    loanAmount: Math.round(listing.askingPrice * 0.9),
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    propertyValue: listing.askingPrice,
+    incomeMonthly: 8500000, expensesMonthly: 2000000,
+    employmentType: "employed", employmentDurationMonths: 60, termMonths: 240,
+  }, buyer.token);
+  check("POST /bond/apply (H) 202", bondRes.status === 202, JSON.stringify(bondRes.data));
+
+  console.log("   ⏳ Polling for lender responses…");
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    return total > 0 && (s.data?.offers?.length ?? 0) >= total;
+  }, 10000, 500);
+
+  const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  const recommendedId = bondStatus.data?.recommendedId;
+  check("Recommended bond offer exists (H)", !!recommendedId, JSON.stringify(bondStatus.data));
+  if (!recommendedId) return;
+
+  await api("POST", `/api/cases/${caseId}/bond/accept/${recommendedId}`, {}, buyer.token);
+
+  // Advance to attorneys_appointed — tasks with target_days are now created
+  const pH3 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  check("Stage = attorneys_appointed (H)", pH3.data?.stage === "attorneys_appointed", `got ${pH3.data?.stage}`);
+
+  // ── 3. Confirm initial health is on_track ────────────────────────────────────
+  console.log("\n📋 Step 3: Confirm initial health is on_track…");
+  const caseInitial = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
+  check("Initial health = on_track", caseInitial.data?.healthStatus === "on_track",
+    `got ${caseInitial.data?.healthStatus}`);
+
+  // ── 4. Chaser on on_track case → no change, summary correct ─────────────────
+  console.log("\n📋 Step 4: Run chaser on on_track case (tasks not yet overdue)…");
+  const chaserOnTrack = await api("POST", "/api/admin/escalation-chaser", {}, ADMIN_TOKEN);
+  check("Admin POST /admin/escalation-chaser 200 (on_track)", chaserOnTrack.status === 200,
+    `got ${chaserOnTrack.status}: ${JSON.stringify(chaserOnTrack.data)}`);
+  check("ran=true in response", chaserOnTrack.data?.ran === true, JSON.stringify(chaserOnTrack.data));
+  check("summary object present", typeof chaserOnTrack.data?.summary === "object", JSON.stringify(chaserOnTrack.data));
+
+  // ── 5. Backdate tasks 1.5× target_days → at_risk threshold crossed ───────────
+  // Shortest target_days for attorneys_appointed tasks is 7 days.
+  // 1.5 × 7 = 10.5 → backdate 11 days overdue to cross the at_risk threshold.
+  console.log("\n📋 Step 5: Backdate tasks 11 days overdue → triggers at_risk…");
+  const backdateAtRisk = await api("POST", "/api/admin/dev/backdate-tasks", {
+    caseId, daysOverdue: 11,
+  }, ADMIN_TOKEN);
+  check("Backdate tasks 11 days (H)", backdateAtRisk.status === 200,
+    `got ${backdateAtRisk.status}: ${JSON.stringify(backdateAtRisk.data)}`);
+  check("backdatedTaskCount >= 1 (H)", (backdateAtRisk.data?.backdatedTaskCount ?? 0) >= 1,
+    `got ${backdateAtRisk.data?.backdatedTaskCount}`);
+
+  // ── 6. Run chaser → case should now be at_risk ───────────────────────────────
+  console.log("\n📋 Step 6: Run chaser → case should be at_risk…");
+  const chaserAtRisk = await api("POST", "/api/admin/escalation-chaser", {}, ADMIN_TOKEN);
+  check("Chaser returns 200 (at_risk run)", chaserAtRisk.status === 200,
+    `got ${chaserAtRisk.status}: ${JSON.stringify(chaserAtRisk.data)}`);
+  check("newlyAtRisk >= 1 after 11-day backdate",
+    (chaserAtRisk.data?.summary?.newlyAtRisk ?? 0) >= 1,
+    `summary: ${JSON.stringify(chaserAtRisk.data?.summary)}`);
+
+  const caseAfterAtRisk = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
+  check("Case health = at_risk after chaser", caseAfterAtRisk.data?.healthStatus === "at_risk",
+    `got ${caseAfterAtRisk.data?.healthStatus}`);
+
+  // ── 7. Backdate tasks 2× target_days → stalled threshold crossed ─────────────
+  // 2 × 7 = 14 → backdate 15 days overdue.
+  console.log("\n📋 Step 7: Backdate tasks 15 days overdue → triggers stalled…");
+  const backdateStalled = await api("POST", "/api/admin/dev/backdate-tasks", {
+    caseId, daysOverdue: 15,
+  }, ADMIN_TOKEN);
+  check("Backdate tasks 15 days (H)", backdateStalled.status === 200,
+    `got ${backdateStalled.status}: ${JSON.stringify(backdateStalled.data)}`);
+
+  // ── 8. Run chaser → case should now be stalled ───────────────────────────────
+  console.log("\n📋 Step 8: Run chaser → case should be stalled…");
+  const chaserStalled = await api("POST", "/api/admin/escalation-chaser", {}, ADMIN_TOKEN);
+  check("Chaser returns 200 (stalled run)", chaserStalled.status === 200,
+    `got ${chaserStalled.status}: ${JSON.stringify(chaserStalled.data)}`);
+  check("newlyStalled >= 1 after 15-day backdate",
+    (chaserStalled.data?.summary?.newlyStalled ?? 0) >= 1,
+    `summary: ${JSON.stringify(chaserStalled.data?.summary)}`);
+
+  const caseAfterStalled = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
+  check("Case health = stalled after chaser", caseAfterStalled.data?.healthStatus === "stalled",
+    `got ${caseAfterStalled.data?.healthStatus}`);
+
+  // ── 9. stalledAfter is consistent with the per-case GET ──────────────────────
+  // We already confirmed health = stalled via GET /cases/:caseId in step 8.
+  // Cross-check: stalledAfter in the summary must be ≥ 1 (the PATH H case).
+  console.log("\n📋 Step 9: Verify summary stalledAfter is consistent with per-case health…");
+  check("stalledAfter >= 1 in final chaser summary",
+    (chaserStalled.data?.summary?.stalledAfter ?? 0) >= 1,
+    `stalledAfter=${chaserStalled.data?.summary?.stalledAfter}`);
+  // stalledAfter should also be ≥ stalledBefore (can only go up in this run)
+  check("stalledAfter >= stalledBefore in final run",
+    (chaserStalled.data?.summary?.stalledAfter ?? 0) >= (chaserStalled.data?.summary?.stalledBefore ?? 0),
+    `before=${chaserStalled.data?.summary?.stalledBefore}, after=${chaserStalled.data?.summary?.stalledAfter}`);
+
+  console.log(`\n✅ PATH H complete — caseId: ${caseId}`);
+}
+
 // Main
 console.log("🏠 TransactaHome E2E Demo Verification");
 console.log("========================================\n");
@@ -1099,6 +1272,7 @@ try {
   await runPathD();
   await runPathE();
   await runPathF();
+  await runPathH();
 } catch (err) {
   console.error("Unexpected top-level error:", err);
   failed++;

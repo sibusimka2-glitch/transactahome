@@ -126,6 +126,21 @@ async function seedUsers() {
     popiaConsentAt: now,
   }).returning();
 
+  // Admin user — used by E2E tests and the admin oversight UI
+  const [adminUser] = await db.insert(usersTable).values({
+    email: "admin@transactahome.dev",
+    passwordHash: pw,
+    firstName: "Admin",
+    lastName: "TransactaHome",
+    phone: "+27831234099",
+    role: "admin",
+    capabilities: ["admin"],
+    verificationTier: 2,
+    emailVerified: true,
+    phoneVerified: true,
+    popiaConsentAt: now,
+  }).returning();
+
   // Demo auth session for seller1 (so the UI can show a logged-in state immediately)
   await db.insert(sessionsTable).values({
     userId: seller1.id,
@@ -137,8 +152,13 @@ async function seedUsers() {
     token: "dev-buyer-session-token-michael",
     expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
   });
+  await db.insert(sessionsTable).values({
+    userId: adminUser.id,
+    token: "dev-admin-session-token",
+    expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+  });
 
-  console.log(`   ✔ ${[seller1, seller2, buyer1, buyer2, attorney1].length} users`);
+  console.log(`   ✔ ${[seller1, seller2, buyer1, buyer2, attorney1, adminUser].length} users`);
   return { seller1, seller2, buyer1, buyer2, attorney1 };
 }
 
@@ -806,6 +826,7 @@ async function main() {
   console.log("\nDev session tokens:");
   console.log(`  Seller token:  dev-seller-session-token-thabo`);
   console.log(`  Buyer token:   dev-buyer-session-token-michael`);
+  console.log(`  Admin token:   dev-admin-session-token`);
 
   process.exit(0);
 }

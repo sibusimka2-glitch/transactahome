@@ -221,4 +221,37 @@ router.post("/admin/escalation-chaser", requireAuth, requireAdmin, async (req: A
   }
 });
 
+// ─── POST /admin/dev/backdate-tasks ───────────────────────────────────────────
+// DEV/TEST ONLY: backdates all pending/in_progress tasks for a case so the
+// escalation chaser sees them as overdue. Used by E2E tests only.
+// Requires: admin role.
+
+router.post("/admin/dev/backdate-tasks", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  const { caseId, daysOverdue } = req.body;
+  if (!caseId || typeof daysOverdue !== "number" || daysOverdue < 1) {
+    res.status(400).json({ error: "caseId (string) and daysOverdue (number >= 1) are required" });
+    return;
+  }
+
+  await db.execute(sql`
+    UPDATE case_tasks
+    SET due_date = NOW() - (${daysOverdue} || ' days')::interval,
+        updated_at = NOW()
+    WHERE case_id = ${caseId}
+      AND status IN ('pending', 'in_progress')
+      AND target_days IS NOT NULL
+  `);
+
+  const updated = await db.execute(sql`
+    SELECT COUNT(*)::int AS count
+    FROM case_tasks
+    WHERE case_id = ${caseId}
+      AND due_date < NOW()
+      AND status IN ('pending', 'in_progress')
+  `);
+  const count = Number(qrows(updated)[0]?.count ?? 0);
+
+  res.json({ caseId, daysOverdue, backdatedTaskCount: count });
+});
+
 export default router;
