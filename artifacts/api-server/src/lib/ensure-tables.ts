@@ -37,6 +37,23 @@ export async function ensureTables(): Promise<void> {
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS target_days INTEGER
   `);
 
+  // Remove any duplicate active case_tasks rows (same case_id + title, non-cancelled)
+  // that may have been left by previous test runs before the unique index existed.
+  // Keep the row with the latest created_at; cancel the earlier duplicates so the
+  // index creation below always succeeds on a dirty database.
+  await db.execute(sql`
+    UPDATE case_tasks SET status = 'cancelled'
+    WHERE id IN (
+      SELECT id FROM (
+        SELECT id,
+               ROW_NUMBER() OVER (PARTITION BY case_id, title ORDER BY created_at DESC) AS rn
+        FROM case_tasks
+        WHERE status != 'cancelled'
+      ) ranked
+      WHERE rn > 1
+    )
+  `);
+
   // Partial unique index on (case_id, title) for case_tasks — prevents duplicate
   // task rows if createStageTasks is called concurrently for the same case+stage,
   // while still allowing re-insertion of the same titles after a stage regression

@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, casesTable, casePartiesTable, caseTasksTable, caseDocumentsTable, auditEventsTable, offersTable, listingsTable, mediaAssetsTable, usersTable, notificationsTable } from "@workspace/db";
+import { db, casesTable, casePartiesTable, caseTasksTable, caseDocumentsTable, auditEventsTable, offersTable, listingsTable, mediaAssetsTable, usersTable, notificationsTable, clearanceRequestsTable } from "@workspace/db";
 import { eq, and, sql, inArray, ne } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import path from "path";
@@ -747,21 +747,24 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
       ownerName: reqUser ? `${reqUser.firstName} ${reqUser.lastName}` : "Owner",
     });
     const ratesReqId = `cr-${Date.now()}-rates`;
-    await db.execute(sql`
-      INSERT INTO clearance_requests (id, case_id, clearance_type, status, municipality_reference, notes)
-      VALUES (${ratesReqId}, ${caseId}, 'rates', 'requested', ${providerResp.reference}, ${providerResp.message})
-      ON CONFLICT DO NOTHING
-    `);
+    await db.insert(clearanceRequestsTable).values({
+      id: ratesReqId,
+      caseId,
+      clearanceType: "rates",
+      status: "requested",
+      municipalityReference: providerResp.reference,
+      notes: providerResp.message,
+    }).onConflictDoNothing();
     // Schedule mock figures arrival
     setTimeout(async () => {
       try {
         const figures = providerResp.estimatedFigures ?? 600000;
-        await db.execute(sql`
-          UPDATE clearance_requests
-          SET status = 'figures_received', figures_amount = ${figures},
-              figures_received_at = NOW(), updated_at = NOW()
-          WHERE id = ${ratesReqId}
-        `);
+        await db.update(clearanceRequestsTable).set({
+          status: "figures_received",
+          figuresAmount: figures,
+          figuresReceivedAt: new Date(),
+          updatedAt: new Date(),
+        }).where(eq(clearanceRequestsTable.id, ratesReqId));
         // Create attorney review task
         const reviewTaskId = crypto.randomUUID();
         await db.execute(sql`
@@ -773,18 +776,22 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
           ON CONFLICT DO NOTHING
         `);
         // Notify transfer attorney
-        const [taParty] = qrows(await db.execute(sql`
-          SELECT * FROM case_parties
-          WHERE case_id = ${caseId} AND role = 'transfer_attorney' AND user_id IS NOT NULL
-        `));
-        if (taParty?.user_id) {
-          await db.execute(sql`
-            INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
-            VALUES (gen_random_uuid()::text, ${taParty.user_id}, 'milestone',
-              'Rates clearance figures received',
-              ${`Figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received. Please review and proceed.`},
-              ${caseId}, ${'/cases/' + caseId})
-          `);
+        const [taParty] = await db.select()
+          .from(casePartiesTable)
+          .where(and(
+            eq(casePartiesTable.caseId, caseId),
+            eq(casePartiesTable.role, "transfer_attorney" as any),
+            sql`${casePartiesTable.userId} IS NOT NULL`,
+          ));
+        if (taParty?.userId) {
+          await db.insert(notificationsTable).values({
+            userId: taParty.userId,
+            type: "milestone",
+            title: "Rates clearance figures received",
+            message: `Figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received. Please review and proceed.`,
+            caseId,
+            actionUrl: `/cases/${caseId}`,
+          });
         }
       } catch (e) { console.error("Auto-clearance routing error:", e); }
     }, providerResp.responseDelayMs);
@@ -792,9 +799,9 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
 
   if (nextStage === "attorneys_appointed") {
     // Notify seller to invite transfer attorney if slot is empty
-    const [existingTA] = qrows(await db.execute(sql`
-      SELECT id FROM case_parties WHERE case_id = ${caseId} AND role = 'transfer_attorney'
-    `));
+    const [existingTA] = await db.select({ id: casePartiesTable.id })
+      .from(casePartiesTable)
+      .where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.role, "transfer_attorney" as any)));
     if (!existingTA) {
       const [sellerParty] = await db.select().from(casePartiesTable).where(
         and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.role, "seller" as any))
@@ -1170,16 +1177,16 @@ router.get("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, re
   const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
   if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
 
-  const rows = await db.execute(sql`
-    SELECT * FROM clearance_requests WHERE case_id = ${caseId} ORDER BY created_at ASC
-  `);
-  res.json(qrows(rows).map(r => ({
-    id: r.id, caseId: r.case_id, clearanceType: r.clearance_type,
-    status: r.status, figuresAmount: r.figures_amount,
-    figuresReceivedAt: r.figures_received_at, paymentConfirmedAt: r.payment_confirmed_at,
-    certificateUrl: r.certificate_url, certificateFileKey: r.certificate_file_key,
-    municipalityReference: r.municipality_reference,
-    notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at,
+  const rows = await db.select().from(clearanceRequestsTable)
+    .where(eq(clearanceRequestsTable.caseId, caseId))
+    .orderBy(clearanceRequestsTable.createdAt);
+  res.json(rows.map(r => ({
+    id: r.id, caseId: r.caseId, clearanceType: r.clearanceType,
+    status: r.status, figuresAmount: r.figuresAmount,
+    figuresReceivedAt: r.figuresReceivedAt, paymentConfirmedAt: r.paymentConfirmedAt,
+    certificateUrl: r.certificateUrl, certificateFileKey: r.certificateFileKey,
+    municipalityReference: r.municipalityReference,
+    notes: r.notes, createdAt: r.createdAt, updatedAt: r.updatedAt,
   })));
 });
 
@@ -1196,11 +1203,15 @@ router.post("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, r
   }
 
   // Check not already requested
-  const [existing] = qrows(await db.execute(sql`
-    SELECT id FROM clearance_requests WHERE case_id = ${caseId} AND clearance_type = ${clearanceType} AND status != 'cancelled'
-  `));
-  if (existing) {
-    res.status(409).json({ error: `A ${clearanceType} clearance request already exists`, requestId: existing.id }); return;
+  const [existingReq] = await db.select({ id: clearanceRequestsTable.id })
+    .from(clearanceRequestsTable)
+    .where(and(
+      eq(clearanceRequestsTable.caseId, caseId),
+      eq(clearanceRequestsTable.clearanceType, clearanceType),
+      ne(clearanceRequestsTable.status, "cancelled"),
+    ));
+  if (existingReq) {
+    res.status(409).json({ error: `A ${clearanceType} clearance request already exists`, requestId: existingReq.id }); return;
   }
 
   // Get listing info for municipality provider
@@ -1218,10 +1229,14 @@ router.post("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, r
   });
 
   const requestId = `cr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  await db.execute(sql`
-    INSERT INTO clearance_requests (id, case_id, clearance_type, status, municipality_reference, notes)
-    VALUES (${requestId}, ${caseId}, ${clearanceType}, 'requested', ${providerResponse.reference}, ${providerResponse.message})
-  `);
+  await db.insert(clearanceRequestsTable).values({
+    id: requestId,
+    caseId,
+    clearanceType,
+    status: "requested",
+    municipalityReference: providerResponse.reference,
+    notes: providerResponse.message,
+  });
 
   // Write audit event
   await db.insert(auditEventsTable).values({
@@ -1235,12 +1250,12 @@ router.post("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, r
   setTimeout(async () => {
     try {
       const figures = providerResponse.estimatedFigures ?? 5000_00;
-      await db.execute(sql`
-        UPDATE clearance_requests
-        SET status = 'figures_received', figures_amount = ${figures},
-            figures_received_at = NOW(), updated_at = NOW()
-        WHERE id = ${requestId}
-      `);
+      await db.update(clearanceRequestsTable).set({
+        status: "figures_received",
+        figuresAmount: figures,
+        figuresReceivedAt: new Date(),
+        updatedAt: new Date(),
+      }).where(eq(clearanceRequestsTable.id, requestId));
       // Notify seller
       if (party.userId) {
         await db.insert(notificationsTable).values({
@@ -1267,58 +1282,61 @@ router.post("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, r
 
 router.patch("/cases/:caseId/clearances/:requestId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const { requestId } = req.params;
+  const requestId = Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId;
 
   const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!)));
   if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
 
-  const [existing] = qrows(await db.execute(sql`SELECT * FROM clearance_requests WHERE id = ${requestId} AND case_id = ${caseId}`));
+  const [existing] = await db.select().from(clearanceRequestsTable)
+    .where(and(eq(clearanceRequestsTable.id, requestId), eq(clearanceRequestsTable.caseId, caseId)));
   if (!existing) { res.status(404).json({ error: "Clearance request not found" }); return; }
 
   const { action, certificateUrl, certificateFileKey, figuresAmount, notes } = req.body;
 
   if (action === "confirm_payment") {
-    await db.execute(sql`
-      UPDATE clearance_requests
-      SET status = 'payment_confirmed', payment_confirmed_at = NOW(), updated_at = NOW()
-      WHERE id = ${requestId}
-    `);
+    await db.update(clearanceRequestsTable).set({
+      status: "payment_confirmed",
+      paymentConfirmedAt: new Date(),
+      updatedAt: new Date(),
+    }).where(eq(clearanceRequestsTable.id, requestId));
   } else if (action === "upload_certificate") {
     // certificateUrl is optional here — a stub marks intent; a real upload flow can provide it
     const urlToStore = certificateUrl ?? `/clearances/${requestId}/certificate-pending`;
-    await db.execute(sql`
-      UPDATE clearance_requests
-      SET status = 'certificate_uploaded', certificate_url = ${urlToStore},
-          certificate_file_key = ${certificateFileKey ?? null}, updated_at = NOW()
-      WHERE id = ${requestId}
-    `);
+    await db.update(clearanceRequestsTable).set({
+      status: "certificate_uploaded",
+      certificateUrl: urlToStore,
+      certificateFileKey: certificateFileKey ?? null,
+      updatedAt: new Date(),
+    }).where(eq(clearanceRequestsTable.id, requestId));
   } else if (action === "update_figures") {
-    await db.execute(sql`
-      UPDATE clearance_requests
-      SET figures_amount = ${Number(figuresAmount)}, notes = ${notes ?? existing.notes},
-          figures_received_at = NOW(), status = 'figures_received', updated_at = NOW()
-      WHERE id = ${requestId}
-    `);
+    await db.update(clearanceRequestsTable).set({
+      figuresAmount: Number(figuresAmount),
+      notes: notes ?? existing.notes,
+      figuresReceivedAt: new Date(),
+      status: "figures_received",
+      updatedAt: new Date(),
+    }).where(eq(clearanceRequestsTable.id, requestId));
   } else {
     res.status(400).json({ error: "action must be 'confirm_payment', 'upload_certificate', or 'update_figures'" });
     return;
   }
 
-  const [updated] = qrows(await db.execute(sql`SELECT * FROM clearance_requests WHERE id = ${requestId}`));
+  const [updated] = await db.select().from(clearanceRequestsTable)
+    .where(eq(clearanceRequestsTable.id, requestId));
 
   await db.insert(auditEventsTable).values({
     caseId, eventType: "clearance_updated",
-    description: `${existing.clearance_type} clearance: ${action.replace(/_/g, " ")}`,
+    description: `${existing.clearanceType} clearance: ${action.replace(/_/g, " ")}`,
     milestone: action === "upload_certificate", stage: "compliance_clearances", createdBy: req.userId!,
   });
 
   res.json({
-    id: updated.id, caseId: updated.case_id, clearanceType: updated.clearance_type,
-    status: updated.status, figuresAmount: updated.figures_amount,
-    figuresReceivedAt: updated.figures_received_at, paymentConfirmedAt: updated.payment_confirmed_at,
-    certificateUrl: updated.certificate_url, certificateFileKey: updated.certificate_file_key,
-    municipalityReference: updated.municipality_reference,
-    notes: updated.notes, createdAt: updated.created_at, updatedAt: updated.updated_at,
+    id: updated.id, caseId: updated.caseId, clearanceType: updated.clearanceType,
+    status: updated.status, figuresAmount: updated.figuresAmount,
+    figuresReceivedAt: updated.figuresReceivedAt, paymentConfirmedAt: updated.paymentConfirmedAt,
+    certificateUrl: updated.certificateUrl, certificateFileKey: updated.certificateFileKey,
+    municipalityReference: updated.municipalityReference,
+    notes: updated.notes, createdAt: updated.createdAt, updatedAt: updated.updatedAt,
   });
 });
 
