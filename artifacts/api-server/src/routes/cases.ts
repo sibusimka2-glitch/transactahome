@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
-import { db, casesTable, casePartiesTable, caseTasksTable, caseDocumentsTable, auditEventsTable, offersTable, listingsTable, mediaAssetsTable, usersTable, notificationsTable, clearanceRequestsTable, bondApplicationsTable } from "@workspace/db";
-import { eq, and, sql, inArray, ne } from "drizzle-orm";
+import { db, casesTable, casePartiesTable, caseTasksTable, caseDocumentsTable, auditEventsTable, offersTable, listingsTable, mediaAssetsTable, usersTable, notificationsTable, clearanceRequestsTable, bondApplicationsTable, caseIssuesTable } from "@workspace/db";
+import { eq, and, sql, inArray, ne, desc } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import path from "path";
 import fs from "fs";
@@ -1231,18 +1231,19 @@ router.get("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res): 
   const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
   if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
 
-  const issues = qrows(await db.execute(sql`
-    SELECT ci.*, u.first_name, u.last_name FROM case_issues ci
-    LEFT JOIN users u ON ci.raised_by_user_id = u.id
-    WHERE ci.case_id = ${caseId}
-    ORDER BY ci.created_at DESC
-  `));
+  const issues = await db.select({
+    issue: caseIssuesTable,
+    raisedByFirstName: usersTable.firstName,
+    raisedByLastName: usersTable.lastName,
+  })
+    .from(caseIssuesTable)
+    .leftJoin(usersTable, eq(caseIssuesTable.raisedByUserId, usersTable.id))
+    .where(eq(caseIssuesTable.caseId, caseId))
+    .orderBy(desc(caseIssuesTable.createdAt));
 
-  res.json(issues.map((i: any) => ({
-    id: i.id, caseId: i.case_id, title: i.title, description: i.description,
-    status: i.status, raisedByUserId: i.raised_by_user_id,
-    raisedByName: i.first_name ? `${i.first_name} ${i.last_name}` : null,
-    createdAt: i.created_at, updatedAt: i.updated_at,
+  res.json(issues.map(({ issue, raisedByFirstName, raisedByLastName }) => ({
+    ...issue,
+    raisedByName: raisedByFirstName ? `${raisedByFirstName} ${raisedByLastName}` : null,
   })));
 });
 
@@ -1257,10 +1258,14 @@ router.post("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res):
   if (!title?.trim()) { res.status(400).json({ error: "title is required" }); return; }
 
   const issueId = `issue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  await db.execute(sql`
-    INSERT INTO case_issues (id, case_id, raised_by_user_id, title, description, status)
-    VALUES (${issueId}, ${caseId}, ${req.userId!}, ${title.trim()}, ${description ?? null}, 'open')
-  `);
+  await db.insert(caseIssuesTable).values({
+    id: issueId,
+    caseId,
+    raisedByUserId: req.userId!,
+    title: title.trim(),
+    description: description ?? null,
+    status: "open",
+  });
 
   await db.insert(auditEventsTable).values({
     caseId, eventType: "issue_raised",

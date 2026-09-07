@@ -13,6 +13,6 @@ description: bond_applications, lender_offers, clearance_requests, case_issues a
 **How to apply:**
 - When adding columns to these tables, add them to the Drizzle schema first, then run `drizzle-kit push`.
 - `ensure-tables.ts` now only contains `ALTER TABLE IF NOT EXISTS` guards for columns added to Drizzle-managed tables (`cases`, `case_tasks`) that pre-date the current schema.
-- `bond.ts` uses typed Drizzle queries (`db.select/insert/update` on `bondApplicationsTable`/`lenderOffersTable`). `cases.ts` clearance_requests routes still use raw SQL — that conversion is pending.
+- API routes for bond applications, lender offers, clearance requests, and case issues use typed Drizzle queries. Keep new route work on these tables typed rather than reverting to raw SQL.
 - `interestRate` on `lenderOffersTable` is Drizzle `numeric()` which returns `string | null` — call `Number(o.interestRate)` before arithmetic or passing to `rankOffers()`.
 - `req.params.offerId` (and similar) is typed `string | string[]` by Express — always cast: `const offerId = req.params.offerId as string`.
