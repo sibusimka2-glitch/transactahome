@@ -12,8 +12,7 @@ import { updateArchiveRetentionSafeguard } from "../services/archive-retention";
 const router: IRouter = Router();
 function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
 
-// ─── Admin-only guard ──────────────────────────────────────────────────────────
-
+const STALE_PROFESSIONAL_INVITE_DAYS = 7;
 function requireAdmin(req: AuthRequest, res: any, next: any) {
   if (req.userRole !== "admin") {
     res.status(403).json({ error: "Admin access required" });
@@ -146,52 +145,19 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       }
     }
 
-    const result = allCases.map((c: any) => {
-      const activeRoles = activeRolesByCase[c.id] ?? new Set();
-      const invitedRoles = invitedRolesByCase[c.id] ?? new Set();
-      const pendingInvites = [...(pendingInvitesByCase[c.id]?.values() ?? [])]
-        .sort((a, b) => {
-          if (!a.invitedAt) return 1;
-          if (!b.invitedAt) return -1;
-          return new Date(a.invitedAt).getTime() - new Date(b.invitedAt).getTime();
-        });
-      const bondApplication = bondByCase.get(c.id);
-      const needsOriginator = bondApplication?.originationMode === "human_assisted"
-        && bondApplication.escalationStatus !== "resolved";
-      const requiredRoles = [...proRoles, ...(needsOriginator ? ["bond_originator"] : [])];
-      const missingRoles = requiredRoles.filter(role => !activeRoles.has(role) && !invitedRoles.has(role));
-      const pendingRoles = requiredRoles.filter(role => !activeRoles.has(role) && invitedRoles.has(role));
-      return {
-        id: c.id,
-        listingSuburb: c.suburb ?? "Property",
-        listingCoverPhotoUrl: c.cover_photo_url ?? null,
-        offerPrice: Number(c.offer_price ?? 0),
-        status: c.status,
-        stage: c.stage,
-        healthStatus: c.health_status ?? "on_track",
-        healthResetGraceUntil: c.healthResetGraceUntil ?? null,
-        pendingTaskCount: taskCountMap[c.id] ?? 0,
-        overdueTasks: overdueByCase[c.id] ?? [],
-        unassignedPros: missingRoles.length > 0 || pendingRoles.length > 0,
-        missingRoles,
-        pendingRoles,
-        pendingInvites,
-        oldestPendingInviteAt: pendingInvites.find(
-          invite => pendingRoles.includes(invite.role) && invite.invitedAt,
-        )?.invitedAt ?? null,
-        bondOrigination: bondApplication ? {
-          originationMode: bondApplication.originationMode,
-          escalationStatus: bondApplication.escalationStatus,
-          complexityReasons: bondApplication.complexityReasons,
-        } : {
-          originationMode: "app_led",
-          escalationStatus: "not_escalated",
-          complexityReasons: [],
-        },
-        createdAt: c.created_at,
-        updatedAt: c.updated_at,
-      };
-    });
+  const result = await db.execute(sql`
+    UPDATE audit_events
+    SET created_at = NOW() - (${hoursAgo} * INTERVAL '1 hour')
+    WHERE id = (
+      SELECT id
+      FROM audit_events
+      WHERE case_id = ${caseId}
+        AND event_type = 'admin_health_reset'
+      ORDER BY created_at DESC
+      LIMIT 1
+    )
+    RETURNING id
+  `);
 
     const summary = {
       stalled: result.filter((c: any) => c.healthStatus === "stalled").length,
@@ -323,34 +289,13 @@ router.patch("/admin/case-archives/:archiveId/retention", requireAuth, requireAd
     return;
   }
 
-  const updated = await db.transaction(async tx => {
-    const [previous] = await tx.select().from(caseArchivesTable)
-      .where(eq(caseArchivesTable.id, archiveId)).for("update");
-    if (!previous) return null;
-    const archive = await updateArchiveRetentionSafeguard({
-      archiveId,
-      legalHold,
-      retainUntil: parsedRetainUntil,
-      reason: reason.trim(),
-    }, tx);
-    if (!archive) return null;
-    await tx.insert(auditEventsTable).values({
-      caseId: archive.caseId,
-      eventType: "archive_retention_changed",
-      description: `Archive retention safeguards updated: ${reason.trim()}`,
-      milestone: false,
-      createdBy: req.userId!,
-      metadata: {
-        archiveId,
-        previousLegalHold: previous.legalHold,
-        previousRetainUntil: previous.retainUntil?.toISOString() ?? null,
-        legalHold,
-        retainUntil: parsedRetainUntil?.toISOString() ?? null,
-        reason: reason.trim(),
-      },
-    });
-    return archive;
-  });
+    const updated = await db.execute(sql`
+      SELECT COUNT(*)::int AS count
+      FROM case_tasks
+      WHERE case_id = ${caseId}
+        AND due_date < NOW()
+        AND status IN ('pending', 'in_progress')
+    `);
   if (!updated) {
     res.status(404).json({ error: "Archive not found" });
     return;

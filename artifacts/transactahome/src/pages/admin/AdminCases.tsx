@@ -76,6 +76,8 @@ interface AdminCase {
     name: string | null
     email: string | null
     invitedAt: string | null
+    daysPending: number | null
+    isStale: boolean
   }>
 
   oldestPendingInviteAt: string | null
@@ -432,12 +434,23 @@ function UnassignedProsSection({
                       </div>
                     ))}
                     {c.pendingInvites.map(invite => (
-                      <div key={invite.role} className="flex items-center justify-between gap-2">
+                      <div
+                        key={invite.role}
+                        className={cn(
+                          "flex items-center justify-between gap-2 rounded-md",
+                          invite.isStale && "border border-red-200 bg-red-50 px-2 py-2",
+                        )}
+                        data-testid={invite.isStale ? `stale-invite-${c.id}-${invite.role}` : undefined}
+                      >
                         <div className="flex items-start gap-2 text-xs min-w-0">
-                          <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                          {invite.isStale
+                            ? <AlertTriangle className="h-3.5 w-3.5 text-red-600 shrink-0" />
+                            : <Clock className="h-3 w-3 text-amber-500 shrink-0" />}
                           <div className="min-w-0">
-                            <p className="text-amber-700 font-medium">
+                            <p className={cn("font-medium", invite.isStale ? "text-red-800" : "text-amber-700")}>
+                              {invite.isStale ? "Follow up: " : ""}
                               {MISSING_ROLE_LABELS[invite.role] ?? invite.role}
+                              {invite.isStale ? ` invite for ${c.listingSuburb} is stale` : ""}
                             </p>
                             <p className="text-muted-foreground truncate">
                               {invite.name || invite.email || "Invitee details unavailable"}
@@ -445,8 +458,11 @@ function UnassignedProsSection({
                             </p>
                           </div>
                         </div>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
-                          {invite.invitedAt ? `Pending ${daysSince(invite.invitedAt)}d` : "Pending"}
+                        <span className={cn(
+                          "inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold",
+                          invite.isStale ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800",
+                        )}>
+                          {invite.daysPending !== null ? `Pending ${invite.daysPending}d` : "Pending"}
                         </span>
                       </div>
                     ))}
