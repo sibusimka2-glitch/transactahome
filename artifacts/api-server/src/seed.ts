@@ -803,9 +803,11 @@ async function seedBondApplicationCase(
 // ─── MAIN ─────────────────────────────────────────────────────────────────────
 async function main() {
   console.log("\n🌱 TransactaHome seed starting…\n");
-  // Ensure all auxiliary columns and tables exist before seeding
-  await ensureTables();
+  // This command is an explicit destructive reseed. Wipe first so stale duplicate
+  // active tasks cannot block creation of the uniqueness index in ensureTables.
   await wipe();
+  // Ensure all auxiliary columns, tables, and indexes exist before inserting seed data.
+  await ensureTables();
   const { seller1, seller2, buyer1, buyer2, attorney1 } = await seedUsers();
   await seedMarketStats();
   const listings = await seedListings(seller1.id, seller2.id);
