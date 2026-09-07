@@ -1649,9 +1649,99 @@ async function runPathJ() {
   console.log("\n✅ PATH J complete");
 }
 
+async function runPathK() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH K — Multi-round Offer Negotiation");
+  console.log("═══════════════════════════════════════");
+
+  const buyer = await registerFreshBuyer("k1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) { check("Live listing for Path K", false, "no live listings"); return; }
+
+  const buyerPrice = Math.round(listing.askingPrice * 0.90);
+  const sellerPrice = Math.round(listing.askingPrice * 0.97);
+  const compromisePrice = Math.round(listing.askingPrice * 0.94);
+
+  const v1Res = await api("POST", `/api/listings/${listing.id}/offers`, {
+    offerPrice: buyerPrice,
+    depositAmount: Math.round(buyerPrice * 0.1),
+    financeType: "bond",
+    bondAmount: Math.round(buyerPrice * 0.9),
+    occupationDate: "2026-11-15",
+    has72HourClause: false,
+  }, buyer.token);
+  check("Buyer submits version 1 (K)", v1Res.status === 201, JSON.stringify(v1Res.data));
+  check("Initial offer version = 1 (K)", v1Res.data?.version === 1, `got ${v1Res.data?.version}`);
+  const v1Id = v1Res.data?.id;
+  const caseId = v1Res.data?.caseId;
+  if (!v1Id || !caseId) { check("Version 1 id and caseId present (K)", false, JSON.stringify(v1Res.data)); return; }
+
+  const v2Res = await api("POST", `/api/offers/${v1Id}/counter`, {
+    offerPrice: sellerPrice,
+    message: "Seller counter-offer",
+  }, SELLER_TOKEN);
+  check("Seller counters with version 2 (K)", v2Res.status === 201, JSON.stringify(v2Res.data));
+  check("Seller counter version = 2 (K)", v2Res.data?.version === 2, `got ${v2Res.data?.version}`);
+  check("Version 2 parent is version 1 (K)", v2Res.data?.parentOfferId === v1Id,
+    `got ${v2Res.data?.parentOfferId}`);
+  const v2Id = v2Res.data?.id;
+  if (!v2Id) return;
+
+  const sellerRepeat = await api("POST", `/api/offers/${v2Id}/counter`, {
+    offerPrice: sellerPrice,
+  }, SELLER_TOKEN);
+  check("Seller cannot counter own version (K)", sellerRepeat.status === 403,
+    `got ${sellerRepeat.status}: ${JSON.stringify(sellerRepeat.data)}`);
+
+  const v3Res = await api("POST", `/api/offers/${v2Id}/counter`, {
+    offerPrice: compromisePrice,
+    message: "Buyer compromise counter-offer",
+  }, buyer.token);
+  check("Buyer counters back with version 3 (K)", v3Res.status === 201, JSON.stringify(v3Res.data));
+  check("Buyer counter version = 3 (K)", v3Res.data?.version === 3, `got ${v3Res.data?.version}`);
+  check("Version 3 parent is version 2 (K)", v3Res.data?.parentOfferId === v2Id,
+    `got ${v3Res.data?.parentOfferId}`);
+  const v3Id = v3Res.data?.id;
+  if (!v3Id) return;
+
+  const [v1Check, v2Check] = await Promise.all([
+    api("GET", `/api/offers/${v1Id}`, null, buyer.token),
+    api("GET", `/api/offers/${v2Id}`, null, buyer.token),
+  ]);
+  check("Version 1 remains countered (K)", v1Check.data?.status === "countered",
+    `got ${v1Check.data?.status}`);
+  check("Version 2 is countered (K)", v2Check.data?.status === "countered",
+    `got ${v2Check.data?.status}`);
+
+  const acceptRes = await api("POST", `/api/offers/${v3Id}/accept`, {}, SELLER_TOKEN);
+  check("Seller accepts buyer version 3 (K)", acceptRes.status === 200, JSON.stringify(acceptRes.data));
+  check("Version 3 accepted (K)", acceptRes.data?.status === "accepted", `got ${acceptRes.data?.status}`);
+
+  const buyerSign = await api("POST", `/api/offers/${v3Id}/sign`, {
+    signedDocumentUrl: "https://mock/buyer-k.pdf",
+  }, buyer.token);
+  check("Buyer signs final counter (K)", buyerSign.status === 200, JSON.stringify(buyerSign.data));
+  const sellerSign = await api("POST", `/api/offers/${v3Id}/sign`, {
+    signedDocumentUrl: "https://mock/seller-k.pdf",
+  }, SELLER_TOKEN);
+  check("Seller signs final counter (K)", sellerSign.status === 200, JSON.stringify(sellerSign.data));
+  check("Final counter fully signed (K)", sellerSign.data?.status === "fully_signed",
+    `got ${sellerSign.data?.status}`);
+
+  const caseRes = await api("GET", `/api/cases/${caseId}`, null, buyer.token);
+  check("Case reaches signed after multi-round negotiation (K)", caseRes.data?.stage === "signed",
+    `got ${caseRes.data?.stage}`);
+
+  console.log(`\n✅ PATH K complete — caseId: ${caseId}`);
+}
+
 async function runSuite() {
   console.log("🏠 TransactaHome E2E Demo Verification");
-  console.log("========================================\n");
+  console.log("════════════════════════════════════════\n");
 
   currentStep = "creating the E2E log marker";
   await execFileAsync("touch", ["/tmp/e2e-start-marker"], { signal: e2eSignal });
@@ -1686,7 +1776,7 @@ async function runSuite() {
       ["Path A", runPathA], ["Path B", runPathB], ["Path G", runPathG],
       ["Path C", runPathC], ["Path D", runPathD], ["Path E", runPathE],
       ["Path F", runPathF], ["Path H", runPathH], ["Path I", runPathI],
-      ["Path J", runPathJ],
+      ["Path J", runPathJ], ["Path K", runPathK],
     ]) {
       currentStep = name;
       await runPath();

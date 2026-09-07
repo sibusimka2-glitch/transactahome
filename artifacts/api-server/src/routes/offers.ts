@@ -231,6 +231,23 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
   if (original.sellerId !== req.userId && original.buyerId !== req.userId) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
+  if (original.status !== "pending") {
+    res.status(400).json({
+      error: `Cannot counter an offer with status "${original.status}". Only pending offers can be countered.`,
+      currentStatus: original.status,
+    });
+    return;
+  }
+
+  // Negotiation must alternate: only the party who received this version may counter it.
+  const proposedById = original.proposedBy ?? original.buyerId;
+  if (req.userId === proposedById) {
+    const proposerLabel = proposedById === original.buyerId ? "buyer" : "seller";
+    res.status(403).json({
+      error: `This offer was proposed by the ${proposerLabel}. Only the other party can counter it.`,
+    });
+    return;
+  }
 
   // Validate required field
   const { offerPrice, depositAmount, financeType, bondAmount, occupationDate,
