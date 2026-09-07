@@ -29,6 +29,20 @@ const registerSchema = z.object({
 
 type RegisterFormValues = z.infer<typeof registerSchema>
 
+type RegistrationError = {
+  data?: {
+    code?: string
+    error?: string
+  }
+  message?: string
+}
+
+export function getRegistrationErrorMessage(error: RegistrationError) {
+  return error.data?.code === "REGISTRATION_RETRYABLE"
+    ? "Your account was not created. You can safely try signing up again."
+    : error.data?.error ?? error.message ?? "An error occurred during registration."
+}
+
 // ─── Component ─────────────────────────────────────────────────────────────────
 
 export default function RegisterPage() {
@@ -67,9 +81,7 @@ export default function RegisterPage() {
       toast({ title: "Welcome to TransactaHome!", description: "Your account is ready." })
       setLocation("/dashboard")
     } catch (error: any) {
-      const msg = error?.data?.code === "REGISTRATION_RETRYABLE"
-        ? "Your account was not created. You can safely try signing up again."
-        : error?.data?.error ?? error?.message ?? "An error occurred during registration."
+      const msg = getRegistrationErrorMessage(error)
       toast({ variant: "destructive", title: "Registration failed", description: msg })
     }
   }
