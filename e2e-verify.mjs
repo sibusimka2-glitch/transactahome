@@ -1229,6 +1229,114 @@ async function runPathF() {
   console.log(`\n✅ PATH F complete — caseId: ${caseId}`);
 }
 
+async function runPathM() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH M — Concurrent First Bond Application");
+  console.log("═══════════════════════════════════════");
+  console.log("Verifies: two simultaneous first applications create one application and one lender fan-out");
+
+  const buyer = await registerFreshBuyer("m1");
+  if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
+
+  console.log("\n📋 Create a dedicated case with no bond application (M)…");
+  const askingPrice = 240000000;
+  const newListRes = await api("POST", "/api/listings", {
+    suburb: "Path M Bond Race",
+    city: "Johannesburg",
+    province: "Gauteng",
+    postalCode: "2000",
+    propertyType: "freehold",
+    erfSize: 360,
+    beds: 3,
+    baths: 2,
+    garages: 1,
+    askingPrice,
+    maritalStatus: "single",
+    isSectionalTitle: false,
+  }, SELLER_TOKEN);
+  check("Create listing for PATH M 201", newListRes.status === 201, JSON.stringify(newListRes.data));
+  const listingId = newListRes.data?.id;
+  if (!listingId) return;
+
+  const liveRes = await api("PATCH", `/api/listings/${listingId}/status`, { status: "live" }, SELLER_TOKEN);
+  check("Publish listing for PATH M", liveRes.status === 200, JSON.stringify(liveRes.data));
+
+  const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
+    offerPrice: askingPrice,
+    depositAmount: 24000000,
+    financeType: "bond",
+    bondAmount: 216000000,
+    occupationDate: "2026-11-01",
+    has72HourClause: false,
+  }, buyer.token);
+  check("POST offer 201 (M)", offerRes.status === 201, JSON.stringify(offerRes.data));
+  const offerId = offerRes.data?.id;
+  if (!offerId) return;
+
+  await api("POST", `/api/offers/${offerId}/accept`, {}, SELLER_TOKEN);
+  await api("POST", `/api/offers/${offerId}/sign`, { signedDocumentUrl: "https://mock/buyer-m.pdf" }, buyer.token);
+  const sellerSign = await api("POST", `/api/offers/${offerId}/sign`, {
+    signedDocumentUrl: "https://mock/seller-m.pdf",
+  }, SELLER_TOKEN);
+  const caseId = sellerSign.data?.caseId;
+  check("caseId from sign (M)", !!caseId, JSON.stringify(sellerSign.data));
+  if (!caseId) return;
+
+  await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  const progressToBond = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, buyer.token);
+  check("Stage = bond_application (M)", progressToBond.data?.stage === "bond_application",
+    `got ${progressToBond.data?.stage}`);
+
+  const applicationBody = {
+    caseId,
+    loanAmount: 216000000,
+    depositAmount: 24000000,
+    propertyValue: askingPrice,
+    incomeMonthly: 8500000,
+    expensesMonthly: 2000000,
+    employmentType: "employed",
+    employmentDurationMonths: 60,
+    termMonths: 240,
+  };
+
+  console.log("\n📋 Fire two concurrent first-time /bond/apply requests (M)…");
+  const concurrentApplications = await Promise.all([
+    api("POST", "/api/bond/apply", applicationBody, buyer.token),
+    api("POST", "/api/bond/apply", applicationBody, buyer.token),
+  ]);
+  const statuses = concurrentApplications.map(result => result.status).sort();
+  check("Concurrent first applications return exactly one 202 and one 409 (M)",
+    statuses[0] === 202 && statuses[1] === 409,
+    `got ${JSON.stringify(concurrentApplications)}`);
+
+  const acceptedApplication = concurrentApplications.find(result => result.status === 202);
+  const applicationId = acceptedApplication?.data?.applicationId;
+  check("Winning first application returns applicationId (M)", !!applicationId,
+    JSON.stringify(acceptedApplication?.data));
+
+  const fanOutComplete = await pollUntil(async () => {
+    const status = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = status.data?.totalLenders ?? 0;
+    return total > 0 && (status.data?.offers?.length ?? 0) >= total;
+  }, 15000, 500, "first-application lender fan-out (Path M)");
+  check("First application lender fan-out completes (M)", fanOutComplete);
+
+  const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  const applications = [
+    bondStatus.data?.application,
+    ...(bondStatus.data?.applicationHistory ?? []).map(entry => entry.application),
+  ].filter(Boolean);
+  check("Exactly one bond application exists after concurrent first clicks (M)",
+    applications.length === 1 && applications[0]?.id === applicationId,
+    `applications=${JSON.stringify(applications.map(application => application.id))}`);
+  check("Exactly one set of lender offers exists after concurrent first clicks (M)",
+    (bondStatus.data?.totalLenders ?? 0) > 0
+      && bondStatus.data?.offers?.length === bondStatus.data?.totalLenders,
+    `offers=${bondStatus.data?.offers?.length}, lenders=${bondStatus.data?.totalLenders}`);
+
+  console.log(`\n✅ PATH M complete — caseId: ${caseId}`);
+}
+
 async function runPathG() {
   console.log("\n═══════════════════════════════════════");
   console.log("PATH G — Bond re-submit rejected on cancelled case");
@@ -2049,7 +2157,7 @@ async function runSuite() {
     for (const [name, runPath] of [
       ["Path A", runPathA], ["Path B", runPathB], ["Path G", runPathG],
       ["Path C", runPathC], ["Path D", runPathD], ["Path E", runPathE],
-      ["Path F", runPathF], ["Path H", runPathH], ["Path I", runPathI],
+      ["Path F", runPathF], ["Path M", runPathM], ["Path H", runPathH], ["Path I", runPathI],
       ["Path J", runPathJ], ["Path K", runPathK], ["Path L", runPathL],
     ]) {
       currentStep = name;

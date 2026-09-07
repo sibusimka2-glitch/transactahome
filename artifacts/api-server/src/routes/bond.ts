@@ -230,6 +230,15 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
 
     return null;
   });
+
+  if (existingApplication) {
+    res.status(409).json({
+      error: "A bond application already exists for this case",
+      applicationId: existingApplication.id,
+    });
+    return;
+  }
+
   const lenderApp: LenderApplication = {
     applicationId, caseId,
     loanAmount: Number(loanAmount), depositAmount: Number(depositAmount ?? 0),
