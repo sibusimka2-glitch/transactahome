@@ -54,19 +54,44 @@ describe("runGlobalEscalationChaser — admin health reset grace", () => {
       .toEqual(expect.arrayContaining([now]));
   });
 
-  it("retains the stalled update guard after the grace filter", async () => {
+  it.each([
+    {
+      name: "at-risk",
+      daysOverdue: 8,
+      snapshotHealthStatus: "on_track",
+      update: "SET health_status = 'at_risk'",
+    },
+    {
+      name: "stalled",
+      daysOverdue: 11,
+      snapshotHealthStatus: "at_risk",
+      update: "SET health_status = 'stalled'",
+    },
+  ])("does not apply a stale $name update after an admin reset", async ({
+    daysOverdue,
+    snapshotHealthStatus,
+    update,
+  }) => {
+    const now = new Date("2026-09-07T12:00:00.000Z");
+    let healthResetGraceUntil: Date | null = null;
+    let healthStatus = snapshotHealthStatus;
+
     execute.mockImplementation(async (query: unknown) => {
       const text = queryText(query);
       if (text.includes("FROM case_tasks ct")) {
+        // The case is eligible in the initial snapshot, then an admin resets it
+        // before the chaser reaches either health-status update.
+        healthResetGraceUntil = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+        healthStatus = "on_track";
         return {
           rows: [{
             id: "task-1",
             case_id: "case-1",
             title: "Transfer documents",
             assigned_role: "seller",
-            due_date: new Date(Date.now() - 11 * 86400000),
+            due_date: new Date(now.getTime() - daysOverdue * 86400000),
             target_days: 5,
-            health_status: "at_risk",
+            health_status: snapshotHealthStatus,
           }],
         };
       }
@@ -76,15 +101,27 @@ describe("runGlobalEscalationChaser — admin health reset grace", () => {
       if (text.includes("SELECT id FROM notifications")) {
         return { rows: [{ id: "existing-notification" }] };
       }
+      if (text.includes("UPDATE cases SET health_status")) {
+        const queryParameters = (query as { queryChunks?: unknown[] }).queryChunks ?? [];
+        const rechecksGrace = text.includes("health_reset_grace_until IS NULL")
+          && text.includes("health_reset_grace_until <=")
+          && queryParameters.includes(now);
+        if (!rechecksGrace || healthResetGraceUntil === null || healthResetGraceUntil <= now) {
+          healthStatus = text.includes("'stalled'") ? "stalled" : "at_risk";
+        }
+      }
       return { rows: [] };
     });
 
-    await runGlobalEscalationChaser();
+    await runGlobalEscalationChaser(now);
 
-    const stalledUpdate = execute.mock.calls
-      .map(([query]) => queryText(query))
-      .find((text) => text.includes("SET health_status = 'stalled'"));
-    expect(stalledUpdate).toContain("WHERE id =");
-    expect(stalledUpdate).toContain("health_status != 'stalled'");
+    const healthUpdateCall = execute.mock.calls
+      .map(([query]) => query)
+      .find((query) => queryText(query).includes(update));
+    expect(healthUpdateCall).toBeDefined();
+    expect(queryText(healthUpdateCall)).toContain("health_reset_grace_until IS NULL");
+    expect(queryText(healthUpdateCall)).toContain("health_reset_grace_until <=");
+    expect((healthUpdateCall as { queryChunks: unknown[] }).queryChunks).toContain(now);
+    expect(healthStatus).toBe("on_track");
   });
 });

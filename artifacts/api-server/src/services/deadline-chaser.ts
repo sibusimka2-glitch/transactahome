@@ -345,6 +345,10 @@ async function runGlobalEscalationChaserUnlocked(now: Date): Promise<void> {
           await db.execute(sql`
             UPDATE cases SET health_status = 'at_risk', updated_at = NOW()
             WHERE id = ${task.case_id} AND health_status = 'on_track'
+              AND (
+                health_reset_grace_until IS NULL
+                OR health_reset_grace_until <= ${now}
+              )
               AND EXISTS (
                 SELECT 1 FROM case_tasks
                 WHERE id = ${task.id} AND status IN ('pending', 'in_progress')
@@ -382,6 +386,10 @@ async function runGlobalEscalationChaserUnlocked(now: Date): Promise<void> {
         await db.execute(sql`
           UPDATE cases SET health_status = 'stalled', updated_at = NOW()
           WHERE id = ${task.case_id} AND health_status != 'stalled'
+            AND (
+              health_reset_grace_until IS NULL
+              OR health_reset_grace_until <= ${now}
+            )
             AND EXISTS (
               SELECT 1 FROM case_tasks
               WHERE id = ${task.id} AND status IN ('pending', 'in_progress')
