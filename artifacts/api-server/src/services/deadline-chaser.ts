@@ -288,6 +288,10 @@ async function runGlobalEscalationChaserUnlocked(): Promise<void> {
           await db.execute(sql`
             UPDATE cases SET health_status = 'at_risk', updated_at = NOW()
             WHERE id = ${task.case_id} AND health_status = 'on_track'
+              AND EXISTS (
+                SELECT 1 FROM case_tasks
+                WHERE id = ${task.id} AND status IN ('pending', 'in_progress')
+              )
           `);
           const counterparties = parties.filter((p: any) => p.role !== task.assigned_role && p.user_id);
           for (const cp of counterparties) {
@@ -321,6 +325,10 @@ async function runGlobalEscalationChaserUnlocked(): Promise<void> {
         await db.execute(sql`
           UPDATE cases SET health_status = 'stalled', updated_at = NOW()
           WHERE id = ${task.case_id} AND health_status != 'stalled'
+            AND EXISTS (
+              SELECT 1 FROM case_tasks
+              WHERE id = ${task.id} AND status IN ('pending', 'in_progress')
+            )
         `);
       }
     } catch (e) {
