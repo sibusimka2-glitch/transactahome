@@ -64,7 +64,7 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
 
     // Fetch all parties for these cases to find responsible person names
     const allParties = qrows(await db.execute(sql`
-      SELECT cp.case_id, cp.role, cp.name, cp.email, cp.user_id, cp.status
+      SELECT cp.case_id, cp.role, cp.name, cp.email, cp.user_id, cp.status, cp.created_at
       FROM case_parties cp
       WHERE cp.case_id IN (${caseIdList})
     `));
@@ -118,16 +118,13 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
 
     const activeRolesByCase: Record<string, Set<string>> = {};
     const invitedRolesByCase: Record<string, Set<string>> = {};
-    for (const p of allParties) {
-      if (p.status === "active") {
-        if (!activeRolesByCase[p.case_id]) activeRolesByCase[p.case_id] = new Set();
-        activeRolesByCase[p.case_id].add(p.role);
-      } else if (p.status === "invited") {
-        if (!invitedRolesByCase[p.case_id]) invitedRolesByCase[p.case_id] = new Set();
-        invitedRolesByCase[p.case_id].add(p.role);
-      }
-    }
 
+    const pendingInvitesByCase: Record<string, Map<string, {
+      role: string;
+      name: string | null;
+      email: string | null;
+      invitedAt: string | null;
+    }>> = {};
   const result = await db.execute(sql`
     UPDATE audit_events
     SET created_at = NOW() - (${hoursAgo} * INTERVAL '1 hour')
@@ -147,31 +144,6 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       at_risk: result.filter((c: any) => c.healthStatus === "at_risk").length,
       on_track: result.filter((c: any) => c.healthStatus === "on_track").length,
     };
-
-  const archives = qrows(await db.execute(sql`
-    SELECT ca.id, ca.case_id, ca.archived_at, ca.legal_hold, ca.retain_until,
-           ca.retention_reason, c.status, l.suburb,
-           u.first_name, u.last_name,
-           latest_event.description AS latest_change,
-           latest_event.created_at AS latest_change_at,
-           actor.first_name AS changed_by_first_name,
-           actor.last_name AS changed_by_last_name
-    FROM case_archives ca
-    JOIN cases c ON c.id = ca.case_id
-    LEFT JOIN listings l ON l.id = c.listing_id
-    LEFT JOIN users u ON u.id = ca.user_id
-    LEFT JOIN LATERAL (
-      SELECT ae.description, ae.created_at, ae.created_by
-      FROM audit_events ae
-      WHERE ae.case_id = ca.case_id
-        AND ae.event_type = 'archive_retention_changed'
-        AND ae.metadata->>'archiveId' = ca.id
-      ORDER BY ae.created_at DESC
-      LIMIT 1
-    ) latest_event ON TRUE
-    LEFT JOIN users actor ON actor.id = latest_event.created_by
-    ORDER BY ca.legal_hold DESC, ca.retain_until DESC NULLS LAST, ca.archived_at DESC
-  `));
   const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
   const { healthStatus } = req.body;
 
@@ -329,13 +301,15 @@ router.post("/admin/dev/backdate-health-reset", requireAuth, requireAdmin, async
 });
 
 export default router;
-
     const invitedRolesByCase: Record<string, Set<string>> = {};
 
-  const { legalHold, retainUntil, reason } = req.body ?? {};
-
-  const archiveId = Array.isArray(req.params.archiveId) ? req.params.archiveId[0] : req.params.archiveId;
-
-  let parsedRetainUntil: Date | null | undefined;
+    const pendingInvitesByCase: Record<string, Map<string, {
+      role: string;
+      name: string | null;
+      email: string | null;
+      invitedAt: string | null;
+    }>> = {};
 
     const ran = await runGlobalEscalationChaser();
+
+        const existingInvite = pendingInvitesByCase[p.case_id].get(p.role);

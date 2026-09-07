@@ -68,6 +68,13 @@ interface AdminCase {
   updatedAt: string
 
   pendingRoles: string[]
+
+  pendingInvites: Array<{
+    role: string
+    name: string | null
+    email: string | null
+    invitedAt: string | null
+  }>
 }
 
 interface AdminCasesData {
@@ -375,16 +382,22 @@ function UnassignedProsSection({
                         />
                       </div>
                     ))}
-                    {c.pendingRoles.map(role => (
-                      <div key={role} className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-xs">
+                    {c.pendingInvites.map(invite => (
+                      <div key={invite.role} className="flex items-center justify-between gap-2">
+                        <div className="flex items-start gap-2 text-xs min-w-0">
                           <Clock className="h-3 w-3 text-amber-500 shrink-0" />
-                          <span className="text-amber-700 font-medium">
-                            {MISSING_ROLE_LABELS[role] ?? role}
-                          </span>
+                          <div className="min-w-0">
+                            <p className="text-amber-700 font-medium">
+                              {MISSING_ROLE_LABELS[invite.role] ?? invite.role}
+                            </p>
+                            <p className="text-muted-foreground truncate">
+                              {invite.name || invite.email || "Invitee details unavailable"}
+                              {invite.name && invite.email ? ` · ${invite.email}` : ""}
+                            </p>
+                          </div>
                         </div>
                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
-                          Pending
+                          {invite.invitedAt ? `Pending ${daysSince(invite.invitedAt)}d` : "Pending"}
                         </span>
                       </div>
                     ))}

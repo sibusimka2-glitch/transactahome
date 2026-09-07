@@ -127,6 +127,20 @@ async function addProfessional(caseId: string, role: "transfer_attorney" | "bond
   return professional;
 }
 
+async function inviteProfessional(
+  caseId: string,
+  role: "transfer_attorney" | "bond_attorney",
+  details: { name: string; email: string; createdAt: Date },
+) {
+  await db.insert(casePartiesTable).values({
+    caseId,
+    role,
+    name: details.name,
+    email: details.email,
+    status: "invited",
+    createdAt: details.createdAt,
+  });
+}
 async function getAdminCase(token: string, caseId: string) {
   const response = await supertest(app)
     .get("/api/admin/cases")
@@ -136,8 +150,10 @@ async function getAdminCase(token: string, caseId: string) {
 }
 
 describe("GET /api/admin/cases — live professional assignments", () => {
-  it("reopens a missing role after removal and closes it after replacement", async () => {
+  it("returns pending invitee details and timestamps without exposing active professionals", async () => {
     const { caseId, token } = await seedActiveCase();
+
+    const invitedAt = new Date("2026-09-01T10:00:00.000Z");
     await addProfessional(caseId, "transfer_attorney", "original-transfer");
     const originalBondAttorney = await addProfessional(caseId, "bond_attorney", "original-bond");
 
@@ -265,3 +281,5 @@ describe("GET /api/admin/cases — live professional assignments", () => {
     }
   });
 });
+
+    const adminCase = await getAdminCase(token, caseId);
