@@ -2209,27 +2209,30 @@ async function runPathL() {
   const accepted = await api("POST", `/api/offers/${originalOfferId}/accept`, {}, SELLER_TOKEN);
   check("L: Seller accepts original offer", accepted.status === 200, JSON.stringify(accepted.data));
 
-  const competingOffer = await api("POST", `/api/listings/${listing.id}/offers`, {
-    offerPrice: listing.askingPrice,
-    depositAmount: Math.round(listing.askingPrice * 0.1),
-    financeType: "cash",
-    occupationDate: "2026-11-15",
-    has72HourClause: false,
-  }, competingBuyer.token);
-  check("L: Better competing offer submitted", competingOffer.status === 201,
-    JSON.stringify(competingOffer.data));
+  const [competingOffer, secondCompetingOffer] = await Promise.all([
+    api("POST", `/api/listings/${listing.id}/offers`, {
+      offerPrice: listing.askingPrice,
+      depositAmount: Math.round(listing.askingPrice * 0.1),
+      financeType: "cash",
+      occupationDate: "2026-11-15",
+      has72HourClause: false,
+    }, competingBuyer.token),
+    api("POST", `/api/listings/${listing.id}/offers`, {
+      offerPrice: listing.askingPrice + 100000,
+      depositAmount: Math.round(listing.askingPrice * 0.1),
+      financeType: "cash",
+      occupationDate: "2026-11-10",
+      has72HourClause: false,
+    }, secondCompetingBuyer.token),
+  ]);
+  check("L: Both simultaneous better offers are created",
+    competingOffer.status === 201 && secondCompetingOffer.status === 201,
+    `first: ${competingOffer.status} ${JSON.stringify(competingOffer.data)}; second: ${secondCompetingOffer.status} ${JSON.stringify(secondCompetingOffer.data)}`);
 
-  const secondCompetingOffer = await api("POST", `/api/listings/${listing.id}/offers`, {
-    offerPrice: listing.askingPrice + 100000,
-    depositAmount: Math.round(listing.askingPrice * 0.1),
-    financeType: "cash",
-    occupationDate: "2026-11-10",
-    has72HourClause: false,
-  }, secondCompetingBuyer.token);
-  check("L: Second better competing offer submitted", secondCompetingOffer.status === 201,
-    JSON.stringify(secondCompetingOffer.data));
-
-  const notifications = await api("GET", "/api/notifications", null, originalBuyer.token);
+  const [notifications, timeline] = await Promise.all([
+    api("GET", "/api/notifications", null, originalBuyer.token),
+    api("GET", `/api/cases/${originalCaseId}/timeline`, null, originalBuyer.token),
+  ]);
   check("L: Original buyer notifications load", notifications.status === 200,
     JSON.stringify(notifications.data));
   const clauseNotifications = (notifications.data ?? []).filter(notification =>
@@ -2238,6 +2241,13 @@ async function runPathL() {
   );
   check("L: Original buyer receives one 72-hour warning", clauseNotifications.length === 1,
     `notifications: ${(notifications.data ?? []).map(n => `${n.title}: ${n.message}`).join(" | ")}`);
+  check("L: Original case timeline loads", timeline.status === 200,
+    JSON.stringify(timeline.data));
+  const activationEvents = (timeline.data ?? []).filter(event =>
+    event.eventType === "72_hour_clause_activated"
+  );
+  check("L: Original case records one 72-hour activation event", activationEvents.length === 1,
+    `activation events: ${activationEvents.length}`);
 
   console.log(`\n✅ PATH L complete — original caseId: ${originalCaseId}`);
 }
