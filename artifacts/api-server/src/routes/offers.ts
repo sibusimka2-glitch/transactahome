@@ -251,6 +251,9 @@ router.post("/offers/:offerId/decline", requireAuth, async (req: AuthRequest, re
     if (offer.sellerId !== req.userId && offer.buyerId !== req.userId) {
       return { error: "forbidden" as const };
     }
+    if (offer.status !== "pending") {
+      return { error: "not_declinable" as const, status: offer.status };
+    }
 
     const [updated] = await tx.update(offersTable)
       .set({ status: "declined", declineReason: reason ?? null })
@@ -287,7 +290,11 @@ router.post("/offers/:offerId/decline", requireAuth, async (req: AuthRequest, re
 
   if ("error" in result) {
     if (result.error === "not_found") res.status(404).json({ error: "Not found" });
-    else res.status(403).json({ error: "Forbidden" });
+    else if (result.error === "forbidden") res.status(403).json({ error: "Forbidden" });
+    else res.status(409).json({
+      error: `Cannot decline an offer with status "${result.status}". Only pending offers can be declined.`,
+      currentStatus: result.status,
+    });
     return;
   }
 

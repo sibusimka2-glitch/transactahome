@@ -627,6 +627,37 @@ async function runPathA() {
   check("Listing status = sold after close", listingAfter.data?.status === "sold",
     `got ${listingAfter.data?.status}`);
 
+  console.log("\n📋 Verify a late decline cannot reopen the completed sale…");
+  const [caseBeforeLateDecline, offerBeforeLateDecline] = await Promise.all([
+    api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN),
+    api("GET", `/api/offers/${offerId}`, null, SELLER_TOKEN),
+  ]);
+  const lateDeclineRes = await api("POST", `/api/offers/${offerId}/decline`, {
+    reason: "Late duplicate request",
+  }, SELLER_TOKEN);
+  check("Fully signed offer rejects late decline (409)", lateDeclineRes.status === 409,
+    `got ${lateDeclineRes.status}: ${JSON.stringify(lateDeclineRes.data)}`);
+  check("Late decline conflict reports the current offer status",
+    lateDeclineRes.data?.currentStatus === "fully_signed",
+    JSON.stringify(lateDeclineRes.data));
+
+  const [caseAfterLateDecline, offerAfterLateDecline, listingAfterLateDecline] = await Promise.all([
+    api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN),
+    api("GET", `/api/offers/${offerId}`, null, SELLER_TOKEN),
+    api("GET", `/api/listings/${listingId}`, null, buyer.token),
+  ]);
+  check("Late decline leaves completed offer unchanged",
+    offerAfterLateDecline.data?.status === offerBeforeLateDecline.data?.status &&
+      offerAfterLateDecline.data?.declineReason === offerBeforeLateDecline.data?.declineReason,
+    JSON.stringify(offerAfterLateDecline.data));
+  check("Late decline leaves completed case unchanged",
+    caseAfterLateDecline.data?.status === caseBeforeLateDecline.data?.status &&
+      caseAfterLateDecline.data?.stage === caseBeforeLateDecline.data?.stage,
+    JSON.stringify(caseAfterLateDecline.data));
+  check("Late decline leaves sold listing unavailable",
+    listingAfterLateDecline.data?.status === "sold",
+    JSON.stringify(listingAfterLateDecline.data));
+
   console.log(`\n✅ PATH A complete — caseId: ${caseId}`);
   return { caseId, listingId };
 }
