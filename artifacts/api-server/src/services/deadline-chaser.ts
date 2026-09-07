@@ -13,6 +13,16 @@ import { eq, and, sql } from "drizzle-orm";
 const WARN_DAYS_BEFORE = 2;
 const ADMIN_HEALTH_RESET_GRACE = "24 hours";
 
+function dedupHours(envName: string, defaultHours: number): number {
+  const rawValue = process.env[envName]?.trim();
+  if (!rawValue) return defaultHours;
+
+  const configuredHours = Number(rawValue);
+  return Number.isFinite(configuredHours) && configuredHours >= 0
+    ? configuredHours
+    : defaultHours;
+}
+
 /**
  * Deduplication windows for escalation notifications.
  * Tune these to match the chaser schedule — keeping windows longer than the
@@ -20,11 +30,11 @@ const ADMIN_HEALTH_RESET_GRACE = "24 hours";
  */
 const DEDUP_WINDOWS = {
   /** How long before re-sending a 1× SLA reminder to the responsible party. */
-  responsiblePartyReminder: "24 hours",
+  responsiblePartyReminderHours: dedupHours("CHASER_DEDUP_RESPONSIBLE_HOURS", 24),
   /** How long before re-sending a 1.5× counterparty "at risk" notification. */
-  counterpartyAtRisk: "48 hours",
+  counterpartyAtRiskHours: dedupHours("CHASER_DEDUP_COUNTERPARTY_HOURS", 48),
   /** How long before re-sending an orphaned-case alert to admins. */
-  adminOrphanAlert: "24 hours",
+  adminOrphanAlertHours: dedupHours("CHASER_DEDUP_ADMIN_HOURS", 24),
 } as const;
 
 export interface DeadlineWarning {
@@ -78,7 +88,7 @@ export async function checkAndChaseDeadlines(caseId: string): Promise<{ warned: 
         eq(notificationsTable.userId, responsibleParty.userId),
         eq(notificationsTable.caseId, caseId),
         sql`${notificationsTable.title} = ${'Deadline approaching: ' + task.title}`,
-        sql`${notificationsTable.createdAt} > NOW() - INTERVAL '24 hours'`
+        sql`${notificationsTable.createdAt} > NOW() - (${DEDUP_WINDOWS.responsiblePartyReminderHours} * INTERVAL '1 hour')`
       )
     ).limit(1);
 
@@ -168,7 +178,7 @@ export async function runGlobalEscalationChaser(): Promise<void> {
               WHERE user_id = ${admin.id}
                 AND case_id = ${task.case_id}
                  AND title = ${alertTitle}
-                AND created_at > NOW() - ${DEDUP_WINDOWS.adminOrphanAlert}::interval
+                AND created_at > NOW() - (${DEDUP_WINDOWS.adminOrphanAlertHours} * INTERVAL '1 hour')
               LIMIT 1
             `));
             if (alreadyNotified.length === 0) {
@@ -192,7 +202,7 @@ export async function runGlobalEscalationChaser(): Promise<void> {
           WHERE user_id = ${responsible.user_id}
             AND case_id = ${task.case_id}
             AND title = ${'SLA reminder: ' + task.title}
-            AND created_at > NOW() - ${DEDUP_WINDOWS.responsiblePartyReminder}::interval
+            AND created_at > NOW() - (${DEDUP_WINDOWS.responsiblePartyReminderHours} * INTERVAL '1 hour')
           LIMIT 1
         `));
         if (already.length === 0) {
@@ -220,7 +230,7 @@ export async function runGlobalEscalationChaser(): Promise<void> {
               WHERE user_id = ${cp.user_id}
                 AND case_id = ${task.case_id}
                 AND title LIKE 'Transaction at risk%'
-                AND created_at > NOW() - ${DEDUP_WINDOWS.counterpartyAtRisk}::interval
+                AND created_at > NOW() - (${DEDUP_WINDOWS.counterpartyAtRiskHours} * INTERVAL '1 hour')
               LIMIT 1
             `));
             if (already.length === 0) {

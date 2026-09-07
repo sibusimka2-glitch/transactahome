@@ -10,6 +10,7 @@ _Replace the heading above with the project's name, and this line with one sente
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
 - Required env: `DATABASE_URL` — Postgres connection string
+- Optional chaser dedup env vars (hours): `CHASER_DEDUP_RESPONSIBLE_HOURS` (default `24`), `CHASER_DEDUP_COUNTERPARTY_HOURS` (default `48`), `CHASER_DEDUP_ADMIN_HOURS` (default `24`)
 
 ## Stack
 
