@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { pool } from "@workspace/db";
 import { ensureTables } from "./ensure-tables";
-import { prepareExplicitReseed } from "../seed";
+import { prepareExplicitReseed, runExplicitReseed } from "../seed";
 
 const schemaName = `reseed_task_index_test_${process.pid}`;
 const tables = [
@@ -87,5 +87,21 @@ describe("case task uniqueness during database preparation", () => {
       { id: "duplicate-a", status: "pending" },
       { id: "duplicate-b", status: "completed" },
     ]);
+  });
+
+  it("restores the previous database state when reseeding fails after preparation", async () => {
+    await isolatedDb.execute(sql`
+      INSERT INTO users (id, email, password_hash, first_name, last_name, role)
+      VALUES ('existing-user', 'existing@example.test', 'hash', 'Existing', 'User', 'individual')
+    `);
+
+    await expect(runExplicitReseed(
+      isolatedDb as typeof import("@workspace/db").db,
+      () => { throw new Error("forced mid-seed failure"); },
+    )).rejects.toThrow("forced mid-seed failure");
+
+    expect(rows(await isolatedDb.execute(sql`
+      SELECT id, email FROM users ORDER BY id
+    `))).toEqual([{ id: "existing-user", email: "existing@example.test" }]);
   });
 });

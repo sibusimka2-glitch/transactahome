@@ -40,8 +40,8 @@ import { ensureTables } from "./lib/ensure-tables";
 
 const ZAR = (rands: number) => Math.round(rands * 100); // store as cents
 
-// ─── WIPE EXISTING SEED DATA ─────────────────────────────────────────────────
-type SeedDatabase = Pick<typeof db, "execute" | "transaction">;
+type SeedExecutor = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type SeedPreparationExecutor = Pick<typeof db, "execute">;
 const PRODUCTION_RESEED_CONFIRMATION = "--confirm-production-data-destruction";
 
 export function assertExplicitReseedAllowed(
@@ -70,20 +70,20 @@ async function wipe(executor: Pick<typeof db, "execute"> = db) {
     CASCADE`);
 }
 
-export async function prepareExplicitReseed(executor: SeedDatabase = db): Promise<void> {
+export async function prepareExplicitReseed(executor: SeedPreparationExecutor = db): Promise<void> {
   assertExplicitReseedAllowed();
   await wipe(executor);
   await ensureTables(executor);
 }
 
 // ─── USERS ────────────────────────────────────────────────────────────────────
-async function seedUsers() {
+async function seedUsers(executor: SeedExecutor) {
   console.log("👤 Seeding users…");
   const pw = await bcrypt.hash("Password1!", 12);
   const now = new Date();
 
   // Thabo: multi-capability demo — buyer + seller + transfer_attorney on ONE account
-  const [seller1] = await db.insert(usersTable).values({
+  const [seller1] = await executor.insert(usersTable).values({
     email: "thabo.nkosi@transactahome.dev",
     passwordHash: pw,
     firstName: "Thabo",
@@ -98,7 +98,7 @@ async function seedUsers() {
   }).returning();
 
   // Priya: buyer + seller (active seller)
-  const [seller2] = await db.insert(usersTable).values({
+  const [seller2] = await executor.insert(usersTable).values({
     email: "priya.patel@transactahome.dev",
     passwordHash: pw,
     firstName: "Priya",
@@ -112,7 +112,7 @@ async function seedUsers() {
   }).returning();
 
   // Michael: buyer only — can activate selling by creating a listing
-  const [buyer1] = await db.insert(usersTable).values({
+  const [buyer1] = await executor.insert(usersTable).values({
     email: "michael.van.der.berg@transactahome.dev",
     passwordHash: pw,
     firstName: "Michael",
@@ -127,7 +127,7 @@ async function seedUsers() {
   }).returning();
 
   // Lindiwe: buyer only (unverified)
-  const [buyer2] = await db.insert(usersTable).values({
+  const [buyer2] = await executor.insert(usersTable).values({
     email: "lindiwe.dube@transactahome.dev",
     passwordHash: pw,
     firstName: "Lindiwe",
@@ -140,7 +140,7 @@ async function seedUsers() {
   }).returning();
 
   // Advocate Mokoena: buyer + transfer_attorney (professional with buying capability)
-  const [attorney1] = await db.insert(usersTable).values({
+  const [attorney1] = await executor.insert(usersTable).values({
     email: "advocate.mokoena@transactahome.dev",
     passwordHash: pw,
     firstName: "Advocate",
@@ -155,7 +155,7 @@ async function seedUsers() {
   }).returning();
 
   // Admin user — used by E2E tests and the admin oversight UI
-  const [adminUser] = await db.insert(usersTable).values({
+  const [adminUser] = await executor.insert(usersTable).values({
     email: "admin@transactahome.dev",
     passwordHash: pw,
     firstName: "Admin",
@@ -170,17 +170,17 @@ async function seedUsers() {
   }).returning();
 
   // Demo auth session for seller1 (so the UI can show a logged-in state immediately)
-  await db.insert(sessionsTable).values({
+  await executor.insert(sessionsTable).values({
     userId: seller1.id,
     token: "dev-seller-session-token-thabo",
     expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
   });
-  await db.insert(sessionsTable).values({
+  await executor.insert(sessionsTable).values({
     userId: buyer1.id,
     token: "dev-buyer-session-token-michael",
     expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
   });
-  await db.insert(sessionsTable).values({
+  await executor.insert(sessionsTable).values({
     userId: adminUser.id,
     token: "dev-admin-session-token",
     expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
@@ -191,11 +191,11 @@ async function seedUsers() {
 }
 
 // ─── SUBURB MARKET STATS ──────────────────────────────────────────────────────
-async function seedMarketStats() {
+async function seedMarketStats(executor: SeedExecutor) {
   console.log("📊 Seeding suburb market stats…");
   const asOf = "2025-06-30";
 
-  await db.insert(suburbMarketStatsTable).values([
+  await executor.insert(suburbMarketStatsTable).values([
     {
       suburb: "Alberton",
       medianSalePrice: ZAR(1_250_000),
@@ -304,7 +304,7 @@ const PHOTO_URLS = {
   ],
 };
 
-async function seedListings(seller1Id: string, seller2Id: string) {
+async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id: string) {
   console.log("🏡 Seeding listings…");
 
   const listingData = [
@@ -432,7 +432,7 @@ async function seedListings(seller1Id: string, seller2Id: string) {
 
   const insertedListings = [];
   for (const data of listingData) {
-    const [listing] = await db.insert(listingsTable).values(data).returning();
+    const [listing] = await executor.insert(listingsTable).values(data).returning();
     insertedListings.push(listing);
   }
 
@@ -464,8 +464,8 @@ async function seedListings(seller1Id: string, seller2Id: string) {
       });
     }
 
-    await db.insert(mediaAssetsTable).values(photos);
-    await db.update(listingsTable).set({ coverPhotoUrl: PHOTO_URLS.exterior[0], photoCount: photos.length }).where(
+    await executor.insert(mediaAssetsTable).values(photos);
+    await executor.update(listingsTable).set({ coverPhotoUrl: PHOTO_URLS.exterior[0], photoCount: photos.length }).where(
       // @ts-ignore
       sql`${listingsTable.id} = ${listing.id}`
     );
@@ -474,23 +474,23 @@ async function seedListings(seller1Id: string, seller2Id: string) {
   // One public, linked multi-room 360° tour for the first live listing.
   const tourListing = insertedListings.find(listing => listing.status === "live");
   if (tourListing) {
-    const [loungePanorama, kitchenPanorama, gardenPanorama] = await db.insert(mediaAssetsTable).values([
+    const [loungePanorama, kitchenPanorama, gardenPanorama] = await executor.insert(mediaAssetsTable).values([
       { listingId: tourListing.id, url: "https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=2400&q=85", assetType: "panorama", roomLabel: "Lounge panorama" },
       { listingId: tourListing.id, url: "https://images.unsplash.com/photo-1556909114-f6e7ad7d3136?w=2400&q=85", assetType: "panorama", roomLabel: "Kitchen panorama" },
       { listingId: tourListing.id, url: "https://images.unsplash.com/photo-1416879595882-3373a0480b5b?w=2400&q=85", assetType: "panorama", roomLabel: "Garden panorama" },
     ]).returning();
-    const [lounge, kitchen, garden] = await db.insert(tourRoomsTable).values([
+    const [lounge, kitchen, garden] = await executor.insert(tourRoomsTable).values([
       { listingId: tourListing.id, panoramaAssetId: loungePanorama.id, name: "Lounge", sortOrder: 0, isStart: true },
       { listingId: tourListing.id, panoramaAssetId: kitchenPanorama.id, name: "Kitchen", sortOrder: 1 },
       { listingId: tourListing.id, panoramaAssetId: gardenPanorama.id, name: "Garden patio", sortOrder: 2 },
     ]).returning();
-    await db.insert(tourHotspotsTable).values([
+    await executor.insert(tourHotspotsTable).values([
       { roomId: lounge.id, targetRoomId: kitchen.id, yaw: 72, pitch: -4, label: "Kitchen" },
       { roomId: kitchen.id, targetRoomId: lounge.id, yaw: -108, pitch: -3, label: "Lounge" },
       { roomId: lounge.id, targetRoomId: garden.id, yaw: 168, pitch: -6, label: "Garden patio" },
       { roomId: garden.id, targetRoomId: lounge.id, yaw: -12, pitch: 1, label: "Back inside" },
     ]);
-    await db.update(listingsTable).set({ hasTour: true }).where(eq(listingsTable.id, tourListing.id));
+    await executor.update(listingsTable).set({ hasTour: true }).where(eq(listingsTable.id, tourListing.id));
   }
 
   // Add compliance items for each listing
@@ -519,7 +519,7 @@ async function seedListings(seller1Id: string, seller2Id: string) {
       templates.filter(t => t.required && t.category !== "tour").slice(0, 1).forEach(t => { statusMap[t.key] = "uploaded"; });
     }
 
-    await db.insert(complianceItemsTable).values(
+    await executor.insert(complianceItemsTable).values(
       templates.map(t => ({
         listingId: listing.id,
         key: t.key,
@@ -545,9 +545,9 @@ async function seedListings(seller1Id: string, seller2Id: string) {
 }
 
 // ─── VERIFICATION RECORDS ─────────────────────────────────────────────────────
-async function seedVerification(buyer1Id: string) {
+async function seedVerification(executor: SeedExecutor, buyer1Id: string) {
   console.log("🪪 Seeding verification records…");
-  await db.insert(verificationRecordsTable).values({
+  await executor.insert(verificationRecordsTable).values({
     userId: buyer1Id,
     tier: "1",
     status: "approved",
@@ -564,16 +564,16 @@ async function seedVerification(buyer1Id: string) {
 }
 
 // ─── SAVED SEARCHES & FAVORITES ───────────────────────────────────────────────
-async function seedActivity(buyer1Id: string, listingIds: string[]) {
+async function seedActivity(executor: SeedExecutor, buyer1Id: string, listingIds: string[]) {
   console.log("🔖 Seeding saved searches and favorites…");
 
-  await db.insert(savedSearchesTable).values([
+  await executor.insert(savedSearchesTable).values([
     { userId: buyer1Id, name: "Edenvale, 3+ beds under R1.8M", suburb: "Edenvale", priceMax: ZAR(1_800_000), bedsMin: 3, alertsEnabled: true },
     { userId: buyer1Id, name: "Bedfordview 4-bed estate", suburb: "Bedfordview", bedsMin: 4, priceMin: ZAR(2_000_000), propertyType: "estate", alertsEnabled: true },
   ]);
 
   // Favorite first 4 listings
-  await db.insert(favoritesTable).values(
+  await executor.insert(favoritesTable).values(
     listingIds.slice(0, 4).map(id => ({ userId: buyer1Id, listingId: id }))
   );
 
@@ -581,9 +581,9 @@ async function seedActivity(buyer1Id: string, listingIds: string[]) {
 }
 
 // ─── VIEWING REQUESTS ─────────────────────────────────────────────────────────
-async function seedViewings(buyer1Id: string, listingIds: string[]) {
+async function seedViewings(executor: SeedExecutor, buyer1Id: string, listingIds: string[]) {
   console.log("📅 Seeding viewing requests…");
-  await db.insert(viewingRequestsTable).values([
+  await executor.insert(viewingRequestsTable).values([
     {
       listingId: listingIds[0], buyerId: buyer1Id, status: "pending",
       preferredDate: "2025-07-18", preferredTime: "10:00",
@@ -601,6 +601,7 @@ async function seedViewings(buyer1Id: string, listingIds: string[]) {
 
 // ─── ACTIVE CASE (compliance_clearances stage) ────────────────────────────────
 async function seedActiveCase(
+  executor: SeedExecutor,
   buyer1Id: string,
   seller1Id: string,
   attorney1Id: string,
@@ -612,7 +613,7 @@ async function seedActiveCase(
   const listing = listings[listings.length - 1];
 
   // Create the accepted offer
-  const [offer] = await db.insert(offersTable).values({
+  const [offer] = await executor.insert(offersTable).values({
     listingId: listing.id,
     buyerId: buyer1Id,
     sellerId: seller1Id,
@@ -631,7 +632,7 @@ async function seedActiveCase(
   }).returning();
 
   // Create the case
-  const [txCase] = await db.insert(casesTable).values({
+  const [txCase] = await executor.insert(casesTable).values({
     listingId: listing.id,
     offerId: offer.id,
     status: "active",
@@ -639,13 +640,13 @@ async function seedActiveCase(
   }).returning();
 
   // Update offer with caseId
-  await db.update(offersTable).set({ caseId: txCase.id }).where(
+  await executor.update(offersTable).set({ caseId: txCase.id }).where(
     // @ts-ignore
     sql`${offersTable.id} = ${offer.id}`
   );
 
   // Add parties
-  await db.insert(casePartiesTable).values([
+  await executor.insert(casePartiesTable).values([
     { caseId: txCase.id, role: "seller", userId: seller1Id, name: "Thabo Nkosi", email: "thabo.nkosi@transactahome.dev", status: "active" },
     { caseId: txCase.id, role: "buyer", userId: buyer1Id, name: "Michael van der Berg", email: "michael.van.der.berg@transactahome.dev", status: "active" },
     { caseId: txCase.id, role: "transfer_attorney", userId: attorney1Id, name: "Adv. Mokoena", email: "advocate.mokoena@transactahome.dev", status: "active" },
@@ -655,7 +656,7 @@ async function seedActiveCase(
   const now = new Date();
   const future = (days: number) => new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 
-  await db.insert(caseTasksTable).values([
+  await executor.insert(caseTasksTable).values([
     // Completed tasks (historical)
     { caseId: txCase.id, title: "Submit offer to purchase", assignedRole: "buyer", lane: "buyer", status: "completed", completedAt: new Date(now.getTime() - 21 * 24 * 60 * 60 * 1000), description: "Prepare and submit the Offer to Purchase." },
     { caseId: txCase.id, title: "Accept offer to purchase", assignedRole: "seller", lane: "seller", status: "completed", completedAt: new Date(now.getTime() - 19 * 24 * 60 * 60 * 1000), description: "Review and accept the Offer to Purchase." },
@@ -675,7 +676,7 @@ async function seedActiveCase(
   ]);
 
   // Audit trail
-  await db.insert(auditEventsTable).values([
+  await executor.insert(auditEventsTable).values([
     { caseId: txCase.id, eventType: "offer_submitted", description: "Offer of R 2 780 000 submitted by buyer Michael van der Berg.", milestone: true, stage: "offer_submitted", createdBy: buyer1Id, createdAt: new Date(now.getTime() - 21 * 24 * 60 * 60 * 1000) },
     { caseId: txCase.id, eventType: "offer_accepted", description: "Seller Thabo Nkosi accepted the offer. Proceeding to OTP signing.", milestone: true, stage: "otp_signing", createdBy: seller1Id, createdAt: new Date(now.getTime() - 19 * 24 * 60 * 60 * 1000) },
     { caseId: txCase.id, eventType: "otp_signed_partial", description: "OTP signed by buyer via e-signature (DocuSign).", milestone: false, stage: "otp_signing", createdBy: buyer1Id, createdAt: new Date(now.getTime() - 18 * 24 * 60 * 60 * 1000) },
@@ -687,7 +688,7 @@ async function seedActiveCase(
   ]);
 
   // Case documents
-  await db.insert(caseDocumentsTable).values([
+  await executor.insert(caseDocumentsTable).values([
     { caseId: txCase.id, label: "Signed Offer to Purchase", documentType: "otp", storageKey: "otp-signed-both-parties.pdf", url: "/mock-storage/otp-signed-both-parties.pdf", uploadedBy: seller1Id },
     { caseId: txCase.id, label: "Bond Approval Letter – Nedbank Home Loans", documentType: "bond_approval", storageKey: "bond-approval-nedbank.pdf", url: "/mock-storage/bond-approval-nedbank.pdf", uploadedBy: buyer1Id },
     { caseId: txCase.id, label: "Electrical Certificate of Compliance", documentType: "electrical_coc", storageKey: "electrical-coc-bedfordview.pdf", url: "/mock-storage/electrical-coc-bedfordview.pdf", uploadedBy: seller1Id },
@@ -695,7 +696,7 @@ async function seedActiveCase(
   ]);
 
   // Notifications
-  await db.insert(notificationsTable).values([
+  await executor.insert(notificationsTable).values([
     { userId: seller1Id, type: "task_assigned", title: "Action required: Electric fence COC", message: "Please arrange your electric fence certificate of compliance within 3 days.", caseId: txCase.id, actionUrl: `/cases/${txCase.id}` },
     { userId: seller1Id, type: "task_assigned", title: "Action required: Rates clearance figures", message: "Submit your rates clearance application to the City of Ekurhuleni by 16 July.", caseId: txCase.id, actionUrl: `/cases/${txCase.id}` },
     { userId: buyer1Id, type: "task_assigned", title: "Action required: Pay transfer costs", message: "Your transfer costs deposit of approximately R 45 000 is due within 5 business days.", caseId: txCase.id, actionUrl: `/cases/${txCase.id}` },
@@ -709,6 +710,7 @@ async function seedActiveCase(
 
 // ─── SECOND CASE (registration stage — near closing) ──────────────────────────
 async function seedSecondCase(
+  executor: SeedExecutor,
   buyer1Id: string,
   seller2Id: string,
   attorney1Id: string,
@@ -719,7 +721,7 @@ async function seedSecondCase(
   // Use seller2's first listing that is live
   const listing = listings.find(l => l.sellerId === seller2Id && l.status === "live") ?? listings[5];
 
-  const [offer] = await db.insert(offersTable).values({
+  const [offer] = await executor.insert(offersTable).values({
     listingId: listing.id,
     buyerId: buyer1Id,
     sellerId: seller2Id,
@@ -735,20 +737,20 @@ async function seedSecondCase(
     signedDocumentUrl: "/mock-storage/otp-signed-case2.pdf",
   }).returning();
 
-  const [txCase2] = await db.insert(casesTable).values({
+  const [txCase2] = await executor.insert(casesTable).values({
     listingId: listing.id,
     offerId: offer.id,
     status: "active",
     stage: "registration",
   }).returning();
 
-  await db.update(offersTable).set({ caseId: txCase2.id }).where(
+  await executor.update(offersTable).set({ caseId: txCase2.id }).where(
     // @ts-ignore
     sql`${offersTable.id} = ${offer.id}`
   );
 
   // Set suspensive_deadline and health_status via raw SQL
-  await db.execute(sql`
+  await executor.execute(sql`
     UPDATE cases SET
       suspensive_deadline = ${new Date(Date.now() + 21 * 86400000).toISOString().split("T")[0]}::date,
       health_status = 'at_risk',
@@ -757,9 +759,9 @@ async function seedSecondCase(
   `);
 
   // Update listing to under_offer
-  await db.execute(sql`UPDATE listings SET status = 'under_offer' WHERE id = ${listing.id}`);
+  await executor.execute(sql`UPDATE listings SET status = 'under_offer' WHERE id = ${listing.id}`);
 
-  await db.insert(casePartiesTable).values([
+  await executor.insert(casePartiesTable).values([
     { caseId: txCase2.id, role: "seller", userId: seller2Id, name: "Priya Patel", email: "priya.patel@transactahome.dev", status: "active" },
     { caseId: txCase2.id, role: "buyer", userId: buyer1Id, name: "Michael van der Berg", email: "michael.van.der.berg@transactahome.dev", status: "active" },
     { caseId: txCase2.id, role: "transfer_attorney", userId: attorney1Id, name: "Adv. Mokoena", email: "advocate.mokoena@transactahome.dev", status: "active" },
@@ -770,7 +772,7 @@ async function seedSecondCase(
   const future = (d: number) => new Date(now.getTime() + d * 86400000);
 
   // Tasks: registration stage — one overdue to trigger health escalation
-  await db.execute(sql`
+  await executor.execute(sql`
     INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, due_date, target_days)
     VALUES
       (gen_random_uuid()::text, ${txCase2.id}, 'Confirm balance of purchase price transferred',
@@ -783,7 +785,7 @@ async function seedSecondCase(
        ${future(3).toISOString()}::timestamptz, 21)
   `);
 
-  await db.insert(auditEventsTable).values([
+  await executor.insert(auditEventsTable).values([
     { caseId: txCase2.id, eventType: "otp_signed", description: "OTP signed by all parties.", milestone: true, stage: "signed", createdBy: seller2Id, createdAt: past(45) },
     { caseId: txCase2.id, eventType: "bond_granted", description: "Bond of R 1 755 000 granted by ABSA.", milestone: true, stage: "bond_application", createdBy: buyer1Id, createdAt: past(30) },
     { caseId: txCase2.id, eventType: "stage_advanced", description: "Case advanced to registration.", milestone: true, stage: "registration", createdBy: attorney1Id, createdAt: past(5) },
@@ -795,6 +797,7 @@ async function seedSecondCase(
 
 // ─── THIRD CASE (bond_application stage — for buyer journey testing) ──────────
 async function seedBondApplicationCase(
+  executor: SeedExecutor,
   buyer1Id: string,
   seller2Id: string,
   listings: Awaited<ReturnType<typeof seedListings>>
@@ -805,7 +808,7 @@ async function seedBondApplicationCase(
   const liveSeller2Listings = listings.filter(l => l.sellerId === seller2Id && l.status === "live");
   const listing = liveSeller2Listings[1] ?? liveSeller2Listings[0] ?? listings[3];
 
-  const [offer] = await db.insert(offersTable).values({
+  const [offer] = await executor.insert(offersTable).values({
     listingId: listing.id,
     buyerId: buyer1Id,
     sellerId: seller2Id,
@@ -821,27 +824,27 @@ async function seedBondApplicationCase(
     signedDocumentUrl: "/mock-storage/otp-signed-bond-test.pdf",
   }).returning();
 
-  const [txCase3] = await db.insert(casesTable).values({
+  const [txCase3] = await executor.insert(casesTable).values({
     listingId: listing.id,
     offerId: offer.id,
     status: "active",
     stage: "bond_application",
   }).returning();
 
-  await db.update(offersTable).set({ caseId: txCase3.id }).where(
+  await executor.update(offersTable).set({ caseId: txCase3.id }).where(
     // @ts-ignore
     sql`${offersTable.id} = ${offer.id}`
   );
 
-  await db.execute(sql`UPDATE listings SET status = 'under_offer' WHERE id = ${listing.id}`);
-  await db.execute(sql`UPDATE cases SET bond_application_status = 'submitted', suspensive_deadline = ${new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0]}::date WHERE id = ${txCase3.id}`);
+  await executor.execute(sql`UPDATE listings SET status = 'under_offer' WHERE id = ${listing.id}`);
+  await executor.execute(sql`UPDATE cases SET bond_application_status = 'submitted', suspensive_deadline = ${new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0]}::date WHERE id = ${txCase3.id}`);
 
-  await db.insert(casePartiesTable).values([
+  await executor.insert(casePartiesTable).values([
     { caseId: txCase3.id, role: "buyer", userId: buyer1Id, name: "Michael van der Berg", email: "michael.van.der.berg@transactahome.dev", status: "active" },
     { caseId: txCase3.id, role: "seller", userId: seller2Id, name: "Priya Patel", email: "priya.patel@transactahome.dev", status: "active" },
   ]);
 
-  await db.insert(auditEventsTable).values([
+  await executor.insert(auditEventsTable).values([
     { caseId: txCase3.id, eventType: "otp_signed", description: "OTP signed by all parties.", milestone: true, stage: "signed", createdBy: seller2Id, createdAt: new Date(Date.now() - 5 * 86400000) },
     { caseId: txCase3.id, eventType: "stage_advanced", description: "Case advanced to bond application.", milestone: true, stage: "bond_application", createdBy: buyer1Id, createdAt: new Date(Date.now() - 3 * 86400000) },
   ]);
@@ -850,22 +853,30 @@ async function seedBondApplicationCase(
   return txCase3;
 }
 
-// ─── MAIN ─────────────────────────────────────────────────────────────────────
+export async function runExplicitReseed(
+  database: Pick<typeof db, "transaction"> = db,
+  afterUsersSeeded: () => void | Promise<void> = () => {},
+): Promise<void> {
+  // PostgreSQL TRUNCATE and the DDL used by ensureTables are transactional.
+  // Keeping preparation and every fixture insert in one transaction means any
+  // failure restores the exact pre-reseed state instead of exposing partial data.
+  await database.transaction(async executor => {
+    await prepareExplicitReseed(executor);
+    const { seller1, seller2, buyer1, buyer2, attorney1 } = await seedUsers(executor);
+    await afterUsersSeeded();
+    await seedMarketStats(executor);
+    const listings = await seedListings(executor, seller1.id, seller2.id);
+    await seedVerification(executor, buyer1.id);
+    await seedActivity(executor, buyer1.id, listings.map(l => l.id));
+    await seedViewings(executor, buyer1.id, listings.map(l => l.id));
+    await seedActiveCase(executor, buyer1.id, seller1.id, attorney1.id, listings);
+    await seedSecondCase(executor, buyer1.id, seller2.id, attorney1.id, listings);
+    await seedBondApplicationCase(executor, buyer1.id, seller2.id, listings);
+  });
+}
 async function main() {
   console.log("\n🌱 TransactaHome seed starting…\n");
-  // This command is an explicit destructive reseed. Wipe first so stale duplicate
-  // active tasks cannot block creation of the uniqueness index in ensureTables.
-  await prepareExplicitReseed();
-  // All auxiliary columns, tables, and indexes now exist before seed inserts.
-  const { seller1, seller2, buyer1, buyer2, attorney1 } = await seedUsers();
-  await seedMarketStats();
-  const listings = await seedListings(seller1.id, seller2.id);
-  await seedVerification(buyer1.id);
-  await seedActivity(buyer1.id, listings.map(l => l.id));
-  await seedViewings(buyer1.id, listings.map(l => l.id));
-  await seedActiveCase(buyer1.id, seller1.id, attorney1.id, listings);
-  await seedSecondCase(buyer1.id, seller2.id, attorney1.id, listings);
-  await seedBondApplicationCase(buyer1.id, seller2.id, listings);
+  await runExplicitReseed();
 
   console.log("\n✅ Seed complete!\n");
   console.log("Demo accounts (password: Password1!):");
@@ -885,3 +896,5 @@ async function main() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch(err => { console.error("Seed failed:", err); process.exit(1); });
 }
+
+type SeedPreparationExecutor = Pick<typeof db, "execute">;
