@@ -44,6 +44,15 @@ export async function ensureTables(): Promise<void> {
       WHERE email IS DISTINCT FROM lower(trim(email))
     `);
     await tx.execute(sql`
+      ALTER TABLE users
+      DROP CONSTRAINT IF EXISTS users_email_canonical_check
+    `);
+    await tx.execute(sql`
+      ALTER TABLE users
+      ADD CONSTRAINT users_email_canonical_check
+      CHECK (email = lower(trim(email)))
+    `);
+    await tx.execute(sql`
       CREATE UNIQUE INDEX IF NOT EXISTS users_email_canonical_unique
       ON users (lower(trim(email)))
     `);

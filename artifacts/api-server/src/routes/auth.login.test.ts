@@ -35,13 +35,13 @@ afterEach(async () => {
 });
 
 describe("POST /auth/login", () => {
-  it("logs in a mixed-case legacy email with a normalized address", async () => {
-    const localPart = `legacy-login-${crypto.randomUUID()}`;
+  it("logs in with a non-canonical address while stored email stays canonical", async () => {
+    const localPart = `canonical-login-${crypto.randomUUID()}`;
     const password = "correct-password";
     const [user] = await db
       .insert(usersTable)
       .values({
-        email: `  ${localPart.toUpperCase()}@Example.Test  `,
+        email: `${localPart}@example.test`,
         passwordHash: await bcrypt.hash(password, 10),
         firstName: "Legacy",
         lastName: "User",
