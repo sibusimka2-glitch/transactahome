@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
+import express from "express";
+import supertest from "supertest";
 import {
   bondApplicationsTable,
   auditEventsTable,
@@ -10,11 +12,16 @@ import {
   listingsTable,
   notificationsTable,
   offersTable,
+  sessionsTable,
   usersTable,
 } from "@workspace/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { LENDER_PROVIDERS, type LenderOfferResult, type LenderProvider } from "../services/bond-marketplace";
-import { classifyApplicationComplexity, createAttorneyHandoff, fanOutToLenders } from "./bond";
+import bondRouter, { classifyApplicationComplexity, createAttorneyHandoff, fanOutToLenders } from "./bond";
+
+const app = express();
+app.use(express.json());
+app.use("/api", bondRouter);
 
 const created = {
   userIds: [] as string[],
@@ -132,7 +139,106 @@ async function seedActiveBondApplication() {
   return { applicationId, buyerId: buyer.id, caseId: txCase.id };
 }
 
+async function seedApprovedLenderOffer() {
+  const seeded = await seedActiveBondApplication();
+  const token = crypto.randomUUID();
+  await db.insert(sessionsTable).values({
+    userId: seeded.buyerId,
+    token,
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  });
+  await db.insert(casePartiesTable).values({
+    caseId: seeded.caseId,
+    role: "buyer",
+    userId: seeded.buyerId,
+    name: "Bond Cancellation Buyer",
+    status: "active",
+  });
+  const [lenderOffer] = await db.insert(lenderOffersTable).values({
+    applicationId: seeded.applicationId,
+    caseId: seeded.caseId,
+    lenderCode: "RACE",
+    lenderName: "Race Test Lender",
+    status: "approved_in_principle",
+    approvedAmount: 810_000_00,
+    interestRate: "11.25",
+    termMonths: 240,
+    monthlyPayment: 85_000_00,
+  }).returning({ id: lenderOffersTable.id });
+
+  return { ...seeded, lenderOfferId: lenderOffer.id, token };
+}
+
 describe("bond lender processing cancellation", () => {
+  it("rejects lender-offer acceptance waiting behind a concurrent cancellation", async () => {
+    const { applicationId, caseId, lenderOfferId, token } = await seedApprovedLenderOffer();
+
+    let releaseCancellation!: () => void;
+    const cancellationMayCommit = new Promise<void>(resolve => {
+      releaseCancellation = resolve;
+    });
+    let signalCaseLocked!: () => void;
+    const caseLocked = new Promise<void>(resolve => {
+      signalCaseLocked = resolve;
+    });
+
+    const cancellation = db.transaction(async tx => {
+      await tx.execute(sql`SELECT id FROM ${casesTable} WHERE ${casesTable.id} = ${caseId} FOR UPDATE`);
+      signalCaseLocked();
+      await cancellationMayCommit;
+      await tx.update(casesTable).set({ status: "cancelled" }).where(eq(casesTable.id, caseId));
+    });
+
+    await caseLocked;
+    let acceptanceSettled = false;
+    const acceptance = supertest(app)
+      .post(`/api/cases/${caseId}/bond/accept/${lenderOfferId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send()
+      .then(response => {
+        acceptanceSettled = true;
+        return response;
+      });
+
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(acceptanceSettled).toBe(false);
+    releaseCancellation();
+
+    await cancellation;
+    const response = await acceptance;
+    expect(response.status).toBe(409);
+    expect(response.body.error).toBe("Cannot accept a bond offer on a cancelled case");
+
+    const [txCase] = await db.select({
+      status: casesTable.status,
+      bondApplicationStatus: casesTable.bondApplicationStatus,
+    }).from(casesTable).where(eq(casesTable.id, caseId));
+    expect(txCase.status).toBe("cancelled");
+    expect(txCase.bondApplicationStatus).not.toBe("final_grant");
+
+    const [application] = await db.select({ status: bondApplicationsTable.status })
+      .from(bondApplicationsTable).where(eq(bondApplicationsTable.id, applicationId));
+    expect(application.status).not.toBe("granted");
+
+    const [offer] = await db.select({ buyerAccepted: lenderOffersTable.buyerAccepted })
+      .from(lenderOffersTable).where(eq(lenderOffersTable.id, lenderOfferId));
+    expect(offer.buyerAccepted).toBe(false);
+
+    const bondGrantedEvents = await db.select({ id: auditEventsTable.id })
+      .from(auditEventsTable).where(and(
+        eq(auditEventsTable.caseId, caseId),
+        eq(auditEventsTable.eventType, "bond_granted"),
+      ));
+    expect(bondGrantedEvents).toHaveLength(0);
+
+    const bondGrantedNotifications = await db.select({ id: notificationsTable.id })
+      .from(notificationsTable).where(and(
+        eq(notificationsTable.caseId, caseId),
+        eq(notificationsTable.title, "Bond granted"),
+      ));
+    expect(bondGrantedNotifications).toHaveLength(0);
+  });
+
   it("does not revive the application or notify the buyer when the case is cancelled mid-processing", async () => {
     const { applicationId, caseId } = await seedActiveBondApplication();
 
