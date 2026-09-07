@@ -7,9 +7,11 @@
  *      'Orphaned case: no parties found'.
  *   2. Calling the chaser a second time within 24 h does NOT insert a duplicate
  *      notification (deduplication guard).
+ *   3. With no admin accounts available, the warning still fires and no
+ *      notification is inserted.
  *
- * Runs against the real DATABASE_URL.  Each test creates its own isolated data
- * and cleans up afterwards.
+ * Database-backed tests create isolated data and clean up afterwards. The
+ * zero-admin test stubs database responses so it does not mutate shared users.
  */
 
 import { describe, it, expect, afterEach, vi, beforeEach } from "vitest";
@@ -132,8 +134,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
 
   if (created.caseIds.length) {
-    // ON DELETE CASCADE removes case_tasks, case_parties, notifications that
-    // reference these cases.
     await db.delete(casesTable).where(inArray(casesTable.id, created.caseIds));
   }
   if (created.offerIds.length) {
@@ -152,29 +152,48 @@ afterEach(async () => {
   created.offerIds.length = 0;
 });
 
-// ─── Tests ────────────────────────────────────────────────────────────────────
-
 describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
-  it("emits console.warn containing the case_id and inserts an admin notification", async () => {
-    const adminId  = trackUser(await seedUser({ email: `admin-orphan-${Date.now()}@test.invalid`, role: "admin" }));
-    const sellerId = trackUser(await seedUser({ email: `sel-orphan-${Date.now()}@test.invalid`,   role: "seller" }));
-    const buyerId  = trackUser(await seedUser({ email: `buy-orphan-${Date.now()}@test.invalid`,   role: "buyer" }));
-
-    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
-
-    // Intentionally add NO case_parties rows — this is the orphaned-case scenario.
-    await seedOverdueTask(caseId);
+  it("still warns and inserts no notifications when there are no admin accounts", async () => {
+    const caseId = "case-with-no-admin-accounts";
+    const execute = vi.spyOn(db, "execute")
+      .mockResolvedValueOnce({ rows: [{
+        id: "overdue-task",
+        case_id: caseId,
+        title: "Overdue test task",
+        assigned_role: "seller",
+        due_date: new Date(Date.now() - 10 * 86400000),
+        target_days: 5,
+        health_status: "on_track",
+      }] } as any)
+      .mockResolvedValueOnce({ rows: [] } as any)
+      .mockResolvedValueOnce({ rows: [] } as any);
 
     await runGlobalEscalationChaser();
 
-    // ── 1. console.warn must have been called with the case_id ──────────────
+    const warnCalls = (console.warn as ReturnType<typeof vi.spyOn>).mock.calls;
+    const relevantWarn = warnCalls.find((args) =>
+      args.some((a) => typeof a === "string" && a.includes(caseId)),
+    );
+    expect(relevantWarn).toBeDefined();
+    expect(execute).toHaveBeenCalledTimes(3);
+  });
+
+  it("emits console.warn containing the case_id and inserts an admin notification", async () => {
+    const stamp = `${Date.now()}-${Math.random()}`;
+    const adminId = trackUser(await seedUser({ email: `admin-orphan-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `sel-orphan-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-orphan-${stamp}@test.invalid`, role: "buyer" }));
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    await seedOverdueTask(caseId);
+    await runGlobalEscalationChaser();
+
     const warnCalls = (console.warn as ReturnType<typeof vi.spyOn>).mock.calls;
     const relevantWarn = warnCalls.find((args) =>
       args.some((a) => typeof a === "string" && a.includes(caseId)),
     );
     expect(relevantWarn).toBeDefined();
 
-    // ── 2. Admin notification must have been inserted ────────────────────────
     const adminNotifs = await db
       .select()
       .from(notificationsTable)
@@ -190,16 +209,13 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
   });
 
   it("does not insert a duplicate notification when the chaser runs again within 24 h", async () => {
-    const adminId  = trackUser(await seedUser({ email: `admin-dedup-${Date.now()}@test.invalid`, role: "admin" }));
-    const sellerId = trackUser(await seedUser({ email: `sel-dedup-${Date.now()}@test.invalid`,   role: "seller" }));
-    const buyerId  = trackUser(await seedUser({ email: `buy-dedup-${Date.now()}@test.invalid`,   role: "buyer" }));
-
+    const stamp = `${Date.now()}-${Math.random()}`;
+    const adminId = trackUser(await seedUser({ email: `admin-dedup-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `sel-dedup-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-dedup-${stamp}@test.invalid`, role: "buyer" }));
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
 
-    // No parties — orphaned case.
     await seedOverdueTask(caseId);
-
-    // First run — notification is created.
     await runGlobalEscalationChaser();
 
     const afterFirst = await db
@@ -214,7 +230,6 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
       );
     expect(afterFirst).toHaveLength(1);
 
-    // Second run within the same 24 h window — no new row should be added.
     await runGlobalEscalationChaser();
 
     const afterSecond = await db
