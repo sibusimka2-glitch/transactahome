@@ -1,4 +1,4 @@
-import { pgTable, text, timestamp, boolean, integer, jsonb, bigint, numeric } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, boolean, integer, jsonb, bigint, numeric, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { listingsTable, viewingRequestsTable } from "./listings";
@@ -61,6 +61,22 @@ export const casesTable = pgTable("cases", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
 
+export const caseArchivesTable = pgTable(
+  "case_archives",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }).notNull().defaultNow(),
+    legalHold: boolean("legal_hold").notNull().default(false),
+    retainUntil: timestamp("retain_until", { withTimezone: true }),
+  },
+  table => [
+    uniqueIndex("case_archives_case_id_user_id_unique").on(table.caseId, table.userId),
+    index("case_archives_user_id_idx").on(table.userId),
+    index("case_archives_archived_at_idx").on(table.archivedAt),
+  ],
+);
 export const casePartiesTable = pgTable("case_parties", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
@@ -192,6 +208,8 @@ export const insertOfferSchema = createInsertSchema(offersTable).omit({ id: true
 export type InsertOffer = z.infer<typeof insertOfferSchema>;
 export type Offer = typeof offersTable.$inferSelect;
 export type Case = typeof casesTable.$inferSelect;
+
+export type CaseArchive = typeof caseArchivesTable.$inferSelect;
 export type CaseTask = typeof caseTasksTable.$inferSelect;
 export type CaseDocument = typeof caseDocumentsTable.$inferSelect;
 export type AuditEvent = typeof auditEventsTable.$inferSelect;

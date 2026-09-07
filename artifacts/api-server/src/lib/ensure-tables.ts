@@ -57,8 +57,19 @@ export async function ensureTables(): Promise<void> {
       case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
       user_id TEXT NOT NULL,
       archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      legal_hold BOOLEAN NOT NULL DEFAULT FALSE,
+      retain_until TIMESTAMPTZ,
       UNIQUE (case_id, user_id)
     )
+  `);
+
+  // Retention exceptions are explicit: legal_hold is indefinite, while
+  // retain_until supports a known audit/legal or user-visibility deadline.
+  await db.execute(sql`
+    ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS legal_hold BOOLEAN NOT NULL DEFAULT FALSE
+  `);
+  await db.execute(sql`
+    ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS retain_until TIMESTAMPTZ
   `);
 
   // GET /cases filters archived cases by user_id; keep that lookup fast as
@@ -66,5 +77,9 @@ export async function ensureTables(): Promise<void> {
   await db.execute(sql`
     CREATE INDEX IF NOT EXISTS case_archives_user_id_idx
     ON case_archives (user_id)
+  `);
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS case_archives_archived_at_idx
+    ON case_archives (archived_at)
   `);
 }

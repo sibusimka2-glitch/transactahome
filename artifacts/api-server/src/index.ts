@@ -2,6 +2,10 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { ensureTables } from "./lib/ensure-tables";
 import { runGlobalEscalationChaser } from "./services/deadline-chaser";
+import {
+  ARCHIVE_CLEANUP_INTERVAL_MS,
+  cleanupExpiredCaseArchives,
+} from "./services/archive-retention";
 
 const rawPort = process.env["PORT"];
 
@@ -32,6 +36,15 @@ ensureTables()
 
       // Run global SLA escalation chaser every 5 minutes
       setInterval(() => runGlobalEscalationChaser().catch(err => logger.warn({ err }, "Escalation chaser error")), 5 * 60 * 1000);
+
+      const runArchiveCleanup = () => cleanupExpiredCaseArchives()
+        .then(deleted => logger.info({ deleted }, "Case archive retention cleanup complete"))
+        .catch(err => logger.warn({ err }, "Case archive retention cleanup error"));
+
+      // Clean once after startup, then daily. The DELETE predicate is
+      // idempotent, so restarts and overlapping schedules are safe.
+      void runArchiveCleanup();
+      setInterval(runArchiveCleanup, ARCHIVE_CLEANUP_INTERVAL_MS);
     });
   })
   .catch(err => {
