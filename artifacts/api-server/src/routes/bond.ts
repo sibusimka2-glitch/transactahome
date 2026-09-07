@@ -348,7 +348,7 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
   }
 
   const party = await getCaseParty(caseId, req.userId!);
-  if (party?.role !== "buyer") {
+  if (party?.role !== "buyer" && req.userRole !== "admin") {
     res.status(403).json({ error: "Only the buyer for this case can submit a bond application" });
     return;
   }

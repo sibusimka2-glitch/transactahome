@@ -54,6 +54,7 @@ afterEach(async () => {
   created.userIds.length = 0;
 });
 
+
 async function seedCaseWithoutBondApplication() {
   const suffix = crypto.randomUUID();
   const [seller, buyer] = await db
@@ -139,6 +140,37 @@ async function seedCaseWithoutBondApplication() {
   return { buyerId: buyer.id, caseId: txCase.id, token };
 }
 
+async function addCasePartySession(caseId: string, role: "seller" | "conveyancer") {
+  const suffix = crypto.randomUUID();
+  const [user] = await db
+    .insert(usersTable)
+    .values({
+      email: `bond-authorization-${role}-${suffix}@test.invalid`,
+      passwordHash: "x",
+      firstName: "Bond Authorization",
+      lastName: role,
+      role,
+    })
+    .returning({ id: usersTable.id });
+  created.userIds.push(user.id);
+
+  const token = crypto.randomUUID();
+  await db.insert(sessionsTable).values({
+    userId: user.id,
+    token,
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  });
+  await db.insert(casePartiesTable).values({
+    caseId,
+    role,
+    userId: user.id,
+    name: `Bond Authorization ${role}`,
+    status: "active",
+  });
+
+  return token;
+}
+
 async function seedCaseWithDeclinedBondApplication() {
   const seeded = await seedCaseWithoutBondApplication();
   const applicationId = `bond-lock-declined-${crypto.randomUUID()}`;
@@ -212,27 +244,27 @@ describe("POST /api/bond/apply submission lock", () => {
 
     const providers: LenderProvider[] = [
       {
-        code: "LOCK_A",
-        name: "Lock Test Lender A",
+        code: "RETRY_A",
+        name: "Retry Test Lender A",
         evaluate: async () => ({
-          lenderCode: "LOCK_A",
-          lenderName: "Lock Test Lender A",
+          lenderCode: "RETRY_A",
+          lenderName: "Retry Test Lender A",
           status: "approved_in_principle",
           approvedAmount: 810_000_00,
-          interestRate: 10.5,
+          interestRate: 10.25,
           termMonths: 240,
-          monthlyPayment: 80_000_00,
+          monthlyPayment: 79_000_00,
           delayMs: 0,
         }),
       },
       {
-        code: "LOCK_B",
-        name: "Lock Test Lender B",
+        code: "RETRY_B",
+        name: "Retry Test Lender B",
         evaluate: async () => ({
-          lenderCode: "LOCK_B",
-          lenderName: "Lock Test Lender B",
+          lenderCode: "RETRY_B",
+          lenderName: "Retry Test Lender B",
           status: "declined",
-          declineReason: "Test decline",
+          declineReason: "Retry test decline",
           delayMs: 0,
         }),
       },
@@ -379,5 +411,64 @@ describe("POST /api/bond/apply submission lock", () => {
       .where(eq(lenderOffersTable.applicationId, declinedApplicationId));
     expect(priorOffers).toHaveLength(priorOfferIds.length);
     expect(new Set(priorOffers.map(offer => offer.id))).toEqual(new Set(priorOfferIds));
+  });
+});
+
+describe("POST /api/bond/apply authorization", () => {
+  it("allows the buyer but forbids seller and professional case parties without side effects", async () => {
+    const { caseId, token: buyerToken } = await seedCaseWithoutBondApplication();
+    const sellerToken = await addCasePartySession(caseId, "seller");
+    const professionalToken = await addCasePartySession(caseId, "conveyancer");
+    const payload = {
+      caseId,
+      loanAmount: 810_000_00,
+      depositAmount: 90_000_00,
+      propertyValue: 900_000_00,
+      incomeMonthly: 80_000_00,
+      expensesMonthly: 20_000_00,
+      employmentType: "employed",
+      employmentDurationMonths: 36,
+      termMonths: 240,
+    };
+
+    const [sellerResponse, professionalResponse] = await Promise.all([
+      supertest(app)
+        .post("/api/bond/apply")
+        .set("Authorization", `Bearer ${sellerToken}`)
+        .send(payload),
+      supertest(app)
+        .post("/api/bond/apply")
+        .set("Authorization", `Bearer ${professionalToken}`)
+        .send(payload),
+    ]);
+
+    expect(sellerResponse.status).toBe(403);
+    expect(professionalResponse.status).toBe(403);
+    expect(await db.select().from(bondApplicationsTable).where(eq(bondApplicationsTable.caseId, caseId))).toHaveLength(0);
+    expect(await db.select().from(lenderOffersTable).where(eq(lenderOffersTable.caseId, caseId))).toHaveLength(0);
+
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, {
+      code: "AUTH_BUYER",
+      name: "Authorization Test Lender",
+      evaluate: async () => ({
+        lenderCode: "AUTH_BUYER",
+        lenderName: "Authorization Test Lender",
+        status: "approved_in_principle",
+        approvedAmount: 810_000_00,
+        interestRate: 10.5,
+        termMonths: 240,
+        monthlyPayment: 80_000_00,
+        delayMs: 0,
+      }),
+    });
+
+    const buyerResponse = await supertest(app)
+      .post("/api/bond/apply")
+      .set("Authorization", `Bearer ${buyerToken}`)
+      .send(payload);
+
+    expect(buyerResponse.status).toBe(202);
+    expect(await db.select().from(bondApplicationsTable).where(eq(bondApplicationsTable.caseId, caseId))).toHaveLength(1);
+    expect(await waitForOffers(buyerResponse.body.applicationId, 1)).toHaveLength(1);
   });
 });
