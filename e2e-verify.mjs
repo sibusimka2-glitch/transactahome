@@ -740,28 +740,37 @@ async function runPathC() {
   check("Counter proposedBy = seller", counterRes.data?.parentOfferId === originalOfferId,
     `parentOfferId: ${counterRes.data?.parentOfferId}`);
 
-  // Step 3: Verify original offer is now marked 'countered'
-  console.log("\n📋 Step 3: Verify original offer is marked countered…");
+  // Step 3: Verify the already-countered original cannot create a forked offer chain
+  console.log("\n📋 Step 3: Verify original offer cannot be countered twice…");
+  const duplicateCounterRes = await api("POST", `/api/offers/${originalOfferId}/counter`, {
+    offerPrice: listing.askingPrice,
+    message: "This second counter must be rejected.",
+  }, SELLER_TOKEN);
+  check("Second counter on original rejected 409 (C)", duplicateCounterRes.status === 409,
+    `got ${duplicateCounterRes.status}: ${JSON.stringify(duplicateCounterRes.data)}`);
+
+  // Step 4: Verify original offer is now marked 'countered'
+  console.log("\n📋 Step 4: Verify original offer is marked countered…");
   const origCheck = await api("GET", `/api/offers/${originalOfferId}`, null, SELLER_TOKEN);
   check("GET original offer 200", origCheck.status === 200, JSON.stringify(origCheck.data));
   check("Original offer status = countered", origCheck.data?.status === "countered",
     `got ${origCheck.data?.status}`);
 
-  // Step 4: Verify seller cannot accept their own counter (proposedBy guard)
-  console.log("\n📋 Step 4: Verify seller cannot accept own counter…");
+  // Step 5: Verify seller cannot accept their own counter (proposedBy guard)
+  console.log("\n📋 Step 5: Verify seller cannot accept own counter…");
   const selfAcceptRes = await api("POST", `/api/offers/${counterOfferId}/accept`, {}, SELLER_TOKEN);
   check("Seller self-accept rejected 403 (C)", selfAcceptRes.status === 403,
     `got ${selfAcceptRes.status}: ${JSON.stringify(selfAcceptRes.data)}`);
 
-  // Step 5: Buyer accepts the counter offer
-  console.log("\n📋 Step 5: Buyer accepts counter offer…");
+  // Step 6: Buyer accepts the counter offer
+  console.log("\n📋 Step 6: Buyer accepts counter offer…");
   const acceptRes = await api("POST", `/api/offers/${counterOfferId}/accept`, {}, buyer.token);
   check("POST /accept counter 200 (C)", acceptRes.status === 200, JSON.stringify(acceptRes.data));
   check("Counter offer status = accepted", acceptRes.data?.status === "accepted",
     `got ${acceptRes.data?.status}`);
 
-  // Step 6: Buyer signs counter offer
-  console.log("\n📋 Step 6: Buyer signs counter offer…");
+  // Step 7: Buyer signs counter offer
+  console.log("\n📋 Step 7: Buyer signs counter offer…");
   const buyerSignRes = await api("POST", `/api/offers/${counterOfferId}/sign`, {
     signedDocumentUrl: "https://mock-storage/signed-counter-buyer.pdf",
   }, buyer.token);
@@ -769,8 +778,8 @@ async function runPathC() {
   check("Status = signed_buyer after buyer signs", buyerSignRes.data?.status === "signed_buyer",
     `got ${buyerSignRes.data?.status}`);
 
-  // Step 7: Seller signs counter offer — case should reach 'signed'
-  console.log("\n📋 Step 7: Seller signs counter offer → case signed…");
+  // Step 8: Seller signs counter offer — case should reach 'signed'
+  console.log("\n📋 Step 8: Seller signs counter offer → case signed…");
   const sellerSignRes = await api("POST", `/api/offers/${counterOfferId}/sign`, {
     signedDocumentUrl: "https://mock-storage/signed-counter-seller.pdf",
   }, SELLER_TOKEN);
@@ -778,15 +787,15 @@ async function runPathC() {
   check("Counter offer fully_signed", sellerSignRes.data?.status === "fully_signed",
     `got ${sellerSignRes.data?.status}`);
 
-  // Step 8: Verify case stage = 'signed'
-  console.log("\n📋 Step 8: Verify case stage = signed…");
+  // Step 9: Verify case stage = 'signed'
+  console.log("\n📋 Step 9: Verify case stage = signed…");
   const caseRes = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
   check("GET case 200 (C)", caseRes.status === 200);
   check("Case stage = signed (C)", caseRes.data?.stage === "signed",
     `got ${caseRes.data?.stage}`);
 
-  // Step 9: Verify audit trail contains counter_offer event
-  console.log("\n📋 Step 9: Verify counter_offer audit event…");
+  // Step 10: Verify audit trail contains counter_offer event
+  console.log("\n📋 Step 10: Verify counter_offer audit event…");
   const timeline = await api("GET", `/api/cases/${caseId}/timeline`, null, buyer.token);
   check("GET timeline (C) 200", timeline.status === 200);
   const counterEvent = timeline.data?.find(e => e.eventType === "counter_offer");

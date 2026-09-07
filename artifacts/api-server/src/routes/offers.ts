@@ -275,7 +275,7 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
     res.status(403).json({ error: "Forbidden" }); return;
   }
   if (original.status !== "pending") {
-    res.status(400).json({
+    res.status(409).json({
       error: `Cannot counter an offer with status "${original.status}". Only pending offers can be countered.`,
       currentStatus: original.status,
     });
@@ -296,12 +296,12 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
   const { offerPrice, depositAmount, financeType, bondAmount, occupationDate,
     occupationalRent, suspensiveConditions, fixturesList, has72HourClause, message } = req.body;
 
-  const parsedOfferPrice = parseInt(offerPrice, 10);
-
-  if (!offerPrice) {
-    res.status(400).json({ error: "offerPrice is required for a counter-offer" });
+  if (!offerPrice || !depositAmount || !financeType || !occupationDate) {
+    res.status(400).json({ error: "offerPrice, depositAmount, financeType, and occupationDate are required" });
     return;
   }
+
+  const parsedOfferPrice = parseInt(offerPrice, 10);
   const parsedPrice = parseInt(String(offerPrice).replace(/\D/g, ""), 10);
   if (isNaN(parsedPrice) || parsedPrice <= 0) {
     res.status(400).json({ error: "offerPrice must be a positive integer (ZAR cents)" });
@@ -321,43 +321,38 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
     ? (bondAmount ? parseInt(String(bondAmount).replace(/\D/g, ""), 10) : null)
     : original.bondAmount;
 
-  // Mark original as countered
-  await db.update(offersTable).set({ status: "countered" }).where(eq(offersTable.id, offerId));
+  const counter = await db.transaction(async tx => {
+    const [claimedParent] = await tx.update(offersTable)
+      .set({ status: "countered" })
+      .where(and(eq(offersTable.id, offerId), eq(offersTable.status, "pending")))
+      .returning({ id: offersTable.id });
 
-  const [counter] = await db.insert(offersTable).values({
-    listingId: original.listingId,
-    buyerId: original.buyerId,
-    sellerId: original.sellerId,
-    caseId: original.caseId,
-    parentOfferId: original.id,
-    version: original.version + 1,
-    proposedBy: req.userId!,
-    offerPrice: parsedPrice,
-    depositAmount: parsedDeposit,
-    financeType: financeType ?? original.financeType,
-    bondAmount: resolvedBondAmount,
-    occupationDate: occupationDate ?? original.occupationDate,
-    occupationalRent: occupationalRent !== undefined
-      ? (occupationalRent ? parseInt(String(occupationalRent).replace(/\D/g, ""), 10) : null)
-      : original.occupationalRent,
-    suspensiveConditions: suspensiveConditions !== undefined ? suspensiveConditions : original.suspensiveConditions,
-    fixturesList: fixturesList !== undefined ? fixturesList : original.fixturesList,
-    has72HourClause: has72HourClause !== undefined ? has72HourClause : original.has72HourClause,
-    message: message ?? null,
-  } as any).returning();
+    if (!claimedParent) return null;
 
-  if (original.caseId) {
-    await db.update(casesTable).set({ stage: "negotiating", offerId: counter.id }).where(eq(casesTable.id, original.caseId));
-    await db.insert(auditEventsTable).values({
+    const [createdCounter] = await tx.insert(offersTable).values({
+      listingId: original.listingId,
+      buyerId: original.buyerId,
+      sellerId: original.sellerId,
       caseId: original.caseId,
-      eventType: "counter_offer",
-      description: `Counter-offer version ${counter.version} submitted at R ${(parsedPrice / 100).toLocaleString("en-ZA")}.`,
-      milestone: false,
-      stage: "negotiating",
-      createdBy: req.userId!,
-    });
+      parentOfferId: original.id,
+      version: original.version + 1,
+      proposedBy: req.userId!,
+      offerPrice: parsedPrice,
+      depositAmount: parsedDeposit,
+      financeType: financeType ?? original.financeType,
+      bondAmount: resolvedBondAmount,
+      occupationDate: occupationDate ?? original.occupationDate,
+      occupationalRent: occupationalRent !== undefined
+        ? (occupationalRent ? parseInt(String(occupationalRent).replace(/\D/g, ""), 10) : null)
+        : original.occupationalRent,
+      suspensiveConditions: suspensiveConditions !== undefined ? suspensiveConditions : original.suspensiveConditions,
+      fixturesList: fixturesList !== undefined ? fixturesList : original.fixturesList,
+      has72HourClause: has72HourClause !== undefined ? has72HourClause : original.has72HourClause,
+      message: message ?? null,
+    } as any).returning();
 
-    // Notify the other party
+    return createdCounter;
+  });
       const otherPartyId = isBuyer ? offer.sellerId : offer.buyerId;
     await db.insert(notificationsTable).values({
       userId: otherPartyId,
