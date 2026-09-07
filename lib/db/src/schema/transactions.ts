@@ -68,7 +68,10 @@ export const casesTable = pgTable("cases", {
   clause72ResolvedAt: timestamp("clause_72_resolved_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, table => [
+  index("cases_admin_active_order_idx")
+    .on(table.status, table.healthStatus, table.updatedAt),
+]);
 
 export const caseArchivesTable = pgTable(
   "case_archives",
@@ -107,6 +110,7 @@ export const casePartiesTable = pgTable(
     uniqueIndex("case_parties_case_id_role_active_unique")
       .on(table.caseId, table.role)
       .where(sql`${table.status} != 'removed'`),
+    index("case_parties_case_status_role_idx").on(table.caseId, table.status, table.role),
   ],
 );
 
@@ -131,7 +135,11 @@ export const caseTasksTable = pgTable("case_tasks", {
   targetDays: integer("target_days"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, table => [
+  index("case_tasks_open_case_due_idx")
+    .on(table.caseId, table.dueDate)
+    .where(sql`${table.status} IN ('pending', 'in_progress')`),
+]);
 
 export const caseDocumentsTable = pgTable("case_documents", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -193,7 +201,9 @@ export const bondApplicationsTable = pgTable("bond_applications", {
   lenderRetryAttempts: integer("lender_retry_attempts").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, table => [
+  index("bond_applications_case_created_idx").on(table.caseId, table.createdAt),
+]);
 
 export const lenderOffersTable = pgTable("lender_offers", {
   id: text("id").primaryKey(),

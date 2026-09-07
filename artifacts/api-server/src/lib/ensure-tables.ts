@@ -195,6 +195,23 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
     ON case_parties (case_id, role)
     WHERE status != 'removed'
   `);
+  await executor.execute(sql`
+    CREATE INDEX IF NOT EXISTS cases_admin_active_order_idx
+    ON cases (status, health_status, updated_at)
+  `);
+  await executor.execute(sql`
+    CREATE INDEX IF NOT EXISTS case_parties_case_status_role_idx
+    ON case_parties (case_id, status, role)
+  `);
+  await executor.execute(sql`
+    CREATE INDEX IF NOT EXISTS case_tasks_open_case_due_idx
+    ON case_tasks (case_id, due_date)
+    WHERE status IN ('pending', 'in_progress')
+  `);
+  await executor.execute(sql`
+    CREATE INDEX IF NOT EXISTS bond_applications_case_created_idx
+    ON bond_applications (case_id, created_at)
+  `);
 
   // Create case_archives table for buyer-specific archival of lapsed/cancelled cases
   await executor.execute(sql`

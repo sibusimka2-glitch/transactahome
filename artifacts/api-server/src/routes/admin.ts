@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
-import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable, bondApplicationsTable, caseArchivesTable } from "@workspace/db";
-import { eq, and, sql, inArray } from "drizzle-orm";
+import { db, auditEventsTable, caseArchivesTable } from "@workspace/db";
+import { eq, sql } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import {
   HEALTH_RESET_GRACE_HOURS,
@@ -28,7 +28,6 @@ function requireAdmin(req: AuthRequest, res: any, next: any) {
 
 router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
   try {
-    // Fetch all active + at_risk + stalled cases
     const allCases = qrows(await db.execute(sql`
       SELECT c.id, c.listing_id, c.offer_id, c.status, c.stage,
              c.health_status,
@@ -54,77 +53,71 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       return;
     }
 
-    const caseIds = allCases.map((c: any) => c.id);
-
-    const caseIdList = sql.join(caseIds.map((id: string) => sql`${id}`), sql`, `);
     const overdueTasks = qrows(await db.execute(sql`
       SELECT ct.id, ct.case_id, ct.title, ct.assigned_role,
              ct.due_date, ct.target_days,
-             EXTRACT(DAY FROM NOW() - ct.due_date)::int AS days_overdue
+             EXTRACT(DAY FROM NOW() - ct.due_date)::int AS days_overdue,
+             cp.name AS responsible_name,
+             cp.email AS responsible_email
       FROM case_tasks ct
-      WHERE ct.case_id IN (${caseIdList})
-        AND ct.status IN ('pending', 'in_progress')
+      JOIN cases c ON c.id = ct.case_id AND c.status = 'active'
+      LEFT JOIN case_parties cp
+        ON cp.case_id = ct.case_id
+       AND cp.role = ct.assigned_role
+       AND cp.status = 'active'
+      WHERE ct.status IN ('pending', 'in_progress')
         AND ct.due_date IS NOT NULL
         AND ct.due_date < NOW()
       ORDER BY ct.due_date ASC
     `));
 
-    // Fetch all parties for these cases to find responsible person names
     const allParties = qrows(await db.execute(sql`
       SELECT cp.case_id, cp.role, cp.name, cp.email, cp.user_id, cp.status, cp.created_at
       FROM case_parties cp
-      WHERE cp.case_id IN (${caseIdList})
+      JOIN cases c ON c.id = cp.case_id AND c.status = 'active'
     `));
 
-    // Pending task counts
     const taskCounts = qrows(await db.execute(sql`
-      SELECT case_id, COUNT(*)::int AS count
-      FROM case_tasks
-      WHERE case_id IN (${caseIdList})
-        AND status IN ('pending', 'in_progress')
-      GROUP BY case_id
+      SELECT ct.case_id, COUNT(*)::int AS count
+      FROM case_tasks ct
+      JOIN cases c ON c.id = ct.case_id AND c.status = 'active'
+      WHERE ct.status IN ('pending', 'in_progress')
+      GROUP BY ct.case_id
     `));
     const taskCountMap: Record<string, number> = {};
     for (const row of taskCounts) taskCountMap[row.case_id] = row.count;
 
-    const latestBondApplications = await db.select({
-      caseId: bondApplicationsTable.caseId,
-      originationMode: bondApplicationsTable.originationMode,
-      escalationStatus: bondApplicationsTable.escalationStatus,
-      complexityReasons: bondApplicationsTable.complexityReasons,
-      createdAt: bondApplicationsTable.createdAt,
-    }).from(bondApplicationsTable)
-      .where(inArray(bondApplicationsTable.caseId, caseIds))
-      .orderBy(sql`${bondApplicationsTable.createdAt} DESC`);
-    const bondByCase = new Map<string, typeof latestBondApplications[number]>();
+    const latestBondApplications = qrows(await db.execute(sql`
+      SELECT DISTINCT ON (ba.case_id)
+             ba.case_id AS "caseId",
+             ba.origination_mode AS "originationMode",
+             ba.escalation_status AS "escalationStatus",
+             ba.complexity_reasons AS "complexityReasons",
+             ba.created_at AS "createdAt"
+      FROM bond_applications ba
+      JOIN cases c ON c.id = ba.case_id AND c.status = 'active'
+      ORDER BY ba.case_id, ba.created_at DESC, ba.id DESC
+    `));
+    const bondByCase = new Map<string, any>();
     for (const application of latestBondApplications) {
       if (!bondByCase.has(application.caseId)) bondByCase.set(application.caseId, application);
     }
 
-    // Group overdue tasks by case
     const overdueByCase: Record<string, any[]> = {};
     for (const task of overdueTasks) {
       if (!overdueByCase[task.case_id]) overdueByCase[task.case_id] = [];
-      // Find the responsible party for this task's role
-      const responsible = allParties.find(
-        (p: any) => p.case_id === task.case_id
-          && p.role === task.assigned_role
-          && p.status === "active"
-      );
       overdueByCase[task.case_id].push({
         taskId: task.id,
         taskTitle: task.title,
         assignedRole: task.assigned_role,
         dueDate: task.due_date,
         daysOverdue: Math.max(0, Number(task.days_overdue) || 0),
-        responsiblePartyName: responsible?.name ?? null,
-        responsiblePartyEmail: responsible?.email ?? null,
+        responsiblePartyName: task.responsible_name ?? null,
+        responsiblePartyEmail: task.responsible_email ?? null,
       });
     }
 
-    // Determine which cases are missing transfer_attorney or bond_attorney
     const proRoles = new Set(["transfer_attorney", "bond_attorney"]);
-
     const activeRolesByCase: Record<string, Set<string>> = {};
     const invitedRolesByCase: Record<string, Set<string>> = {};
     const pendingInvitesByCase: Record<string, Map<string, {
