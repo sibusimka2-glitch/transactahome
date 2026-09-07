@@ -21,9 +21,14 @@ import {
 } from "../services/bond-marketplace";
 import bondRouter, { fanOutToLenders } from "./bond";
 
-const app = express();
-app.use(express.json());
-app.use("/api", bondRouter);
+function createBondApp() {
+  const app = express();
+  app.use(express.json());
+  app.use("/api", bondRouter);
+  return app;
+}
+
+const app = createBondApp();
 
 const created = {
   userIds: [] as string[],
@@ -312,7 +317,7 @@ describe("POST /api/bond/apply submission lock", () => {
       new Set(providers.map(provider => provider.code)),
     );
   });
-  it("accepts exactly one of two concurrent retries and preserves the declined round", async () => {
+  it("accepts exactly one of two concurrent retries across separate API servers and preserves the declined round", async () => {
     const {
       caseId,
       token,
@@ -337,13 +342,15 @@ describe("POST /api/bond/apply submission lock", () => {
       employmentDurationMonths: 36,
       termMonths: 240,
     };
+    const firstServer = createBondApp();
+    const secondServer = createBondApp();
 
     const responses = await Promise.all([
-      supertest(app)
+      supertest(firstServer)
         .post("/api/bond/apply")
         .set("Authorization", `Bearer ${token}`)
         .send(payload),
-      supertest(app)
+      supertest(secondServer)
         .post("/api/bond/apply")
         .set("Authorization", `Bearer ${token}`)
         .send(payload),
