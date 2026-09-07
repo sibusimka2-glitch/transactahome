@@ -1,4 +1,5 @@
 import { defineConfig, InputTransformerFn } from "orval";
+import { writeFileSync } from "node:fs";
 import path from "path";
 
 const root = path.resolve(__dirname, "..", "..");
@@ -45,6 +46,17 @@ export default defineConfig({
       target: "./openapi.yaml",
       override: {
         transformer: titleTransformer,
+      },
+    },
+    hooks: {
+      afterAllFilesWrite: () => {
+        // Orval's split Zod output creates a barrel that also exports its
+        // supporting TS models. Keep api-zod's public contract schema-only
+        // so identically named schemas and interfaces cannot collide.
+        writeFileSync(
+          path.resolve(apiZodSrc, "index.ts"),
+          'export * from "./generated/api";\n',
+        );
       },
     },
     output: {
