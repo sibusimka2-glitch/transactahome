@@ -8,6 +8,13 @@ import { type AuthRequest, requireAuth } from "../middlewares/auth";
 const router: IRouter = Router();
 
 const PROFESSIONAL_CAPABILITIES = new Set(["transfer_attorney", "bond_attorney", "bond_originator"]);
+const canonicalEmail = (email: string): string => email.trim().toLowerCase();
+
+function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ("code" in error && error.code === "23505") return true;
+  return "cause" in error && isUniqueViolation(error.cause);
+}
 
 /**
  * Derive initial capabilities from a role string (for backward compat and
@@ -38,23 +45,36 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     return;
   }
 
-  const [existing] = await db.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.email, email.toLowerCase().trim()));
+  const normalizedEmail = canonicalEmail(email);
+  const [existing] = await db
+    .select({ id: usersTable.id })
+    .from(usersTable)
+    .where(sql`lower(trim(${usersTable.email})) = ${normalizedEmail}`);
   if (existing) {
     res.status(409).json({ error: "Email already registered" });
     return;
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const [user] = await db.insert(usersTable).values({
-    email: email.toLowerCase().trim(),
-    passwordHash,
-    firstName,
-    lastName,
-    phone: phone ?? null,
-    role: "individual",
-    capabilities: ["buyer"],
-    popiaConsentAt: new Date(),
-  }).returning();
+  let user: typeof usersTable.$inferSelect | undefined;
+  try {
+    [user] = await db.insert(usersTable).values({
+      email: normalizedEmail,
+      passwordHash,
+      firstName,
+      lastName,
+      phone: phone ?? null,
+      role: "individual",
+      capabilities: ["buyer"],
+      popiaConsentAt: new Date(),
+    }).returning();
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      res.status(409).json({ error: "Email already registered" });
+      return;
+    }
+    throw error;
+  }
 
   // The pre-check above gives a quick response in the common case, while the
   // unique constraint is authoritative when registrations race.
@@ -141,7 +161,11 @@ router.post("/auth/login", async (req, res): Promise<void> => {
     return;
   }
 
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.email, email.toLowerCase().trim()));
+  const normalizedEmail = canonicalEmail(email);
+  const [user] = await db
+    .select()
+    .from(usersTable)
+    .where(sql`lower(trim(${usersTable.email})) = ${normalizedEmail}`);
   if (!user) {
     res.status(401).json({ error: "Invalid credentials" });
     return;

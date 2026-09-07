@@ -10,7 +10,7 @@ import {
   casePartiesTable,
   notificationsTable,
 } from "@workspace/db";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import authRouter from "./auth";
 
 const app = express();
@@ -120,6 +120,22 @@ afterEach(async () => {
 });
 
 describe("POST /auth/register invite activation", () => {
+  it("rejects an address matching a mixed-case legacy user with outer whitespace", async () => {
+    const localPart = `legacy-${crypto.randomUUID()}`;
+    await seedUser(`  ${localPart.toUpperCase()}@Example.Test  `);
+
+    const response = await registration(` ${localPart}@example.test `);
+
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ error: "Email already registered" });
+
+    const matchingUsers = await db
+      .select({ id: usersTable.id })
+      .from(usersTable)
+      .where(sql`lower(trim(${usersTable.email})) = ${`${localPart}@example.test`}`);
+    expect(matchingUsers).toHaveLength(1);
+  });
+
   it("does not re-process an already-active invite on a second registration", async () => {
     const email = `register-${crypto.randomUUID()}@example.test`;
     const partyId = await seedInvitedParty(email);

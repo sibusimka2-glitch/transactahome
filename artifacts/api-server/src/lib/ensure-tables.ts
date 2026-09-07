@@ -19,6 +19,36 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
 export async function ensureTables(): Promise<void> {
+  // Refuse to guess how to merge legacy accounts that canonicalize to the same
+  // email. Once collisions are ruled out, normalize safe rows and enforce the
+  // same lower(trim(email)) identity used by the authentication routes.
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`);
+    await tx.execute(sql`
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1
+          FROM users
+          GROUP BY lower(trim(email))
+          HAVING count(*) > 1
+        ) THEN
+          RAISE EXCEPTION 'Cannot enforce canonical user email uniqueness: duplicate accounts exist';
+        END IF;
+      END
+      $$;
+    `);
+    await tx.execute(sql`
+      UPDATE users
+      SET email = lower(trim(email))
+      WHERE email IS DISTINCT FROM lower(trim(email))
+    `);
+    await tx.execute(sql`
+      CREATE UNIQUE INDEX IF NOT EXISTS users_email_canonical_unique
+      ON users (lower(trim(email)))
+    `);
+  });
+
   // Add bond_application_status (used by routes via raw SQL)
   await db.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS bond_application_status TEXT NOT NULL DEFAULT 'not_started'
