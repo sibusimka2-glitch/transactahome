@@ -858,7 +858,7 @@ router.post("/cases/:caseId/bond/resolve-escalation", requireAuth, async (req: A
     if (caseRows[0].status !== "active") return { error: "inactive_case" as const };
 
     const applications = qrows(await tx.execute(sql`
-      SELECT id, origination_mode, escalation_status
+      SELECT id, buyer_id, origination_mode, escalation_status
       FROM bond_applications
       WHERE case_id = ${caseId}
       ORDER BY created_at DESC
@@ -882,7 +882,10 @@ router.post("/cases/:caseId/bond/resolve-escalation", requireAuth, async (req: A
       eq(casePartiesTable.caseId, caseId),
       eq(casePartiesTable.role, "bond_originator"),
       sql`${casePartiesTable.status} IN ('invited', 'accepted', 'active')`,
-    )).returning({ id: casePartiesTable.id });
+    )).returning({
+      id: casePartiesTable.id,
+      userId: casePartiesTable.userId,
+    });
 
     const cancelledTasks = await tx.update(caseTasksTable).set({
       status: "cancelled",
@@ -908,6 +911,30 @@ router.post("/cases/:caseId/bond/resolve-escalation", requireAuth, async (req: A
         exceptionalTasksClosed: cancelledTasks.length,
       },
     });
+
+    const originatorUserIds = [...new Set(
+      removedParties
+        .map(party => party.userId)
+        .filter((userId): userId is string => Boolean(userId)),
+    )];
+    await tx.insert(notificationsTable).values([
+      {
+        userId: application.buyer_id,
+        type: "system",
+        title: "Human bond assistance resolved",
+        message: "Human bond assistance has ended. TransactaHome has resumed app-led processing for your bond application.",
+        caseId,
+        actionUrl: `/cases/${caseId}`,
+      },
+      ...originatorUserIds.map(userId => ({
+        userId,
+        type: "system" as const,
+        title: "Bond case access ended",
+        message: "Human bond assistance has been resolved and your access to this case has ended.",
+        caseId,
+        actionUrl: null,
+      })),
+    ]);
 
     return {
       applicationId: application.id,
