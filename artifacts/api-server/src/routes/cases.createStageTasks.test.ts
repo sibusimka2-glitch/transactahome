@@ -481,6 +481,35 @@ describe("createStageTasks", () => {
     expect(replacementNotifications[0].title).toContain("Review escalated bond application");
   });
 
+  it("does not notify a re-invited professional twice for the same outstanding task", async () => {
+    const stamp = `${Date.now()}-${Math.random()}`;
+    const sellerId = trackUser(await seedUser({ email: `sel-reinvite-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-reinvite-${stamp}@test.invalid`, role: "buyer" }));
+    const attorneyId = trackUser(await seedUser({ email: `ba-reinvite-${stamp}@test.invalid`, role: "bond_attorney" }));
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    await db.insert(caseTasksTable).values({
+      caseId,
+      title: "Review bond cancellation figures",
+      assignedRole: "bond_attorney",
+      lane: "bond_attorney",
+      description: "Review the figures before cancellation.",
+      status: "pending",
+    });
+
+    await assignPendingTasksToParty(caseId, "bond_attorney", attorneyId);
+    await assignPendingTasksToParty(caseId, "bond_attorney", attorneyId);
+
+    const notifications = await db.select().from(notificationsTable).where(and(
+      eq(notificationsTable.userId, attorneyId),
+      eq(notificationsTable.caseId, caseId),
+      eq(notificationsTable.type, "task_assigned"),
+      eq(notificationsTable.title, "Action required: Review bond cancellation figures"),
+    ));
+
+    expect(notifications).toHaveLength(1);
+  });
+
   /**
    * Test 6: Two concurrent calls for the same caseId+stage must not produce
    * duplicate task rows or duplicate notifications.

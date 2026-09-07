@@ -64,15 +64,34 @@ export async function assignPendingTasksToParty(caseId: string, role: string, us
       .where(inArray(caseTasksTable.id, pendingLaneTasks.map(task => task.id)));
   }
 
+  const existingTaskNotifications = pendingLaneTasks.length > 0
+    ? await db.select({ title: notificationsTable.title }).from(notificationsTable).where(
+        and(
+          eq(notificationsTable.userId, userId),
+          eq(notificationsTable.caseId, caseId),
+          eq(notificationsTable.type, "task_assigned"),
+          inArray(
+            notificationsTable.title,
+            pendingLaneTasks.map(task => `Action required: ${task.title}`),
+          ),
+        ),
+      )
+    : [];
+  const notifiedTitles = new Set(existingTaskNotifications.map(notification => notification.title));
+
   for (const task of pendingLaneTasks) {
+    const title = `Action required: ${task.title}`;
+    if (notifiedTitles.has(title)) continue;
+
     await db.insert(notificationsTable).values({
       userId,
       type: "task_assigned" as const,
-      title: `Action required: ${task.title}`,
+      title,
       message: task.description ?? "You have a task assigned to you on this case.",
       caseId,
       actionUrl: `/cases/${caseId}`,
     });
+    notifiedTitles.add(title);
   }
 
   return pendingLaneTasks.length;
