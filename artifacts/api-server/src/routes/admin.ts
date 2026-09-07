@@ -195,7 +195,10 @@ router.patch("/admin/cases/:caseId/health", requireAuth, requireAdmin, async (re
   }
 
   await db.execute(sql`
-    UPDATE cases SET health_status = ${healthStatus}, updated_at = NOW()
+    UPDATE cases
+    SET health_status = ${healthStatus},
+        health_reset_grace_until = NOW() + INTERVAL '24 hours',
+        updated_at = NOW()
     WHERE id = ${caseId}
   `);
 

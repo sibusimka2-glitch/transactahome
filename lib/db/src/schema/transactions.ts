@@ -56,6 +56,7 @@ export const casesTable = pgTable("cases", {
   // Extra columns added via ensure-tables.ts — included here so db.select() returns them
   bondApplicationStatus: text("bond_application_status").notNull().default("not_started"),
   healthStatus: text("health_status").notNull().default("on_track"),
+  healthResetGraceUntil: timestamp("health_reset_grace_until", { withTimezone: true }),
   suspensiveDeadline: text("suspensive_deadline"),  // DATE stored as text (ISO string)
   clause72ExpiresAt: timestamp("clause_72_expires_at", { withTimezone: true }),
   competingCaseId: text("competing_case_id"),

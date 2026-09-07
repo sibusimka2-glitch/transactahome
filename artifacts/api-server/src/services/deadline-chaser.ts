@@ -11,8 +11,6 @@ import { db, caseTasksTable, casePartiesTable, notificationsTable } from "@works
 import { eq, and, sql } from "drizzle-orm";
 
 const WARN_DAYS_BEFORE = 2;
-const ADMIN_HEALTH_RESET_GRACE = "24 hours";
-
 function dedupHours(envName: string, defaultHours: number): number {
   const rawValue = process.env[envName]?.trim();
   if (!rawValue) return defaultHours;
@@ -126,12 +124,9 @@ export async function runGlobalEscalationChaser(): Promise<void> {
       AND ct.due_date < NOW()
       AND ct.target_days IS NOT NULL
       AND c.status = 'active'
-      AND NOT EXISTS (
-        SELECT 1
-        FROM audit_events ae
-        WHERE ae.case_id = c.id
-          AND ae.event_type = 'admin_health_reset'
-          AND ae.created_at > NOW() - ${ADMIN_HEALTH_RESET_GRACE}::interval
+      AND (
+        c.health_reset_grace_until IS NULL
+        OR c.health_reset_grace_until <= NOW()
       )
   `));
 

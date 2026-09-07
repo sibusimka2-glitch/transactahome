@@ -64,9 +64,12 @@ export async function ensureTables(): Promise<void> {
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS bond_application_status TEXT NOT NULL DEFAULT 'not_started'
   `);
 
-  // Add health_status and suspensive_deadline to cases
+  // Add case health/deadline columns mirrored in lib/db/src/schema/transactions.ts
   await db.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS health_status TEXT NOT NULL DEFAULT 'on_track'
+  `);
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS health_reset_grace_until TIMESTAMPTZ
   `);
   await db.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS suspensive_deadline DATE
