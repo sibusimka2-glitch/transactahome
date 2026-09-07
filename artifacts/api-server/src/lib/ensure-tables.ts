@@ -83,6 +83,19 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
       WHERE email IS DISTINCT FROM lower(trim(email))
     `);
     await tx.execute(sql`
+      DO $$
+      BEGIN
+        IF EXISTS (
+          SELECT 1
+          FROM users
+          WHERE email !~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$'
+        ) THEN
+          RAISE EXCEPTION 'Cannot enforce user email format: malformed legacy addresses exist';
+        END IF;
+      END
+      $$;
+    `);
+    await tx.execute(sql`
       ALTER TABLE users
       DROP CONSTRAINT IF EXISTS users_email_canonical_check
     `);
@@ -90,6 +103,15 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
       ALTER TABLE users
       ADD CONSTRAINT users_email_canonical_check
       CHECK (email = lower(trim(email)))
+    `);
+    await tx.execute(sql`
+      ALTER TABLE users
+      DROP CONSTRAINT IF EXISTS users_email_format_check
+    `);
+    await tx.execute(sql`
+      ALTER TABLE users
+      ADD CONSTRAINT users_email_format_check
+      CHECK (email ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$')
     `);
     await tx.execute(sql`
       CREATE UNIQUE INDEX IF NOT EXISTS users_email_canonical_unique

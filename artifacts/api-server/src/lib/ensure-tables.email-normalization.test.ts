@@ -14,8 +14,10 @@ afterEach(async () => {
   await ensureTables();
 });
 
+
 async function withoutCanonicalEmailGuards<T>(work: () => Promise<T>): Promise<T> {
   await db.execute(sql`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_canonical_check`);
+  await db.execute(sql`ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_format_check`);
   await db.execute(sql`DROP INDEX IF EXISTS users_email_canonical_unique`);
   return work();
 }
@@ -101,10 +103,45 @@ describe("canonical user email maintenance", () => {
     );
   });
 
+  it("reports malformed legacy addresses explicitly instead of failing while adding the constraint", async () => {
+    const malformed = `legacy-${crypto.randomUUID()}@missing-tld`;
+    const id = await withoutCanonicalEmailGuards(() => legacyUser(malformed));
+
+    await expect(ensureTables()).rejects.toThrow(
+      "Cannot enforce user email format: malformed legacy addresses exist",
+    );
+
+    const [user] = await db.select({
+      id: usersTable.id,
+      email: usersTable.email,
+    }).from(usersTable).where(inArray(usersTable.id, [id]));
+    expect(user).toEqual({ id, email: malformed });
+  });
+
   it("rejects future non-canonical database writes", async () => {
     await ensureTables();
 
     await expect(legacyUser(` Mixed-${crypto.randomUUID()}@Example.Test `))
       .rejects.toThrow();
+  });
+
+  it("accepts valid canonical addresses in direct database writes", async () => {
+    await ensureTables();
+
+    const id = await legacyUser(`direct-${crypto.randomUUID()}@example.test`);
+    expect(id).toBeTruthy();
+  });
+
+  it.each([
+    "not-an-email",
+    "missing-domain@",
+    "@missing-local.test",
+    "missing-tld@example",
+    "two@@example.test",
+    "space in-local@example.test",
+  ])("rejects malformed direct database writes: %s", async (email) => {
+    await ensureTables();
+
+    await expect(legacyUser(email)).rejects.toThrow();
   });
 });

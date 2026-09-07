@@ -30,6 +30,10 @@ export const usersTable = pgTable("users", {
 }, (table) => [
   uniqueIndex("users_email_canonical_unique").on(sql`lower(trim(${table.email}))`),
   check("users_email_canonical_check", sql`${table.email} = lower(trim(${table.email}))`),
+  check(
+    "users_email_format_check",
+    sql`${table.email} ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$'`,
+  ),
 ]);
 
 export const otpCodesTable = pgTable("otp_codes", {
