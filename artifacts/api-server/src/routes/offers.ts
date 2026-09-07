@@ -46,29 +46,8 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
   const { offerPrice, depositAmount, financeType, bondAmount, occupationDate,
     occupationalRent, suspensiveConditions, fixturesList, has72HourClause, message } = req.body;
 
-  if (!offerPrice || !depositAmount || !financeType || !occupationDate) {
-    res.status(400).json({ error: "offerPrice, depositAmount, financeType, and occupationDate are required" });
-    return;
-  }
-
-  const [offer] = await db.insert(offersTable).values({
-    listingId,
-    buyerId: req.userId!,
-    sellerId: listing.sellerId,
-    version: 1,
-    // Buyer always proposes the original offer
-    proposedBy: req.userId!,
-    offerPrice: parseInt(offerPrice, 10),
-    depositAmount: parseInt(depositAmount, 10),
-    financeType,
-    bondAmount: bondAmount ? parseInt(bondAmount, 10) : null,
-    occupationDate,
-    occupationalRent: occupationalRent ? parseInt(occupationalRent, 10) : null,
-    suspensiveConditions: suspensiveConditions ?? null,
-    fixturesList: fixturesList ?? null,
-    has72HourClause: has72HourClause ?? false,
-    message: message ?? null,
-  } as any).returning();
+  const parsedOfferPrice = parseInt(offerPrice, 10);
+  const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, offerId));
 
   // Create a transaction case immediately
   const [txCase] = await db.insert(casesTable).values({
@@ -116,6 +95,27 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
     actionUrl: `/cases/${txCase.id}`,
   });
 
+  if (triggeredOffer?.caseId) {
+    await db.insert(notificationsTable).values({
+      userId: triggeredOffer.buyerId,
+      type: "offer",
+      title: "72-hour clause activated",
+      message: "The seller has received a better offer. You have 72 hours to remove your suspensive conditions or the sale may proceed with the competing offer.",
+      caseId: triggeredOffer.caseId,
+      listingId,
+      actionUrl: `/cases/${triggeredOffer.caseId}`,
+    });
+
+    await db.insert(auditEventsTable).values({
+      caseId: triggeredOffer.caseId,
+      eventType: "72_hour_clause_activated",
+      description: "A better competing offer activated the 72-hour clause. The original buyer was notified.",
+      milestone: true,
+      stage: "suspensive_conditions",
+      createdBy: req.userId!,
+    });
+  }
+
   // Update listing status
   await db.update(listingsTable).set({ status: "under_offer" }).where(eq(listingsTable.id, listingId));
 
@@ -155,16 +155,19 @@ router.post("/offers/:offerId/accept", requireAuth, async (req: AuthRequest, res
   }
 
   // Use explicit proposedBy to determine who must accept
-  const proposedById = (offer as any).proposedBy ?? offer.buyerId; // fallback for legacy rows
-  if (req.userId === proposedById && req.userRole !== "admin") {
-    const proposerLabel = proposedById === offer.buyerId ? "buyer" : "seller";
+  const proposedById = original.proposedBy ?? original.buyerId;
+  if (req.userId === proposedById) {
+    const proposerLabel = proposedById === original.buyerId ? "buyer" : "seller";
     res.status(403).json({
       error: `This offer was proposed by the ${proposerLabel}. Only the other party can accept it.`,
     });
     return;
   }
 
-  const [updated] = await db.update(offersTable).set({ status: "accepted" }).where(eq(offersTable.id, offerId)).returning();
+  const [updated] = await db.update(offersTable)
+    .set({ status: terminalStatus as any, signedDocumentUrl: docUrl })
+    .where(eq(offersTable.id, offerId))
+    .returning();
 
   if (offer.caseId) {
     await db.update(casesTable).set({ stage: "otp_signing" }).where(eq(casesTable.id, offer.caseId));
@@ -184,29 +187,34 @@ router.post("/offers/:offerId/accept", requireAuth, async (req: AuthRequest, res
     ]);
 
     // Notify the other party
-    const otherPartyId = req.userId === offer.buyerId ? offer.sellerId : offer.buyerId;
+      const otherPartyId = isBuyer ? offer.sellerId : offer.buyerId;
     await db.insert(notificationsTable).values({
       userId: otherPartyId,
       type: "offer",
-      title: "Offer accepted!",
-      message: "The offer has been accepted. Please sign the Offer to Purchase to proceed.",
-      caseId: offer.caseId,
-      actionUrl: `/cases/${offer.caseId}`,
+      title: "Counter-offer received",
+      message: `A counter-offer of R ${(parsedPrice / 100).toLocaleString("en-ZA")} has been submitted.`,
+      caseId: original.caseId,
+      actionUrl: `/cases/${original.caseId}`,
     });
   }
 
-  res.json(formatOffer(updated));
+  res.status(201).json(formatOffer(counter));
 });
 
-// POST /offers/:offerId/decline
-router.post("/offers/:offerId/decline", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+// POST /offers/:offerId/sign
+// Only permitted when offer.status is "accepted", "signed_buyer", or "signed_seller".
+// A party may not sign again if they already have.
+router.post("/offers/:offerId/sign", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const offerId = Array.isArray(req.params.offerId) ? req.params.offerId[0] : req.params.offerId;
   const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, offerId));
   if (!offer) { res.status(404).json({ error: "Not found" }); return; }
   if (offer.sellerId !== req.userId && offer.buyerId !== req.userId) { res.status(403).json({ error: "Forbidden" }); return; }
 
   const { reason } = req.body;
-  const [updated] = await db.update(offersTable).set({ status: "declined", declineReason: reason ?? null }).where(eq(offersTable.id, offerId)).returning();
+  const [updated] = await db.update(offersTable)
+    .set({ status: terminalStatus as any, signedDocumentUrl: docUrl })
+    .where(eq(offersTable.id, offerId))
+    .returning();
 
   if (offer.caseId) {
     await db.insert(auditEventsTable).values({
@@ -252,6 +260,8 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
   // Validate required field
   const { offerPrice, depositAmount, financeType, bondAmount, occupationDate,
     occupationalRent, suspensiveConditions, fixturesList, has72HourClause, message } = req.body;
+
+  const parsedOfferPrice = parseInt(offerPrice, 10);
 
   if (!offerPrice) {
     res.status(400).json({ error: "offerPrice is required for a counter-offer" });
@@ -313,7 +323,7 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
     });
 
     // Notify the other party
-    const otherPartyId = req.userId === original.buyerId ? original.sellerId : original.buyerId;
+      const otherPartyId = isBuyer ? offer.sellerId : offer.buyerId;
     await db.insert(notificationsTable).values({
       userId: otherPartyId,
       type: "offer",
@@ -426,3 +436,13 @@ router.post("/offers/:offerId/sign", requireAuth, async (req: AuthRequest, res):
 });
 
 export default router;
+
+  const triggeredOffer = existingOffers.find(existing =>
+    existing.buyerId !== req.userId &&
+    existing.has72HourClause &&
+    ["accepted", "signed_buyer", "signed_seller", "fully_signed"].includes(existing.status) &&
+    parsedOfferPrice > existing.offerPrice
+  );
+
+  const existingOffers = await db.select().from(offersTable)
+    .where(eq(offersTable.listingId, listingId));

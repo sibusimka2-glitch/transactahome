@@ -1739,6 +1739,69 @@ async function runPathK() {
   console.log(`\n✅ PATH K complete — caseId: ${caseId}`);
 }
 
+async function runPathL() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH L — Better Offer Activates 72-Hour Clause");
+  console.log("═══════════════════════════════════════");
+
+  const originalBuyer = await registerFreshBuyer("l1");
+  const competingBuyer = await registerFreshBuyer("l2");
+  if (!originalBuyer.token || !competingBuyer.token) {
+    check("L: Both buyers registered", false);
+    return;
+  }
+
+  const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+    .find(l => l.status === "live");
+  if (!listing) {
+    check("L: Live listing available", false, "no live listings");
+    return;
+  }
+
+  const originalPrice = Math.round(listing.askingPrice * 0.95);
+  const originalOffer = await api("POST", `/api/listings/${listing.id}/offers`, {
+    offerPrice: originalPrice,
+    depositAmount: Math.round(originalPrice * 0.1),
+    financeType: "bond",
+    bondAmount: Math.round(originalPrice * 0.9),
+    occupationDate: "2026-12-01",
+    suspensiveConditions: "Subject to bond approval",
+    has72HourClause: true,
+  }, originalBuyer.token);
+  check("L: Original 72-hour offer submitted", originalOffer.status === 201,
+    JSON.stringify(originalOffer.data));
+
+  const originalOfferId = originalOffer.data?.id;
+  const originalCaseId = originalOffer.data?.caseId;
+  if (!originalOfferId || !originalCaseId) return;
+
+  const accepted = await api("POST", `/api/offers/${originalOfferId}/accept`, {}, SELLER_TOKEN);
+  check("L: Seller accepts original offer", accepted.status === 200, JSON.stringify(accepted.data));
+
+  const competingOffer = await api("POST", `/api/listings/${listing.id}/offers`, {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "cash",
+    occupationDate: "2026-11-15",
+    has72HourClause: false,
+  }, competingBuyer.token);
+  check("L: Better competing offer submitted", competingOffer.status === 201,
+    JSON.stringify(competingOffer.data));
+
+  const notifications = await api("GET", "/api/notifications", null, originalBuyer.token);
+  check("L: Original buyer notifications load", notifications.status === 200,
+    JSON.stringify(notifications.data));
+  const clauseNotification = (notifications.data ?? []).find(notification =>
+    notification.caseId === originalCaseId &&
+    `${notification.title} ${notification.message}`.toLowerCase().includes("72 hour")
+  );
+  check("L: Original buyer receives 72-hour warning", !!clauseNotification,
+    `notifications: ${(notifications.data ?? []).map(n => `${n.title}: ${n.message}`).join(" | ")}`);
+
+  console.log(`\n✅ PATH L complete — original caseId: ${originalCaseId}`);
+}
+
 async function runSuite() {
   console.log("🏠 TransactaHome E2E Demo Verification");
   console.log("════════════════════════════════════════\n");
@@ -1776,7 +1839,7 @@ async function runSuite() {
       ["Path A", runPathA], ["Path B", runPathB], ["Path G", runPathG],
       ["Path C", runPathC], ["Path D", runPathD], ["Path E", runPathE],
       ["Path F", runPathF], ["Path H", runPathH], ["Path I", runPathI],
-      ["Path J", runPathJ], ["Path K", runPathK],
+      ["Path J", runPathJ], ["Path K", runPathK], ["Path L", runPathL],
     ]) {
       currentStep = name;
       await runPath();
