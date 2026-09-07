@@ -2,6 +2,7 @@ import { pgTable, text, timestamp, boolean } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { listingsTable } from "./listings";
+import { usersTable } from "./users";
 
 export const complianceItemsTable = pgTable("compliance_items", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -32,7 +33,7 @@ export const complianceItemsTable = pgTable("compliance_items", {
 
 export const verificationRecordsTable = pgTable("verification_records", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
-  userId: text("user_id").notNull(),
+  userId: text("user_id").notNull().references(() => usersTable.id),
   tier: text("tier").notNull(), // "1" or "2"
   status: text("status", {
     enum: ["not_started", "pending", "processing", "approved", "rejected"],

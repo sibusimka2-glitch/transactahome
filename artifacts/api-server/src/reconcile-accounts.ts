@@ -1,7 +1,12 @@
 import {
   AccountReconciliationConflictError,
   listCanonicalEmailCollisions,
+  listOrphanedUserReferences,
+  removeOrphanedUserReference,
+  repairOrphanedUserReference,
   reconcileCanonicalEmailAccounts,
+  validateUserReferenceConstraints,
+  type UserReferenceTargetKey,
 } from "./services/account-reconciliation";
 
 function option(name: string): string | undefined {
@@ -10,6 +15,39 @@ function option(name: string): string | undefined {
 }
 
 async function main(): Promise<void> {
+  if (process.argv.includes("--list-orphans")) {
+    const reports = await listOrphanedUserReferences();
+    console.log(JSON.stringify(reports, null, 2));
+    if (!reports.some(report => report.orphans.length)) console.log("No orphaned user references found.");
+    return;
+  }
+
+  const target = option("target") as UserReferenceTargetKey | undefined;
+  const recordId = option("record");
+  const orphanedUserId = option("orphaned-user");
+  const replacementUserId = option("replacement-user");
+  if (process.argv.includes("--repair-orphan")) {
+    if (!target || !recordId || !orphanedUserId || !replacementUserId) {
+      throw new Error("Usage: pnpm reconcile-accounts --repair-orphan --target <target> --record <id> --orphaned-user <id> --replacement-user <id>");
+    }
+    await repairOrphanedUserReference({ target, recordId, orphanedUserId, replacementUserId });
+    console.log(`Repaired ${target} record ${recordId}.`);
+    return;
+  }
+  if (process.argv.includes("--remove-orphan")) {
+    if (!target || !recordId || !orphanedUserId || !process.argv.includes("--confirm-remove")) {
+      throw new Error("Usage: pnpm reconcile-accounts --remove-orphan --target <target> --record <id> --orphaned-user <id> --confirm-remove");
+    }
+    await removeOrphanedUserReference({ target, recordId, orphanedUserId });
+    console.log(`Removed orphan from ${target} record ${recordId}.`);
+    return;
+  }
+  if (process.argv.includes("--validate-user-links")) {
+    await validateUserReferenceConstraints();
+    console.log("All user-reference constraints validated successfully.");
+    return;
+  }
+
   if (process.argv.includes("--list")) {
     const collisions = await listCanonicalEmailCollisions();
     if (!collisions.length) {
@@ -35,7 +73,7 @@ async function main(): Promise<void> {
   const apiStopped = process.argv.includes("--confirm-api-stopped");
   if (!survivorId || !duplicateId || !canonicalEmail || !apiStopped) {
     throw new Error(
-      "Usage: pnpm reconcile-accounts --list OR pnpm reconcile-accounts --survivor <id> --duplicate <id> --confirm-email <canonical-email> --confirm-api-stopped",
+      "Usage: pnpm reconcile-accounts --list|--list-orphans|--validate-user-links OR use --repair-orphan/--remove-orphan OR reconcile two accounts",
     );
   }
 

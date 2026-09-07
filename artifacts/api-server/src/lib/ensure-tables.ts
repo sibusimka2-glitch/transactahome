@@ -17,6 +17,7 @@
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { ensureUserReferenceConstraints } from "../services/account-reconciliation";
 
 export async function ensureTables(): Promise<void> {
   // Refuse to guess how to merge legacy accounts that canonicalize to the same
@@ -142,4 +143,8 @@ export async function ensureTables(): Promise<void> {
     CREATE INDEX IF NOT EXISTS case_archives_archived_at_idx
     ON case_archives (archived_at)
   `);
+
+  // Add these after every legacy table has been provisioned. NOT VALID permits
+  // historical orphans to be audited deliberately while protecting new writes.
+  await ensureUserReferenceConstraints();
 }

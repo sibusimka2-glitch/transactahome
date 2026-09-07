@@ -5,6 +5,134 @@ function rows(result: any): any[] {
   return (result?.rows ?? []) as any[];
 }
 
+export const USER_REFERENCE_TARGETS = [
+  { key: "case-party", table: "case_parties", column: "user_id", constraint: "case_parties_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair to the party's real account, or delete the party assignment if it is no longer valid." },
+  { key: "case-task", table: "case_tasks", column: "assigned_user_id", constraint: "case_tasks_assigned_user_id_users_id_fk", removal: "clear_reference", cleanupRule: "Repair to the assignee's real account, or clear the optional assignment so the task can be reassigned." },
+  { key: "case-document", table: "case_documents", column: "uploaded_by", constraint: "case_documents_uploaded_by_users_id_fk", removal: "delete_record", cleanupRule: "Repair uploader attribution to a verified account, or delete the document record and separately remove its stored object." },
+  { key: "audit-event", table: "audit_events", column: "created_by", constraint: "audit_events_created_by_users_id_fk", removal: "delete_record", cleanupRule: "Repair actor attribution from authoritative logs, or deliberately delete the unverifiable audit event." },
+  { key: "offer", table: "offers", column: "proposed_by", constraint: "offers_proposed_by_users_id_fk", removal: "clear_reference", cleanupRule: "Repair proposer attribution to the correct party, or clear the optional legacy attribution without deleting the offer." },
+  { key: "bond-application", table: "bond_applications", column: "buyer_id", constraint: "bond_applications_buyer_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair ownership to the verified buyer, or delete the invalid application; lender responses cascade." },
+  { key: "case-issue", table: "case_issues", column: "raised_by_user_id", constraint: "case_issues_raised_by_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair the reporter from case records, or delete the issue if its provenance cannot be established." },
+  { key: "case-archive", table: "case_archives", column: "user_id", constraint: "case_archives_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair to the user who archived the case, or delete the invalid per-user archive preference." },
+  { key: "verification-record", table: "verification_records", column: "user_id", constraint: "verification_records_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair only after confirming identity ownership, or delete the record and separately purge its sensitive stored files." },
+] as const;
+
+export type UserReferenceTargetKey = (typeof USER_REFERENCE_TARGETS)[number]["key"];
+type UserReferenceTarget = (typeof USER_REFERENCE_TARGETS)[number];
+
+export interface OrphanedUserReferenceReport {
+  target: UserReferenceTargetKey;
+  table: string;
+  column: string;
+  constraint: string;
+  removal: "clear_reference" | "delete_record";
+  cleanupRule: string;
+  orphans: Array<{ recordId: string; orphanedUserId: string }>;
+}
+
+function targetFor(key: UserReferenceTargetKey): UserReferenceTarget {
+  const target = USER_REFERENCE_TARGETS.find(candidate => candidate.key === key);
+  if (!target) throw new Error(`Unknown user reference target: ${key}`);
+  return target;
+}
+
+function quoteLiteral(value: string): string {
+  return `'${value.replaceAll("'", "''")}'`;
+}
+
+export async function ensureUserReferenceConstraints(executor: Pick<typeof db, "execute"> = db): Promise<void> {
+  for (const target of USER_REFERENCE_TARGETS) {
+    await executor.execute(sql.raw(`
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conname = '${target.constraint}'
+            AND connamespace = current_schema()::regnamespace
+        ) THEN
+          ALTER TABLE ${target.table} ADD CONSTRAINT ${target.constraint}
+            FOREIGN KEY (${target.column}) REFERENCES users(id) NOT VALID;
+        END IF;
+      END
+      $$;
+    `));
+  }
+}
+
+export async function listOrphanedUserReferences(
+  executor: Pick<typeof db, "execute"> = db,
+): Promise<OrphanedUserReferenceReport[]> {
+  const reports: OrphanedUserReferenceReport[] = [];
+  for (const target of USER_REFERENCE_TARGETS) {
+    const result = await executor.execute(sql.raw(`
+      SELECT source.id AS record_id, source.${target.column} AS orphaned_user_id
+      FROM ${target.table} source
+      LEFT JOIN users owner ON owner.id = source.${target.column}
+      WHERE source.${target.column} IS NOT NULL AND owner.id IS NULL
+      ORDER BY source.${target.column}, source.id
+    `));
+    reports.push({
+      target: target.key,
+      table: target.table,
+      column: target.column,
+      constraint: target.constraint,
+      removal: target.removal,
+      cleanupRule: target.cleanupRule,
+      orphans: rows(result).map(row => ({ recordId: row.record_id, orphanedUserId: row.orphaned_user_id })),
+    });
+  }
+  return reports;
+}
+
+export async function repairOrphanedUserReference(input: {
+  target: UserReferenceTargetKey;
+  recordId: string;
+  orphanedUserId: string;
+  replacementUserId: string;
+}): Promise<void> {
+  const target = targetFor(input.target);
+  await db.transaction(async tx => {
+    const replacement = rows(await tx.execute(sql`SELECT id FROM users WHERE id = ${input.replacementUserId}`));
+    if (replacement.length !== 1) throw new Error("The replacement user does not exist");
+    const result = await tx.execute(sql.raw(`
+      UPDATE ${target.table}
+      SET ${target.column} = ${quoteLiteral(input.replacementUserId)}
+      WHERE id = ${quoteLiteral(input.recordId)}
+        AND ${target.column} = ${quoteLiteral(input.orphanedUserId)}
+      RETURNING id
+    `));
+    if (rows(result).length !== 1) throw new Error("The orphan record was not found or has changed");
+  });
+}
+
+export async function removeOrphanedUserReference(input: {
+  target: UserReferenceTargetKey;
+  recordId: string;
+  orphanedUserId: string;
+}): Promise<void> {
+  const target = targetFor(input.target);
+  const action = target.removal === "clear_reference"
+    ? `UPDATE ${target.table} SET ${target.column} = NULL`
+    : `DELETE FROM ${target.table}`;
+  const result = await db.execute(sql.raw(`
+    ${action}
+    WHERE id = ${quoteLiteral(input.recordId)}
+      AND ${target.column} = ${quoteLiteral(input.orphanedUserId)}
+    RETURNING id
+  `));
+  if (rows(result).length !== 1) throw new Error("The orphan record was not found or has changed");
+}
+
+export async function validateUserReferenceConstraints(): Promise<void> {
+  await ensureUserReferenceConstraints();
+  const reports = await listOrphanedUserReferences();
+  const orphanCount = reports.reduce((sum, report) => sum + report.orphans.length, 0);
+  if (orphanCount) throw new Error(`Cannot validate user references: ${orphanCount} orphan(s) remain`);
+  for (const target of USER_REFERENCE_TARGETS) {
+    await db.execute(sql.raw(`ALTER TABLE ${target.table} VALIDATE CONSTRAINT ${target.constraint}`));
+  }
+}
+
 export interface EmailCollision {
   canonicalEmail: string;
   users: Array<{
@@ -85,48 +213,7 @@ export async function reconcileCanonicalEmailAccounts(input: {
     // still enforces each constraint for every new insert/update. A request
     // holding a stale duplicate user ID therefore cannot create an orphan
     // after this transaction commits.
-    await tx.execute(sql`
-      DO $$
-      BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_parties_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE case_parties ADD CONSTRAINT case_parties_user_id_users_id_fk
-            FOREIGN KEY (user_id) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_tasks_assigned_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE case_tasks ADD CONSTRAINT case_tasks_assigned_user_id_users_id_fk
-            FOREIGN KEY (assigned_user_id) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'offers_proposed_by_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE offers ADD CONSTRAINT offers_proposed_by_users_id_fk
-            FOREIGN KEY (proposed_by) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_documents_uploaded_by_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE case_documents ADD CONSTRAINT case_documents_uploaded_by_users_id_fk
-            FOREIGN KEY (uploaded_by) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'audit_events_created_by_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE audit_events ADD CONSTRAINT audit_events_created_by_users_id_fk
-            FOREIGN KEY (created_by) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'bond_applications_buyer_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE bond_applications ADD CONSTRAINT bond_applications_buyer_id_users_id_fk
-            FOREIGN KEY (buyer_id) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_issues_raised_by_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE case_issues ADD CONSTRAINT case_issues_raised_by_user_id_users_id_fk
-            FOREIGN KEY (raised_by_user_id) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_archives_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE case_archives ADD CONSTRAINT case_archives_user_id_users_id_fk
-            FOREIGN KEY (user_id) REFERENCES users(id) NOT VALID;
-        END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'verification_records_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
-          ALTER TABLE verification_records ADD CONSTRAINT verification_records_user_id_users_id_fk
-            FOREIGN KEY (user_id) REFERENCES users(id) NOT VALID;
-        END IF;
-      END
-      $$;
-    `);
+    await ensureUserReferenceConstraints(tx);
 
     const accounts = rows(await tx.execute(sql`
       SELECT id, email
