@@ -10,3 +10,4 @@
 - [TransactaHome Drizzle-managed tables](transactahome-missing-tables.md) — bond_applications/lender_offers/clearance_requests/case_issues now in Drizzle schema; use drizzle-kit push to sync
 - [TransactaHome Drizzle schema gap](transactahome-drizzle-schema-gap.md) — ALTER TABLE columns in ensure-tables.ts must also be in Drizzle schema or db.select() silently drops them
 - [TypeScript mutation checks](typescript-mutation-checks.md) — isolate source mutations, preserve workspace symlinks, and avoid same-size changes that incremental builds may miss
+- [Orval Zod barrel](orval-zod-barrel.md) — split Zod generation rewrites the workspace barrel; keep api-zod schema-only with an afterAllFilesWrite hook
