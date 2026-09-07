@@ -146,10 +146,12 @@ describe("GET /api/admin/cases — live professional assignments", () => {
     expect(fullyAssigned.unassignedPros).toBe(false);
     expect(fullyAssigned.missingRoles).toEqual([]);
 
-    await db.delete(casePartiesTable).where(and(
-      eq(casePartiesTable.caseId, caseId),
-      eq(casePartiesTable.userId, originalBondAttorney.id),
-    ));
+    await db.update(casePartiesTable)
+      .set({ status: "removed" })
+      .where(and(
+        eq(casePartiesTable.caseId, caseId),
+        eq(casePartiesTable.userId, originalBondAttorney.id),
+      ));
 
     const afterRemoval = await getAdminCase(token, caseId);
     expect(afterRemoval).toBeDefined();
