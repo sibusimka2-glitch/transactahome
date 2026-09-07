@@ -1,6 +1,7 @@
 /**
  * TransactaHome seed script
  * Run: pnpm --filter @workspace/api-server run seed
+ * Exceptional production use: pnpm --filter @workspace/api-server run seed:production
  *
  * Seeds:
  * - 5 users (2 sellers, 2 buyers, 1 transfer attorney)
@@ -41,6 +42,23 @@ const ZAR = (rands: number) => Math.round(rands * 100); // store as cents
 
 // ─── WIPE EXISTING SEED DATA ─────────────────────────────────────────────────
 type SeedDatabase = Pick<typeof db, "execute" | "transaction">;
+const PRODUCTION_RESEED_CONFIRMATION = "--confirm-production-data-destruction";
+
+export function assertExplicitReseedAllowed(
+  environment = process.env.NODE_ENV,
+  arguments_ = process.argv.slice(2),
+): void {
+  if (environment !== "production") {
+    return;
+  }
+
+  if (!arguments_.includes(PRODUCTION_RESEED_CONFIRMATION)) {
+    throw new Error(
+      "Refusing to reseed a production database. This command truncates transaction data. " +
+      "For an exceptional, deliberate production reseed, use the seed:production script.",
+    );
+  }
+}
 
 async function wipe(executor: Pick<typeof db, "execute"> = db) {
   console.log("🗑  Wiping existing data…");
@@ -53,6 +71,7 @@ async function wipe(executor: Pick<typeof db, "execute"> = db) {
 }
 
 export async function prepareExplicitReseed(executor: SeedDatabase = db): Promise<void> {
+  assertExplicitReseedAllowed();
   await wipe(executor);
   await ensureTables(executor);
 }
