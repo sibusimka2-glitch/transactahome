@@ -107,7 +107,9 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       if (!overdueByCase[task.case_id]) overdueByCase[task.case_id] = [];
       // Find the responsible party for this task's role
       const responsible = allParties.find(
-        (p: any) => p.case_id === task.case_id && p.role === task.assigned_role
+        (p: any) => p.case_id === task.case_id
+          && p.role === task.assigned_role
+          && p.status === "active"
       );
       overdueByCase[task.case_id].push({
         taskId: task.id,

@@ -182,6 +182,45 @@ describe("GET /api/admin/cases — live professional assignments", () => {
     expect(afterReplacement.missingRoles).toEqual([]);
   });
 
+  it("uses only an active professional for overdue-task responsibility details", async () => {
+    const { caseId, token } = await seedActiveCase();
+    const removedAttorney = await addProfessional(caseId, "transfer_attorney", "removed-transfer");
+
+    await db.insert(caseTasksTable).values({
+      caseId,
+      title: "Overdue transfer task",
+      assignedRole: "transfer_attorney",
+      status: "pending",
+      lane: "transfer_attorney",
+      dueDate: new Date(Date.now() - 24 * 60 * 60 * 1000),
+    });
+
+    await db.update(casePartiesTable)
+      .set({ status: "removed" })
+      .where(and(
+        eq(casePartiesTable.caseId, caseId),
+        eq(casePartiesTable.userId, removedAttorney.id),
+      ));
+
+    const afterRemoval = await getAdminCase(token, caseId);
+    expect(afterRemoval.overdueTasks).toHaveLength(1);
+    expect(afterRemoval.overdueTasks[0]).toMatchObject({
+      assignedRole: "transfer_attorney",
+      responsiblePartyName: null,
+      responsiblePartyEmail: null,
+    });
+
+    const replacementAttorney = await addProfessional(caseId, "transfer_attorney", "replacement-transfer");
+
+    const afterReplacement = await getAdminCase(token, caseId);
+    expect(afterReplacement.overdueTasks).toHaveLength(1);
+    expect(afterReplacement.overdueTasks[0]).toMatchObject({
+      assignedRole: "transfer_attorney",
+      responsiblePartyName: "transfer_attorney Test",
+      responsiblePartyEmail: replacementAttorney.email,
+    });
+  });
+
   it("aggregates parties and overdue tasks for more than 20 active cases", async () => {
     const admin = await seedUser("admin", "large-portfolio");
     const seller = await seedUser("seller", "large-portfolio");
@@ -281,5 +320,3 @@ describe("GET /api/admin/cases — live professional assignments", () => {
     }
   });
 });
-
-    const adminCase = await getAdminCase(token, caseId);
