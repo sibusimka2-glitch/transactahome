@@ -171,7 +171,8 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
       ADD COLUMN IF NOT EXISTS complexity_reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
       ADD COLUMN IF NOT EXISTS document_assessment JSONB,
       ADD COLUMN IF NOT EXISTS escalation_initiated_by TEXT,
-      ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ
+      ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ,
+      ADD COLUMN IF NOT EXISTS lender_retry_attempts INTEGER NOT NULL DEFAULT 0
   `);
 
   await db.execute(sql`

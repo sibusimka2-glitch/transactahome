@@ -189,6 +189,7 @@ export const bondApplicationsTable = pgTable("bond_applications", {
   }>(),
   escalationInitiatedBy: text("escalation_initiated_by"),
   escalatedAt: timestamp("escalated_at", { withTimezone: true }),
+  lenderRetryAttempts: integer("lender_retry_attempts").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });

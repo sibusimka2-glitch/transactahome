@@ -10,7 +10,7 @@ import {
   usersTable,
 } from "@workspace/db";
 import { LENDER_PROVIDERS, type LenderProvider } from "../services/bond-marketplace";
-import { fanOutToLenders } from "./bond";
+import { fanOutToLenders, recoverInterruptedLenderRetries } from "./bond";
 
 const created = {
   userIds: [] as string[],
@@ -117,6 +117,55 @@ describe("bond lender outage retries", () => {
     expect(evaluations).toBe(3);
     expect(decisions).toHaveLength(0);
     expect(application.status).toBe("submitted");
+    expect(application.lenderRetryAttempts).toBe(3);
+  });
+
+  it("resumes only the remaining attempts after a restart", async () => {
+    const seeded = await seedApplication();
+    await db.update(bondApplicationsTable)
+      .set({ lenderRetryAttempts: 2 })
+      .where(eq(bondApplicationsTable.id, seeded.applicationId));
+    let evaluations = 0;
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, {
+      code: "RESTART", name: "Restart Recovery Lender",
+      evaluate: async () => {
+        evaluations += 1;
+        return {
+          lenderCode: "RESTART", lenderName: "Restart Recovery Lender",
+          status: "approved_in_principle", approvedAmount: seeded.app.loanAmount,
+          interestRate: 10.25, termMonths: 240, monthlyPayment: 75_000_00, delayMs: 0,
+        };
+      },
+    });
+
+    const recovered = await recoverInterruptedLenderRetries({ maxAttempts: 3, retryDelayMs: 1 });
+
+    const [application] = await db.select().from(bondApplicationsTable)
+      .where(eq(bondApplicationsTable.id, seeded.applicationId));
+    expect(recovered).toBe(1);
+    expect(evaluations).toBe(1);
+    expect(application.lenderRetryAttempts).toBe(3);
+    expect(application.status).toBe("responses_received");
+  });
+
+  it("does not restart an application whose retry allowance is exhausted", async () => {
+    const seeded = await seedApplication();
+    await db.update(bondApplicationsTable)
+      .set({ lenderRetryAttempts: 3 })
+      .where(eq(bondApplicationsTable.id, seeded.applicationId));
+    let evaluations = 0;
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, {
+      code: "EXHAUSTED", name: "Exhausted Lender",
+      evaluate: async () => {
+        evaluations += 1;
+        throw new Error("must not run");
+      },
+    });
+
+    const recovered = await recoverInterruptedLenderRetries({ maxAttempts: 3, retryDelayMs: 1 });
+
+    expect(recovered).toBe(0);
+    expect(evaluations).toBe(0);
   });
 
   it("does not retry after the case is cancelled during a total outage", async () => {

@@ -240,6 +240,79 @@ async function isRetryEligible(applicationId: string, caseId: string) {
   return rows.length > 0;
 }
 
+async function claimRetryAttempt(applicationId: string, caseId: string, maxAttempts: number) {
+  const rows = qrows(await db.execute(sql`
+    UPDATE bond_applications application
+    SET lender_retry_attempts = application.lender_retry_attempts + 1,
+        updated_at = NOW()
+    FROM cases tx_case
+    WHERE application.id = ${applicationId}
+      AND application.case_id = ${caseId}
+      AND application.status = 'submitted'
+      AND application.lender_retry_attempts < ${maxAttempts}
+      AND tx_case.id = application.case_id
+      AND tx_case.status = 'active'
+      AND application.id = (
+        SELECT latest.id
+        FROM bond_applications latest
+        WHERE latest.case_id = ${caseId}
+        ORDER BY latest.created_at DESC, latest.id DESC
+        LIMIT 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM lender_offers offer
+        WHERE offer.application_id = application.id
+      )
+    RETURNING application.lender_retry_attempts
+  `));
+  return rows[0]?.lender_retry_attempts as number | undefined;
+}
+
+export async function recoverInterruptedLenderRetries(
+  options: LenderRetryOptions = {},
+) {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_LENDER_MAX_ATTEMPTS);
+  const applications = qrows(await db.execute(sql`
+    SELECT application.*
+    FROM bond_applications application
+    JOIN cases tx_case ON tx_case.id = application.case_id
+    WHERE application.status = 'submitted'
+      AND application.lender_retry_attempts < ${maxAttempts}
+      AND tx_case.status = 'active'
+      AND application.id = (
+        SELECT latest.id
+        FROM bond_applications latest
+        WHERE latest.case_id = application.case_id
+        ORDER BY latest.created_at DESC, latest.id DESC
+        LIMIT 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM lender_offers offer
+        WHERE offer.application_id = application.id
+      )
+  `));
+
+  await Promise.allSettled(applications.map(application => fanOutToLenders(
+    application.id,
+    application.case_id,
+    {
+      applicationId: application.id,
+      caseId: application.case_id,
+      loanAmount: Number(application.loan_amount),
+      depositAmount: Number(application.deposit_amount),
+      propertyValue: Number(application.property_value),
+      incomeMonthly: Number(application.income_monthly),
+      expensesMonthly: Number(application.expenses_monthly),
+      employmentType: application.employment_type,
+      employmentDurationMonths: application.employment_duration_months,
+      termMonths: application.term_months,
+    },
+    options,
+  )));
+
+  return applications.length;
+}
+
 // Fan-out to all lenders — runs as fire-and-forget after response is sent.
 // A total provider outage is retried in this same bounded processing run.
 export async function fanOutToLenders(
@@ -251,8 +324,9 @@ export async function fanOutToLenders(
   const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_LENDER_MAX_ATTEMPTS);
   const retryDelayMs = Math.max(0, options.retryDelayMs ?? DEFAULT_LENDER_RETRY_DELAY_MS);
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    if (!(await isRetryEligible(applicationId, caseId))) return;
+  while (true) {
+    const attempt = await claimRetryAttempt(applicationId, caseId, maxAttempts);
+    if (attempt === undefined) return;
 
     const promises = LENDER_PROVIDERS.map(async provider => {
       try {

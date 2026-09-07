@@ -10,6 +10,7 @@ import {
   cleanupExpiredCaseArchives,
 } from "./services/archive-retention";
 import { createClause72RecoveryMonitor } from "./services/clause-72-resolver";
+import { recoverInterruptedLenderRetries } from "./routes/bond";
 
 const rawPort = process.env["PORT"];
 
@@ -44,6 +45,10 @@ ensureTables()
       }
 
       logger.info({ port }, "Server listening");
+
+      recoverInterruptedLenderRetries()
+        .then(recovered => logger.info({ recovered }, "Interrupted lender retries recovered"))
+        .catch(err => logger.warn({ err }, "Interrupted lender retry recovery error"));
 
       // Run global SLA escalation chaser every 5 minutes
       setInterval(
