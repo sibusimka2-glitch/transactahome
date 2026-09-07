@@ -17,7 +17,7 @@
  */
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { ensureUserReferenceConstraints } from "../services/account-reconciliation";
+import { ensureUserReferenceConstraints } from "./user-reference-constraints";
 
 type TablesDatabase = Pick<typeof db, "execute" | "transaction">;
 

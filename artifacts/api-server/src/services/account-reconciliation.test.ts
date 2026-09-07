@@ -9,6 +9,7 @@ import {
   AccountReconciliationConflictError,
   reconcileCanonicalEmailAccounts,
 } from "./account-reconciliation";
+import { ensureUserReferenceConstraints } from "../lib/user-reference-constraints";
 
 const schemaName = `reconcile_test_${process.pid}`;
 const tables = [
