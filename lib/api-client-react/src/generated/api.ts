@@ -3272,6 +3272,77 @@ export const useDeclineOffer = <TError = ErrorType<unknown>,
       return useMutation(getDeclineOfferMutationOptions(options));
     }
 
+export const getRemoveSuspensiveConditionsUrl = (offerId: string,) => {
+
+
+
+
+  return `/api/offers/${offerId}/remove-suspensive-conditions`
+}
+
+/**
+ * @summary Remove the original buyer's suspensive conditions during an active 72-hour clause
+ */
+export const removeSuspensiveConditions = async (offerId: string, options?: RequestInit): Promise<Offer> => {
+
+  return customFetch<Offer>(getRemoveSuspensiveConditionsUrl(offerId),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+
+export const getRemoveSuspensiveConditionsMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeSuspensiveConditions>>, TError,{offerId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof removeSuspensiveConditions>>, TError,{offerId: string}, TContext> => {
+
+const mutationKey = ['removeSuspensiveConditions'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof removeSuspensiveConditions>>, {offerId: string}> = (props) => {
+          const {offerId} = props ?? {};
+
+          return  removeSuspensiveConditions(offerId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RemoveSuspensiveConditionsMutationResult = NonNullable<Awaited<ReturnType<typeof removeSuspensiveConditions>>>
+
+    export type RemoveSuspensiveConditionsMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Remove the original buyer's suspensive conditions during an active 72-hour clause
+ */
+export const useRemoveSuspensiveConditions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeSuspensiveConditions>>, TError,{offerId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof removeSuspensiveConditions>>,
+        TError,
+        {offerId: string},
+        TContext
+      > => {
+      return useMutation(getRemoveSuspensiveConditionsMutationOptions(options));
+    }
+
 export const getCounterOfferUrl = (offerId: string,) => {
 
 

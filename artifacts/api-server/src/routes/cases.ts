@@ -171,6 +171,8 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
     bondApplicationStatus: txCase.bondApplicationStatus,
     healthStatus: txCase.healthStatus,
     suspensiveDeadline: txCase.suspensiveDeadline ?? null,
+    clause72ExpiresAt: txCase.clause72ExpiresAt?.toISOString() ?? null,
+    clause72Resolution: txCase.clause72Resolution ?? null,
     isArchived,
     parties: parties.map(p => ({
       role: p.role, userId: p.userId ?? null, name: p.name,

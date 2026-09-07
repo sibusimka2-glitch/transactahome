@@ -4,7 +4,7 @@ import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
 import {
   useGetCase, useGetCaseTimeline, useGetCaseTasks, useGetCaseDocuments,
-  useUpdateCaseTask, useAcceptOffer, useDeclineOffer, useCounterOffer,
+  useUpdateCaseTask, useAcceptOffer, useDeclineOffer, useCounterOffer, useRemoveSuspensiveConditions,
   useArchiveCase, useUnarchiveCase,
 } from "@workspace/api-client-react"
 import type { CaseTaskBlockedByItem } from "@workspace/api-client-react"
@@ -283,6 +283,7 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
   const acceptOffer = useAcceptOffer()
   const declineOffer = useDeclineOffer()
   const counterOffer = useCounterOffer()
+  const removeSuspensiveConditions = useRemoveSuspensiveConditions()
 
   const [showCounter, setShowCounter] = useState(false)
   const [showDecline, setShowDecline] = useState(false)
@@ -324,6 +325,9 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
     (offer.status === "signed_seller" && myRole === "seller")
 
   const signUrl = offer ? `/offers/${offer.id}/sign` : "#"
+  const clauseExpiresAt = txCase.clause72ExpiresAt ? new Date(txCase.clause72ExpiresAt) : null
+  const hasActiveClause = txCase.clause72Resolution === "pending" && clauseExpiresAt !== null
+  const clauseHasExpired = clauseExpiresAt ? clauseExpiresAt.getTime() <= Date.now() : false
 
   async function doAccept() {
     setSubmitting(true)
@@ -344,6 +348,26 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
       onRefresh()
     } catch { toast({ variant: "destructive", title: "Failed to decline" }) }
     finally { setSubmitting(false) }
+  }
+
+  async function doRemoveSuspensiveConditions() {
+    setSubmitting(true)
+    try {
+      await removeSuspensiveConditions.mutateAsync({ offerId: offer.id })
+      toast({
+        title: "Suspensive conditions removed",
+        description: "Your original transaction will continue and the competing offer has been declined.",
+      })
+      onRefresh()
+    } catch {
+      toast({
+        variant: "destructive",
+        title: "Could not remove conditions",
+        description: "The response window may already have expired. Refresh the case and try again.",
+      })
+    } finally {
+      setSubmitting(false)
+    }
   }
 
   function openCounter() {
@@ -416,6 +440,30 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
           {offer.has72HourClause && <div className="col-span-2 text-amber-700 text-xs flex items-center gap-1"><AlertCircle className="h-3 w-3" />72-hour clause</div>}
         </div>
       </div>
+
+      {hasActiveClause && myRole === "buyer" && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 space-y-3">
+          <div className="flex items-start gap-3">
+            <Timer className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-semibold text-amber-950 text-sm">72-hour clause active</p>
+              <p className="text-xs text-amber-800 mt-0.5">
+                A better competing offer was received. Remove all suspensive conditions before{" "}
+                <span className="font-semibold">{clauseExpiresAt!.toLocaleString("en-ZA")}</span>{" "}
+                to keep this transaction in place.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            onClick={doRemoveSuspensiveConditions}
+            disabled={submitting || clauseHasExpired}
+          >
+            {submitting ? <Loader2 className="mr-1.5 h-3 w-3 animate-spin" /> : <Zap className="mr-1.5 h-3 w-3" />}
+            {clauseHasExpired ? "Response window expired" : "Remove suspensive conditions"}
+          </Button>
+        </div>
+      )}
 
       {/* Sign CTA */}
       {needsMySignature && (

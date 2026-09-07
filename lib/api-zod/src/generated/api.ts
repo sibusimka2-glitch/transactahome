@@ -1173,6 +1173,38 @@ export const DeclineOfferResponse = zod.object({
 
 
 /**
+ * @summary Remove the original buyer's suspensive conditions during an active 72-hour clause
+ */
+export const RemoveSuspensiveConditionsParams = zod.object({
+  "offerId": zod.coerce.string()
+})
+
+export const RemoveSuspensiveConditionsResponse = zod.object({
+  "id": zod.string(),
+  "listingId": zod.string(),
+  "caseId": zod.string().nullish(),
+  "buyerId": zod.string(),
+  "sellerId": zod.string(),
+  "parentOfferId": zod.string().nullish(),
+  "version": zod.number(),
+  "status": zod.enum(['pending', 'accepted', 'declined', 'countered', 'signed_buyer', 'signed_seller', 'lapsed']),
+  "offerPrice": zod.number(),
+  "depositAmount": zod.number(),
+  "financeType": zod.string(),
+  "bondAmount": zod.number().nullish(),
+  "occupationDate": zod.string(),
+  "occupationalRent": zod.number().nullish(),
+  "suspensiveConditions": zod.string().nullish(),
+  "fixturesList": zod.string().nullish(),
+  "has72HourClause": zod.boolean().optional(),
+  "signedDocumentUrl": zod.string().nullish(),
+  "declineReason": zod.string().nullish(),
+  "createdAt": zod.string(),
+  "updatedAt": zod.string()
+})
+
+
+/**
  * @summary Submit a counter-offer
  */
 export const CounterOfferParams = zod.object({
@@ -1308,6 +1340,8 @@ export const GetCaseResponse = zod.object({
   "createdAt": zod.string(),
   "updatedAt": zod.string()
 }).optional(),
+  "clause72ExpiresAt": zod.coerce.date().nullish(),
+  "clause72Resolution": zod.union([zod.literal('pending'),zod.literal('conditions_removed'),zod.literal('expired'),zod.literal(null)]).nullish(),
   "status": zod.string(),
   "stage": zod.string(),
   "parties": zod.array(zod.object({

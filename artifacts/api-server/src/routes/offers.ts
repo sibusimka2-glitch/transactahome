@@ -112,15 +112,23 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
           eq(auditEventsTable.eventType, "72_hour_clause_activated"),
         )).limit(1);
       if (!activation) {
+        const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+        await tx.update(casesTable).set({
+          clause72ExpiresAt: expiresAt,
+          competingCaseId: txCase.id,
+          clause72Resolution: "pending",
+          clause72ResolvedAt: null,
+        }).where(eq(casesTable.id, triggeredOffer.caseId));
         await tx.insert(notificationsTable).values({
           userId: triggeredOffer.buyerId, type: "offer", title: "72-hour clause activated",
-          message: "The seller has received a better offer. You have 72 hours to remove your suspensive conditions or the sale may proceed with the competing offer.",
+          message: `The seller has received a better offer. Remove your suspensive conditions before ${expiresAt.toLocaleString("en-ZA")} or the sale will proceed with the competing offer.`,
           caseId: triggeredOffer.caseId, listingId, actionUrl: `/cases/${triggeredOffer.caseId}`,
         });
         await tx.insert(auditEventsTable).values({
           caseId: triggeredOffer.caseId, eventType: "72_hour_clause_activated",
-          description: "A better competing offer activated the 72-hour clause. The original buyer was notified.",
+          description: `A better competing offer activated the 72-hour clause. The original buyer has until ${expiresAt.toISOString()} to remove their suspensive conditions.`,
           milestone: true, stage: "suspensive_conditions", createdBy: req.userId!,
+          metadata: { expiresAt: expiresAt.toISOString(), competingCaseId: txCase.id },
         });
       }
     }
@@ -347,6 +355,93 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
   }
 
   res.status(201).json(formatOffer(counter));
+});
+
+// POST /offers/:offerId/remove-suspensive-conditions
+router.post("/offers/:offerId/remove-suspensive-conditions", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const offerId = Array.isArray(req.params.offerId) ? req.params.offerId[0] : req.params.offerId;
+  const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, offerId));
+  if (!offer?.caseId) { res.status(404).json({ error: "Offer not found" }); return; }
+  if (offer.buyerId !== req.userId) { res.status(403).json({ error: "Only the original buyer can remove these conditions" }); return; }
+
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, offer.caseId));
+  if (!txCase || txCase.clause72Resolution !== "pending" || !txCase.clause72ExpiresAt) {
+    res.status(409).json({ error: "There is no active 72-hour clause for this transaction" }); return;
+  }
+  if (txCase.clause72ExpiresAt.getTime() <= Date.now()) {
+    res.status(410).json({ error: "The 72-hour response window has expired" }); return;
+  }
+
+  const resolvedAt = new Date();
+  const result = await db.transaction(async trx => {
+    const [claimed] = await trx.update(casesTable).set({
+      clause72Resolution: "conditions_removed",
+      clause72ResolvedAt: resolvedAt,
+    }).where(and(
+      eq(casesTable.id, txCase.id),
+      eq(casesTable.clause72Resolution, "pending"),
+      sql`${casesTable.clause72ExpiresAt} > NOW()`,
+    )).returning();
+    if (!claimed) return null;
+
+    const [updatedOffer] = await trx.update(offersTable)
+      .set({ suspensiveConditions: null })
+      .where(eq(offersTable.id, offer.id))
+      .returning();
+    if (txCase.competingCaseId) {
+      const [competingCase] = await trx.select().from(casesTable).where(eq(casesTable.id, txCase.competingCaseId));
+      if (competingCase) {
+        const [competingOffer] = await trx.select().from(offersTable).where(eq(offersTable.id, competingCase.offerId));
+        await trx.update(offersTable).set({
+          status: "declined",
+          declineReason: "Original buyer removed suspensive conditions within the 72-hour window.",
+        }).where(eq(offersTable.id, competingCase.offerId));
+        await trx.update(casesTable).set({ status: "cancelled" }).where(eq(casesTable.id, competingCase.id));
+        await trx.insert(auditEventsTable).values({
+          caseId: competingCase.id,
+          eventType: "competing_offer_declined",
+          description: "The original buyer removed their suspensive conditions within the 72-hour window, so this competing transaction was cancelled.",
+          milestone: true,
+          stage: competingCase.stage,
+          createdBy: req.userId!,
+          metadata: { originalCaseId: txCase.id, resolvedAt: resolvedAt.toISOString() },
+        });
+        if (competingOffer) {
+          await trx.insert(notificationsTable).values([
+            {
+              userId: competingOffer.buyerId,
+              type: "offer",
+              title: "Competing offer did not proceed",
+              message: "The original buyer removed their suspensive conditions within the 72-hour window, so your competing transaction has been cancelled.",
+              caseId: competingCase.id,
+              actionUrl: `/cases/${competingCase.id}`,
+            },
+            {
+              userId: competingOffer.sellerId,
+              type: "offer",
+              title: "Original transaction retained",
+              message: "The original buyer removed their suspensive conditions in time. The original transaction continues and the competing offer was declined.",
+              caseId: txCase.id,
+              actionUrl: `/cases/${txCase.id}`,
+            },
+          ]);
+        }
+      }
+    }
+    await trx.insert(auditEventsTable).values({
+      caseId: txCase.id,
+      eventType: "72_hour_conditions_removed",
+      description: "The original buyer removed all suspensive conditions before the 72-hour deadline. The original transaction continues.",
+      milestone: true,
+      stage: txCase.stage,
+      createdBy: req.userId!,
+      metadata: { resolvedAt: resolvedAt.toISOString(), competingCaseId: txCase.competingCaseId },
+    });
+    return updatedOffer;
+  });
+
+  if (!result) { res.status(409).json({ error: "The 72-hour clause has already been resolved" }); return; }
+  res.json(formatOffer(result));
 });
 
 // POST /offers/:offerId/sign

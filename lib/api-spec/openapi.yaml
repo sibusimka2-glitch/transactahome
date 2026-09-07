@@ -981,6 +981,25 @@ paths:
               schema:
                 $ref: "#/components/schemas/Offer"
 
+  /offers/{offerId}/remove-suspensive-conditions:
+    post:
+      operationId: removeSuspensiveConditions
+      tags: [offers]
+      summary: Remove the original buyer's suspensive conditions during an active 72-hour clause
+      parameters:
+        - name: offerId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Suspensive conditions removed and original transaction retained
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Offer"
+
   /offers/{offerId}/counter:
     post:
       operationId: counterOffer
@@ -2161,6 +2180,12 @@ components:
           type: string
         currentOffer:
           $ref: "#/components/schemas/Offer"
+        clause72ExpiresAt:
+          type: ["string", "null"]
+          format: date-time
+        clause72Resolution:
+          type: ["string", "null"]
+          enum: [pending, conditions_removed, expired, null]
         status:
           type: string
         stage:

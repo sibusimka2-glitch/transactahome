@@ -12,6 +12,7 @@ export * from './addCapabilityBodyCapability';
 export * from './authSession';
 export * from './buyerDashboard';
 export * from './caseDetail';
+export * from './caseDetailClause72Resolution';
 export * from './caseDocument';
 export * from './caseDocumentInput';
 export * from './caseParty';

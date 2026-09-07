@@ -5,6 +5,7 @@
  * TransactaHome API - FSBO property transaction platform for South Africa
  * OpenAPI spec version: 0.1.0
  */
+import type { CaseDetailClause72Resolution } from './caseDetailClause72Resolution';
 import type { CaseParty } from './caseParty';
 import type { CaseTask } from './caseTask';
 import type { ListingSummary } from './listingSummary';
@@ -15,6 +16,10 @@ export interface CaseDetail {
   listingId: string;
   offerId: string;
   currentOffer?: Offer;
+  /** @nullable */
+  clause72ExpiresAt?: Date | null;
+  /** @nullable */
+  clause72Resolution?: CaseDetailClause72Resolution;
   status: string;
   stage: string;
   parties: CaseParty[];

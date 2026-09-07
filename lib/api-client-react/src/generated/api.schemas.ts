@@ -751,6 +751,18 @@ export interface CaseSummary {
   updatedAt: string;
 }
 
+/**
+ * @nullable
+ */
+export type CaseDetailClause72Resolution = typeof CaseDetailClause72Resolution[keyof typeof CaseDetailClause72Resolution] | null;
+
+
+export const CaseDetailClause72Resolution = {
+  pending: 'pending',
+  conditions_removed: 'conditions_removed',
+  expired: 'expired',
+} as const;
+
 export type CasePartyRole = typeof CasePartyRole[keyof typeof CasePartyRole];
 
 
@@ -839,6 +851,10 @@ export interface CaseDetail {
   listingId: string;
   offerId: string;
   currentOffer?: Offer;
+  /** @nullable */
+  clause72ExpiresAt?: string | null;
+  /** @nullable */
+  clause72Resolution?: CaseDetailClause72Resolution;
   status: string;
   stage: string;
   parties: CaseParty[];

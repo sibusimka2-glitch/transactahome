@@ -70,6 +70,18 @@ export async function ensureTables(): Promise<void> {
   await db.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS suspensive_deadline DATE
   `);
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS clause_72_expires_at TIMESTAMPTZ
+  `);
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS competing_case_id TEXT
+  `);
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS clause_72_resolution TEXT
+  `);
+  await db.execute(sql`
+    ALTER TABLE cases ADD COLUMN IF NOT EXISTS clause_72_resolved_at TIMESTAMPTZ
+  `);
 
   // Add target_days to case_tasks
   await db.execute(sql`
