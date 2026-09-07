@@ -45,16 +45,27 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const [user] = await db.insert(usersTable).values({
-    email: email.toLowerCase().trim(),
-    passwordHash,
-    firstName,
-    lastName,
-    phone: phone ?? null,
-    role: "individual",
-    capabilities: ["buyer"],
-    popiaConsentAt: new Date(),
-  }).returning();
+  const [user] = await db
+    .insert(usersTable)
+    .values({
+      email: email.toLowerCase().trim(),
+      passwordHash,
+      firstName,
+      lastName,
+      phone: phone ?? null,
+      role: "individual",
+      capabilities: ["buyer"],
+      popiaConsentAt: new Date(),
+    })
+    .onConflictDoNothing({ target: usersTable.email })
+    .returning();
+
+  // The pre-check above gives a quick response in the common case, while the
+  // unique constraint is authoritative when registrations race.
+  if (!user) {
+    res.status(409).json({ error: "Email already registered" });
+    return;
+  }
 
   const token = crypto.randomUUID() + "-" + crypto.randomUUID();
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
@@ -73,10 +84,20 @@ router.post("/auth/register", async (req, res): Promise<void> => {
 
   for (const invite of pendingInvites) {
     // Activate the party row
-    await db
+    const [activatedInvite] = await db
       .update(casePartiesTable)
       .set({ userId: user.id, status: "active" })
-      .where(eq(casePartiesTable.id, invite.id));
+      .where(
+        and(
+          eq(casePartiesTable.id, invite.id),
+          eq(casePartiesTable.status, "invited"),
+        ),
+      )
+      .returning({ id: casePartiesTable.id });
+
+    // Another registration or invite-acceptance path may have activated this
+    // row since it was selected. Only the request that claimed it may notify.
+    if (!activatedInvite) continue;
 
     // Notify about the case itself
     await db.insert(notificationsTable).values({
