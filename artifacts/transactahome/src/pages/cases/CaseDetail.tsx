@@ -619,7 +619,7 @@ function sortTasksByDependency(tasks: any[]): any[] {
   return result
 }
 
-function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRole: string; cancelled?: boolean }) {
+export function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRole: string; cancelled?: boolean }) {
   const { data: tasks = [], isLoading, refetch } = useGetCaseTasks(caseId, { query: { enabled: !!caseId } as any })
   const updateTask = useUpdateCaseTask()
   const { toast } = useToast()
