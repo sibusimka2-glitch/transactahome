@@ -259,6 +259,50 @@ describe("GET /api/cases — badge columns round-trip", () => {
     expect(listedCase.bondApplicationStatus).toBe("submitted");
     expect(listedCase.healthStatus).toBe("at_risk");
   });
+
+  it("reflects badge updates written directly via SQL for a listed case", async () => {
+    const { userId: sellerId, token } = await seedAdmin("case-list-sql-badges");
+
+    const [buyer] = await db
+      .insert(usersTable)
+      .values({
+        email: `buyer-list-sql-${Date.now()}@test.invalid`,
+        passwordHash: "x",
+        firstName: "Buyer",
+        lastName: "SQL",
+        role: "buyer" as any,
+      })
+      .returning({ id: usersTable.id });
+    created.userIds.push(buyer.id);
+
+    const { caseId } = await seedListingOfferCase(sellerId, buyer.id);
+
+    await db.insert(casePartiesTable).values({
+      caseId,
+      role: "seller",
+      userId: sellerId,
+      name: "Admin Test",
+      email: `admin-case-party-sql-${caseId}@test.invalid`,
+      status: "active",
+    });
+
+    await db.execute(sql`
+      UPDATE cases
+      SET bond_application_status = 'granted',
+          health_status = 'delayed'
+      WHERE id = ${caseId}
+    `);
+
+    const res = await supertest(app)
+      .get("/api/cases")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const listedCase = res.body.find((item: any) => item.id === caseId);
+    expect(listedCase).toBeDefined();
+    expect(listedCase.bondApplicationStatus).toBe("granted");
+    expect(listedCase.healthStatus).toBe("delayed");
+  });
 });
 
 describe("GET /api/cases/:caseId/tasks — targetDays round-trip", () => {
