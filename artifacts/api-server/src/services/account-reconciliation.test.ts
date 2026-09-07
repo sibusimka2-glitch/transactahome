@@ -25,6 +25,15 @@ function resultRows(result: unknown): any[] {
   return ((result as { rows?: unknown[] }).rows ?? []) as any[];
 }
 
+function queryText(query: any): string {
+  return query.toQuery({
+    casing: { getColumnCasing: (column: { name: string }) => column.name },
+    escapeName: (name: string) => `"${name}"`,
+    escapeParam: (index: number) => `$${index + 1}`,
+    escapeString: (value: string) => `'${value.replaceAll("'", "''")}'`,
+  }).sql.replace(/\s+/g, " ").trim();
+}
+
 async function rebuildSchema() {
   await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
   await pool.query(`CREATE SCHEMA "${schemaName}"`);
@@ -146,6 +155,77 @@ describe("account reconciliation", () => {
       `Account reconciliation policies refer to missing user reference(s): ${stalePolicies.join(", ")}.`,
     ).toEqual([]);
     expect(new Set(classifiedReferences).size).toBe(ACCOUNT_REFERENCE_POLICIES.length);
+  });
+
+  it("keeps every declared reference policy aligned with merge behavior", async () => {
+    const statements: string[] = [];
+    const tx = {
+      execute: async (query: unknown) => {
+        const text = queryText(query);
+        statements.push(text);
+        if (text.includes("SELECT id, email FROM users")) {
+          return {
+            rows: [
+              { id: "survivor", email: "owner@example.test" },
+              { id: "duplicate", email: "owner@example.test" },
+            ],
+          };
+        }
+        return { rows: [] };
+      },
+    };
+    const contractDb = {
+      transaction: async (callback: (executor: typeof tx) => unknown) => callback(tx),
+    };
+
+    await reconcileCanonicalEmailAccounts(
+      {
+        survivorId: "survivor",
+        duplicateId: "duplicate",
+        canonicalEmail: "owner@example.test",
+      },
+      contractDb as typeof import("@workspace/db").db,
+    );
+
+    const firstMutation = statements.findIndex(statement =>
+      /^(UPDATE|DELETE FROM|DELETE FROM \w+ \w+ USING)/.test(statement),
+    );
+    expect(firstMutation).toBeGreaterThan(-1);
+
+    for (const reference of ACCOUNT_REFERENCE_POLICIES) {
+      const tableColumn = `${reference.table}.${reference.column}`;
+      if (reference.policy === "reassigned") {
+        expect(
+          statements,
+          `${tableColumn} promises to be reassigned to the survivor`,
+        ).toContainEqual(expect.stringMatching(
+          new RegExp(`^UPDATE ${reference.table} SET ${reference.column} = \\$1 WHERE ${reference.column} = \\$2$`),
+        ));
+      } else if (reference.policy === "revoked") {
+        expect(
+          statements,
+          `${tableColumn} promises to be revoked rather than reassigned`,
+        ).toContainEqual(expect.stringMatching(
+          new RegExp(`^DELETE FROM ${reference.table} WHERE ${reference.column} = \\$1$`),
+        ));
+      } else if (reference.policy === "conflict-checked") {
+        expect(
+          statements.slice(0, firstMutation),
+          `${tableColumn} promises to be checked before the merge mutates records`,
+        ).toContainEqual(expect.stringMatching(
+          new RegExp(`FROM ${reference.table} .*\\b${reference.column}\\b`),
+        ));
+      } else {
+        const mutations = statements.filter(statement =>
+          statement.startsWith(`UPDATE ${reference.table} `) ||
+          statement.startsWith(`DELETE FROM ${reference.table} `),
+        );
+        expect(
+          mutations.some(statement => new RegExp(`\\b${reference.column}\\b`).test(statement)),
+          `${tableColumn} promises to retain its historical duplicate-account value`,
+        ).toBe(false);
+      }
+    }
   });
 
   it("preserves owned records and the survivor profile while revoking discarded credentials", async () => {
