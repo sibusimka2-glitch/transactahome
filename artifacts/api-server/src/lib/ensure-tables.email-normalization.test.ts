@@ -133,15 +133,103 @@ describe("canonical user email maintenance", () => {
   });
 
   it.each([
-    "not-an-email",
-    "missing-domain@",
-    "@missing-local.test",
-    "missing-tld@example",
-    "two@@example.test",
-    "space in-local@example.test",
-  ])("rejects malformed direct database writes: %s", async (email) => {
+    {
+      label: "a conventional address",
+      email: () => `plain-${crypto.randomUUID()}@example.test`,
+      applicationAccepts: true,
+      databaseAccepts: true,
+    },
+    {
+      label: "plus addressing",
+      email: () => `plus-${crypto.randomUUID()}+folder@example.test`,
+      applicationAccepts: true,
+      databaseAccepts: true,
+    },
+    {
+      label: "an apostrophe in the local part",
+      email: () => `o'connor-${crypto.randomUUID()}@example.test`,
+      applicationAccepts: true,
+      databaseAccepts: true,
+    },
+    {
+      label: "a nested domain",
+      email: () => `nested-${crypto.randomUUID()}@mail.example.test`,
+      applicationAccepts: true,
+      databaseAccepts: true,
+    },
+    {
+      label: "no at sign",
+      email: () => `not-an-email-${crypto.randomUUID()}`,
+      applicationAccepts: false,
+      databaseAccepts: false,
+    },
+    {
+      label: "a missing domain",
+      email: () => `missing-domain-${crypto.randomUUID()}@`,
+      applicationAccepts: false,
+      databaseAccepts: false,
+    },
+    {
+      label: "a missing local part",
+      email: () => "@missing-local.test",
+      applicationAccepts: false,
+      databaseAccepts: false,
+    },
+    {
+      label: "a domain without a dot",
+      email: () => `missing-tld-${crypto.randomUUID()}@example`,
+      applicationAccepts: false,
+      databaseAccepts: false,
+    },
+    {
+      label: "two at signs",
+      email: () => `two-${crypto.randomUUID()}@@example.test`,
+      applicationAccepts: false,
+      databaseAccepts: false,
+    },
+    {
+      label: "whitespace in the local part",
+      email: () => `space in-${crypto.randomUUID()}@example.test`,
+      applicationAccepts: false,
+      databaseAccepts: false,
+    },
+    // The database check is intentionally a lightweight corruption guard rather
+    // than a second RFC email validator. These shapes remain available to trusted
+    // internal/migration writes, while public signup is constrained by Zod.
+    {
+      label: "consecutive dots in the local part",
+      email: () => `double..dot-${crypto.randomUUID()}@example.test`,
+      applicationAccepts: false,
+      databaseAccepts: true,
+    },
+    {
+      label: "an underscore in the domain",
+      email: () => `domain-${crypto.randomUUID()}@under_score.test`,
+      applicationAccepts: false,
+      databaseAccepts: true,
+    },
+  ])("$label has compatible application and database outcomes", async ({
+    email: makeEmail,
+    applicationAccepts,
+    databaseAccepts,
+  }) => {
     await ensureTables();
 
-    await expect(legacyUser(email)).rejects.toThrow();
+    const email = makeEmail();
+    const parsed = insertUserSchema.safeParse({
+      email,
+      passwordHash: "hash",
+      firstName: "Matrix",
+      lastName: "User",
+    });
+
+    expect(parsed.success).toBe(applicationAccepts);
+
+    const write = legacyUser(email);
+    if (databaseAccepts) {
+      await expect(write).resolves.toBeTruthy();
+    } else {
+      await expect(write).rejects.toThrow();
+    }
   });
 });
