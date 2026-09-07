@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { eq, inArray } from "drizzle-orm";
 import {
+  auditEventsTable,
   bondApplicationsTable,
   casesTable,
   db,
@@ -166,6 +167,53 @@ describe("bond lender outage retries", () => {
 
     expect(recovered).toBe(0);
     expect(evaluations).toBe(0);
+  });
+
+  it("marks the matching outage recovered exactly once after a later lender response", async () => {
+    const seeded = await seedApplication();
+    const other = await seedApplication();
+    const unavailable: LenderProvider = {
+      code: "RECOVERY", name: "Recovery Lender",
+      evaluate: async () => { throw new Error("temporary outage"); },
+    };
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, unavailable);
+
+    await fanOutToLenders(seeded.applicationId, seeded.caseId, seeded.app, { maxAttempts: 1 });
+    await fanOutToLenders(other.applicationId, other.caseId, other.app, { maxAttempts: 1 });
+
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, {
+      code: "RECOVERY", name: "Recovery Lender",
+      evaluate: async () => ({
+        lenderCode: "RECOVERY", lenderName: "Recovery Lender", status: "approved_in_principle",
+        approvedAmount: 810_000_00, interestRate: 10.5, termMonths: 240,
+        monthlyPayment: 80_000_00, delayMs: 0,
+      }),
+    });
+
+    await fanOutToLenders(seeded.applicationId, seeded.caseId, seeded.app, { maxAttempts: 1 });
+    await fanOutToLenders(seeded.applicationId, seeded.caseId, seeded.app, { maxAttempts: 1 });
+
+    const events = await db.select().from(auditEventsTable)
+      .where(eq(auditEventsTable.caseId, seeded.caseId));
+    const failure = events.find(event => event.eventType === "bond_marketplace_total_failure");
+    const recoveries = events.filter(event => event.eventType === "bond_marketplace_recovered");
+    const otherEvents = await db.select().from(auditEventsTable)
+      .where(eq(auditEventsTable.caseId, other.caseId));
+
+    expect(failure?.metadata).toMatchObject({
+      applicationId: seeded.applicationId,
+      recovered: true,
+      recoveryEventId: recoveries[0]?.id,
+    });
+    expect((failure?.metadata as { recoveredAt?: string } | null)?.recoveredAt).toBeTruthy();
+    expect(recoveries).toHaveLength(1);
+    expect(recoveries[0].metadata).toMatchObject({
+      applicationId: seeded.applicationId,
+      failureEventId: failure?.id,
+    });
+    expect(otherEvents.filter(event => event.eventType === "bond_marketplace_recovered")).toHaveLength(0);
+    expect(otherEvents.find(event => event.eventType === "bond_marketplace_total_failure")?.metadata)
+      .not.toMatchObject({ recovered: true });
   });
 
   it("does not retry after the case is cancelled during a total outage", async () => {

@@ -204,6 +204,60 @@ export async function alertTotalLenderFailure(applicationId: string, caseId: str
     console.error(`[bond-marketplace] Every lender failed for application ${applicationId} on case ${caseId}`);
   }
 }
+
+export async function recoverTotalLenderFailure(applicationId: string, caseId: string) {
+  const recoveryMessage = `Bond marketplace lender responses recovered for application ${applicationId} on case ${caseId}.`;
+
+  const recoveredEvents = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"bond-marketplace-failure:" + applicationId}, 0))`);
+
+    const failures = qrows(await tx.execute(sql`
+      SELECT event.id, event.created_by
+      FROM audit_events event
+      WHERE event.event_type = 'bond_marketplace_total_failure'
+        AND event.case_id = ${caseId}
+        AND event.metadata->>'applicationId' = ${applicationId}
+        AND event.metadata->>'recoveredAt' IS NULL
+      ORDER BY event.created_at DESC
+      LIMIT 1
+      FOR UPDATE
+    `));
+    const failure = failures[0];
+    if (!failure) return [];
+
+    const recoveries = qrows(await tx.execute(sql`
+      INSERT INTO audit_events (id, case_id, event_type, description, milestone, stage, created_by, metadata)
+      SELECT gen_random_uuid()::text, ${caseId}, 'bond_marketplace_recovered',
+        ${recoveryMessage}, FALSE, 'bond_application', ${failure.created_by},
+        ${JSON.stringify({ applicationId, failureEventId: failure.id })}::jsonb
+      WHERE NOT EXISTS (
+        SELECT 1 FROM audit_events
+        WHERE event_type = 'bond_marketplace_recovered'
+          AND case_id = ${caseId}
+          AND metadata->>'applicationId' = ${applicationId}
+          AND metadata->>'failureEventId' = ${failure.id}
+      )
+      RETURNING id, created_at
+    `));
+    const recovery = recoveries[0];
+    if (!recovery) return [];
+
+    await tx.execute(sql`
+      UPDATE audit_events
+      SET metadata = COALESCE(metadata, '{}'::jsonb) || ${JSON.stringify({
+        recovered: true,
+        recoveryEventId: recovery.id,
+      })}::jsonb || jsonb_build_object('recoveredAt', ${recovery.created_at}::timestamptz)
+      WHERE id = ${failure.id}
+    `);
+
+    return recoveries;
+  });
+
+  if (recoveredEvents.length > 0) {
+    console.info(`[bond-marketplace] Lender responses recovered for application ${applicationId} on case ${caseId}`);
+  }
+}
 export interface LenderRetryOptions {
   maxAttempts?: number;
   retryDelayMs?: number;
@@ -386,6 +440,8 @@ export async function fanOutToLenders(
       await alertTotalLenderFailure(applicationId, caseId);
       return;
     }
+
+    await recoverTotalLenderFailure(applicationId, caseId);
 
     const allDeclined = offersAfterFanOut.every(o => o.status === "declined");
     const finalStatus = allDeclined ? "declined" : "responses_received";
