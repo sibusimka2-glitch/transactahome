@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label"
 import {
   Loader2, AlertTriangle, ShieldAlert, CheckCircle2,
   ArrowRight, Clock, RefreshCw, User, UserX, UserPlus,
-  Archive, LockKeyhole, History,
+  Archive, LockKeyhole, History, ArrowUpDown,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -77,6 +77,8 @@ interface AdminCase {
     email: string | null
     invitedAt: string | null
   }>
+
+  oldestPendingInviteAt: string | null
 }
 
 interface AdminCasesData {
@@ -135,6 +137,25 @@ function fmt(cents: number) {
 
 function daysSince(iso: string) {
   return Math.floor((Date.now() - new Date(iso).getTime()) / 86_400_000)
+}
+
+function sortByOldestPendingInvite(cases: AdminCase[]) {
+  return cases
+    .map((adminCase, originalIndex) => ({ adminCase, originalIndex }))
+    .sort((a, b) => {
+      const aTime = a.adminCase.oldestPendingInviteAt
+        ? new Date(a.adminCase.oldestPendingInviteAt).getTime()
+        : null
+      const bTime = b.adminCase.oldestPendingInviteAt
+        ? new Date(b.adminCase.oldestPendingInviteAt).getTime()
+        : null
+
+      if (aTime === null && bTime === null) return a.originalIndex - b.originalIndex
+      if (aTime === null) return 1
+      if (bTime === null) return -1
+      return aTime - bTime || a.originalIndex - b.originalIndex
+    })
+    .map(({ adminCase }) => adminCase)
 }
 
 function StageBadge({ stage }: { stage: string }) {
@@ -856,6 +877,7 @@ function AdminCasesContent() {
   const [chaserRunning, setChaserRunning] = useState(false)
   const [resolving, setResolving] = useState<string | null>(null)
   const [filter, setFilter] = useState<"all" | "stalled" | "at_risk" | "on_track">("all")
+  const [oldestInvitesFirst, setOldestInvitesFirst] = useState(false)
   const { toast } = useToast()
 
   const fetchData = useCallback(async () => {
@@ -958,7 +980,8 @@ function AdminCasesContent() {
   const { cases, summary } = data
 
   const unassignedCount = cases.filter(c => c.unassignedPros).length
-  const filtered = filter === "all" ? cases : cases.filter(c => c.healthStatus === filter)
+  const orderedCases = oldestInvitesFirst ? sortByOldestPendingInvite(cases) : cases
+  const filtered = filter === "all" ? orderedCases : orderedCases.filter(c => c.healthStatus === filter)
   const stalled = filtered.filter(c => c.healthStatus === "stalled")
   const atRisk = filtered.filter(c => c.healthStatus === "at_risk")
   const onTrack = filtered.filter(c => c.healthStatus === "on_track")
@@ -1028,6 +1051,16 @@ function AdminCasesContent() {
           </button>
         ))}
         <Button
+          variant={oldestInvitesFirst ? "default" : "outline"}
+          size="sm"
+          className="h-7 text-xs"
+          aria-pressed={oldestInvitesFirst}
+          onClick={() => setOldestInvitesFirst(current => !current)}
+        >
+          <ArrowUpDown className="h-3 w-3 mr-1" />
+          Oldest pending invites first
+        </Button>
+        <Button
           variant="outline"
           size="sm"
           className="ml-auto h-7 text-xs"
@@ -1040,7 +1073,7 @@ function AdminCasesContent() {
       </div>
 
       {/* Unassigned professionals section — always shown regardless of filter */}
-      <UnassignedProsSection cases={cases} onInviteSuccess={fetchData} />
+      <UnassignedProsSection cases={orderedCases} onInviteSuccess={fetchData} />
 
       {/* Case groups */}
       {filtered.length === 0 ? (

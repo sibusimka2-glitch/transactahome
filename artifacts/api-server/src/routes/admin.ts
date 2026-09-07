@@ -149,6 +149,12 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
     const result = allCases.map((c: any) => {
       const activeRoles = activeRolesByCase[c.id] ?? new Set();
       const invitedRoles = invitedRolesByCase[c.id] ?? new Set();
+      const pendingInvites = [...(pendingInvitesByCase[c.id]?.values() ?? [])]
+        .sort((a, b) => {
+          if (!a.invitedAt) return 1;
+          if (!b.invitedAt) return -1;
+          return new Date(a.invitedAt).getTime() - new Date(b.invitedAt).getTime();
+        });
       const bondApplication = bondByCase.get(c.id);
       const needsOriginator = bondApplication?.originationMode === "human_assisted"
         && bondApplication.escalationStatus !== "resolved";
@@ -169,7 +175,10 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
         unassignedPros: missingRoles.length > 0 || pendingRoles.length > 0,
         missingRoles,
         pendingRoles,
-        pendingInvites: [...(pendingInvitesByCase[c.id]?.values() ?? [])],
+        pendingInvites,
+        oldestPendingInviteAt: pendingInvites.find(
+          invite => pendingRoles.includes(invite.role) && invite.invitedAt,
+        )?.invitedAt ?? null,
         bondOrigination: bondApplication ? {
           originationMode: bondApplication.originationMode,
           escalationStatus: bondApplication.escalationStatus,
