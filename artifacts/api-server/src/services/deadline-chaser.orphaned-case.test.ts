@@ -180,9 +180,9 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
 
   it("emits console.warn containing the case_id and inserts an admin notification", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
-    const adminId = trackUser(await seedUser({ email: `admin-orphan-${stamp}@test.invalid`, role: "admin" }));
-    const sellerId = trackUser(await seedUser({ email: `sel-orphan-${stamp}@test.invalid`, role: "seller" }));
-    const buyerId = trackUser(await seedUser({ email: `buy-orphan-${stamp}@test.invalid`, role: "buyer" }));
+    const adminId = trackUser(await seedUser({ email: `admin-dedup-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `sel-missing-role-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-missing-role-${stamp}@test.invalid`, role: "buyer" }));
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
 
     await seedOverdueTask(caseId);
@@ -211,8 +211,8 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
   it("does not insert a duplicate notification when the chaser runs again within 24 h", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
     const adminId = trackUser(await seedUser({ email: `admin-dedup-${stamp}@test.invalid`, role: "admin" }));
-    const sellerId = trackUser(await seedUser({ email: `sel-dedup-${stamp}@test.invalid`, role: "seller" }));
-    const buyerId = trackUser(await seedUser({ email: `buy-dedup-${stamp}@test.invalid`, role: "buyer" }));
+    const sellerId = trackUser(await seedUser({ email: `sel-missing-role-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-missing-role-${stamp}@test.invalid`, role: "buyer" }));
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
 
     await seedOverdueTask(caseId);
@@ -247,6 +247,46 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
 });
 
 describe("runGlobalEscalationChaser — missing responsible role", () => {
+  it("alerts admins once for each distinct missing professional role", async () => {
+    const stamp = `${Date.now()}-${Math.random()}`;
+    const adminId = trackUser(await seedUser({ email: `admin-missing-roles-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `sel-missing-roles-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-missing-roles-${stamp}@test.invalid`, role: "buyer" }));
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    await db.insert(casePartiesTable).values({
+      caseId,
+      userId: buyerId,
+      role: "buyer",
+      name: "Test Buyer",
+      email: `buy-party-missing-roles-${stamp}@test.invalid`,
+    });
+    await seedOverdueTask(caseId, "transfer_attorney");
+    await seedOverdueTask(caseId, "bond_attorney");
+
+    await runGlobalEscalationChaser();
+
+    const adminAlerts = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.userId, adminId),
+          eq(notificationsTable.caseId, caseId),
+          inArray(notificationsTable.title, [
+            "Missing responsible party: transfer_attorney",
+            "Missing responsible party: bond_attorney",
+          ]),
+        ),
+      );
+
+    expect(adminAlerts).toHaveLength(2);
+    expect(adminAlerts.map((alert) => alert.title).sort()).toEqual([
+      "Missing responsible party: bond_attorney",
+      "Missing responsible party: transfer_attorney",
+    ]);
+  });
+
   it("alerts every admin once across repeated runs without escalating to an unrelated party", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
     const firstAdminId = trackUser(await seedUser({ email: `admin-one-missing-role-${stamp}@test.invalid`, role: "admin" }));
