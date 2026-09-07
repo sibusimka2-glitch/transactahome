@@ -157,7 +157,126 @@ async function waitUntil(timestamp: number) {
   if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
 }
 
+async function waitForBlockedCaseUpdates(minimum: number) {
+  const timeoutAt = Date.now() + 5_000;
+  while (Date.now() < timeoutAt) {
+    const result = await db.execute(sql`
+      SELECT COUNT(*)::int AS count
+      FROM pg_stat_activity
+      WHERE state = 'active'
+        AND wait_event_type = 'Lock'
+        AND query ILIKE 'update%cases%'
+    `);
+    const count = Number((result.rows?.[0] as { count?: number } | undefined)?.count ?? 0);
+    if (count >= minimum) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error(`Timed out waiting for ${minimum} blocked case update(s)`);
+}
+
 describe("72-hour clause resolution race", () => {
+  it("allows an on-time buyer response to finish when expiry is already waiting", async () => {
+    const seeded = await seedActiveClause();
+    const expiresAt = new Date(Date.now() + 300);
+    await db.update(casesTable).set({
+      clause72ExpiresAt: expiresAt,
+      clause72Resolution: "pending",
+      competingCaseId: seeded.competingCaseId,
+    }).where(eq(casesTable.id, seeded.originalCaseId));
+
+    let releaseCompetingCase!: () => void;
+    let competingCaseLocked!: () => void;
+    const release = new Promise<void>(resolve => { releaseCompetingCase = resolve; });
+    const locked = new Promise<void>(resolve => { competingCaseLocked = resolve; });
+    const lockTransaction = db.transaction(async trx => {
+      await trx.execute(sql`SELECT id FROM cases WHERE id = ${seeded.competingCaseId} FOR UPDATE`);
+      competingCaseLocked();
+      await release;
+    });
+    await locked;
+
+    const buyerResponse = Promise.resolve(
+      supertest(app)
+        .post(`/api/offers/${seeded.originalOfferId}/remove-suspensive-conditions`)
+        .set("Authorization", `Bearer ${seeded.token}`),
+    );
+
+    // The buyer transaction claims the original case, updates the competing
+    // offer, and then waits on the competing case lock held above.
+    await waitForBlockedCaseUpdates(1);
+    await waitUntil(expiresAt.getTime() + 25);
+    const expiryResolution = resolveExpired72HourClauses();
+    // The second blocked update is the resolver queued behind the buyer's
+    // uncommitted claim of the original case.
+    await waitForBlockedCaseUpdates(2);
+    releaseCompetingCase();
+
+    const [response, resolvedCount] = await Promise.all([
+      buyerResponse,
+      expiryResolution,
+      lockTransaction,
+    ]).then(([buyerResult, resolverResult]) => [buyerResult, resolverResult] as const);
+
+    expect(response.status).toBe(200);
+    expect(resolvedCount).toBe(0);
+
+    const [originalCase] = await db.select().from(casesTable)
+      .where(eq(casesTable.id, seeded.originalCaseId));
+    const [competingCase] = await db.select().from(casesTable)
+      .where(eq(casesTable.id, seeded.competingCaseId));
+    const [originalOffer] = await db.select().from(offersTable)
+      .where(eq(offersTable.id, seeded.originalOfferId));
+    const [competingOffer] = await db.select().from(offersTable)
+      .where(eq(offersTable.id, seeded.competingOfferId));
+
+    expect(originalCase.clause72Resolution).toBe("conditions_removed");
+    expect(originalCase.status).toBe("active");
+    expect(originalOffer.status).toBe("accepted");
+    expect(originalOffer.suspensiveConditions).toBeNull();
+    expect(competingCase.status).toBe("cancelled");
+    expect(competingCase.stage).toBe("offer_submitted");
+    expect(competingOffer.status).toBe("declined");
+
+    const events = await db.select().from(auditEventsTable)
+      .where(inArray(auditEventsTable.caseId, created.caseIds));
+    expect(events.map(event => event.eventType).sort()).toEqual([
+      "72_hour_conditions_removed",
+      "competing_offer_declined",
+    ]);
+
+    const notifications = await db.select().from(notificationsTable)
+      .where(inArray(notificationsTable.caseId, created.caseIds));
+    expect(notifications.map(notification => notification.title).sort()).toEqual([
+      "Competing offer did not proceed",
+      "Original transaction retained",
+    ]);
+
+    const signingTasks = await db.select().from(caseTasksTable).where(and(
+      eq(caseTasksTable.caseId, seeded.competingCaseId),
+      inArray(caseTasksTable.title, [
+        "Sign Offer to Purchase (buyer)",
+        "Sign Offer to Purchase (seller)",
+      ]),
+    ));
+    expect(signingTasks).toHaveLength(0);
+
+    const retryResponse = await supertest(app)
+      .post(`/api/offers/${seeded.originalOfferId}/remove-suspensive-conditions`)
+      .set("Authorization", `Bearer ${seeded.token}`);
+    expect(retryResponse.status).toBe(409);
+    expect(await resolveExpired72HourClauses()).toBe(0);
+
+    const eventsAfterRetry = await db.select().from(auditEventsTable)
+      .where(inArray(auditEventsTable.caseId, created.caseIds));
+    const notificationsAfterRetry = await db.select().from(notificationsTable)
+      .where(inArray(notificationsTable.caseId, created.caseIds));
+    const tasksAfterRetry = await db.select().from(caseTasksTable)
+      .where(eq(caseTasksTable.caseId, seeded.competingCaseId));
+    expect(eventsAfterRetry).toHaveLength(events.length);
+    expect(notificationsAfterRetry).toHaveLength(notifications.length);
+    expect(tasksAfterRetry).toHaveLength(0);
+  });
+
   it("allows only expiry to win when the buyer response is queued at the deadline", async () => {
     const seeded = await seedActiveClause();
     const expiresAt = new Date(Date.now() + 250);
