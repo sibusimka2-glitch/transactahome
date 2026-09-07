@@ -185,6 +185,19 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
 
 router.post("/admin/escalation-chaser", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
   try {
+    let currentTime: Date | undefined;
+    if (req.body?.currentTime !== undefined) {
+      if (process.env.NODE_ENV === "production") {
+        res.status(400).json({ error: "currentTime is only available outside production" });
+        return;
+      }
+      currentTime = new Date(req.body.currentTime);
+      if (typeof req.body.currentTime !== "string" || Number.isNaN(currentTime.getTime())) {
+        res.status(400).json({ error: "currentTime must be a valid ISO date-time string" });
+        return;
+      }
+    }
+
     const run = await runWithEscalationChaserLock(async () => {
       const beforeCounts = qrows(await db.execute(sql`
         SELECT
@@ -196,7 +209,7 @@ router.post("/admin/escalation-chaser", requireAuth, requireAdmin, async (req: A
       `));
       const before = beforeCounts[0] ?? { stalled: 0, at_risk: 0, on_track: 0 };
 
-      await runGlobalEscalationChaser();
+      await runGlobalEscalationChaser(currentTime);
 
       const afterCounts = qrows(await db.execute(sql`
         SELECT

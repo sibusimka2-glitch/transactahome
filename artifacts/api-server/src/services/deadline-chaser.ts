@@ -155,7 +155,7 @@ export function runGlobalEscalationChaserIfIdle(): Promise<EscalationChaserRunRe
  * application-wide advisory lock. Session-scoped advisory locks are released
  * by PostgreSQL when the client disconnects, including after an instance exits.
  */
-export async function runGlobalEscalationChaser(): Promise<boolean> {
+export async function runGlobalEscalationChaser(now: Date = new Date()): Promise<boolean> {
   const client = await pool.connect();
   let lockAcquired = false;
 
@@ -167,7 +167,7 @@ export async function runGlobalEscalationChaser(): Promise<boolean> {
     lockAcquired = lockResult.rows[0]?.acquired === true;
     if (!lockAcquired) return false;
 
-    await runGlobalEscalationChaserUnlocked();
+    await runGlobalEscalationChaserUnlocked(now);
     return true;
   } finally {
     if (lockAcquired) {
@@ -184,9 +184,7 @@ export async function runGlobalEscalationChaser(): Promise<boolean> {
   }
 }
 
-async function runGlobalEscalationChaserUnlocked(): Promise<void> {
-  const now = new Date();
-
+async function runGlobalEscalationChaserUnlocked(now: Date): Promise<void> {
   // Find all overdue tasks with target_days set across active cases
   const overdueTasks = qrows(await db.execute(sql`
     SELECT ct.id, ct.case_id, ct.title, ct.assigned_role, ct.due_date, ct.target_days,
@@ -195,12 +193,12 @@ async function runGlobalEscalationChaserUnlocked(): Promise<void> {
     JOIN cases c ON c.id = ct.case_id
     WHERE ct.status IN ('pending', 'in_progress')
       AND ct.due_date IS NOT NULL
-      AND ct.due_date < NOW()
+      AND ct.due_date < ${now}
       AND ct.target_days IS NOT NULL
       AND c.status = 'active'
       AND (
         c.health_reset_grace_until IS NULL
-        OR c.health_reset_grace_until <= NOW()
+        OR c.health_reset_grace_until <= ${now}
       )
   `));
 

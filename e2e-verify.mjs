@@ -1821,17 +1821,11 @@ async function runPathH() {
     `got ${caseAfterResetChaser.data?.healthStatus}`);
 
   // ── 11. Once the 24-hour reset grace period expires, escalation resumes ──────
-  console.log("\n📋 Step 11: Age the reset past 24 hours and rerun the chaser…");
-  const backdateReset = await api("POST", "/api/admin/dev/backdate-health-reset", {
-    caseId, hoursAgo: 25,
+  console.log("\n📋 Step 11: Advance the chaser clock past 24 hours and rerun it…");
+  const afterGraceTime = new Date(Date.now() + 25 * 60 * 60 * 1000).toISOString();
+  const chaserAfterGrace = await api("POST", "/api/admin/escalation-chaser", {
+    currentTime: afterGraceTime,
   }, ADMIN_TOKEN);
-  check("Backdate latest admin health reset by 25 hours", backdateReset.status === 200,
-    `got ${backdateReset.status}: ${JSON.stringify(backdateReset.data)}`);
-  check("Exactly one admin health reset was backdated",
-    backdateReset.data?.backdatedResetCount === 1,
-    `got ${backdateReset.data?.backdatedResetCount}`);
-
-  const chaserAfterGrace = await api("POST", "/api/admin/escalation-chaser", {}, ADMIN_TOKEN);
   check("Chaser returns 200 after reset grace period", chaserAfterGrace.status === 200,
     `got ${chaserAfterGrace.status}: ${JSON.stringify(chaserAfterGrace.data)}`);
   check("Case becomes eligible for stalled escalation again",

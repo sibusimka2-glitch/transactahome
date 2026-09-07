@@ -63,6 +63,27 @@ beforeEach(() => {
 });
 
 describe("POST /api/admin/escalation-chaser lock", () => {
+  it("passes a controlled current time to the chaser outside production", async () => {
+    mocks.runGlobalEscalationChaser.mockResolvedValueOnce(true);
+    const currentTime = "2026-09-08T13:00:00.000Z";
+
+    await supertest(app)
+      .post("/api/admin/escalation-chaser")
+      .send({ currentTime })
+      .expect(200);
+
+    expect(mocks.runGlobalEscalationChaser).toHaveBeenCalledWith(new Date(currentTime));
+  });
+
+  it("rejects an invalid controlled current time", async () => {
+    await supertest(app)
+      .post("/api/admin/escalation-chaser")
+      .send({ currentTime: "not-a-date" })
+      .expect(400, { error: "currentTime must be a valid ISO date-time string" });
+
+    expect(mocks.runGlobalEscalationChaser).not.toHaveBeenCalled();
+  });
+
   it("returns 409 for a second POST while the first chaser run is in flight", async () => {
     let releaseChaser!: (ran: boolean) => void;
     let signalChaserStarted!: () => void;
