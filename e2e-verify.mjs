@@ -270,18 +270,70 @@ async function runPathA() {
   check("GET /clearances 200", clearRes.status === 200, JSON.stringify(clearRes.data));
   check("Municipality clearance auto-created", (clearRes.data?.length ?? 0) > 0);
 
-  // Step 19: Confirm clearance figures
-  console.log("\n📋 Step 19: Confirm clearance figures…");
-  const clearId = clearRes.data?.[0]?.id;
+  // Step 19: Create a second clearance and verify every managed column round-trips
+  console.log("\n📋 Step 19: Verify clearance request schema round-trip…");
+  const clearanceInput = {
+    clearanceType: "levy",
+    propertyAddress: "42 Schema Safety Lane, Johannesburg",
+    municipality: "Schema Test Municipality",
+  };
+  const createClear = await api("POST", `/api/cases/${caseId}/clearances`, clearanceInput, SELLER_TOKEN);
+  check("POST /clearances 201", createClear.status === 201, JSON.stringify(createClear.data));
+  const clearId = createClear.data?.requestId;
+  check("POST clearance returns request id", !!clearId, JSON.stringify(createClear.data));
+
   if (clearId) {
-    const confirmClear = await api("PATCH", `/api/cases/${caseId}/clearances/${clearId}`, {
+    const municipalityResponseReceived = await pollUntil(async () => {
+      const response = await api("GET", `/api/cases/${caseId}/clearances`, null, SELLER_TOKEN);
+      const created = (response.data ?? []).find(clearance => clearance.id === clearId);
+      return created?.status === "figures_received";
+    }, 10000, 500);
+    check("Municipality figures received before updates", municipalityResponseReceived);
+
+    const figuresAmount = 987654;
+    const notes = "E2E schema round-trip clearance notes";
+    const certificateUrl = "https://mock-storage.test/clearances/schema-round-trip.pdf";
+    const certificateFileKey = "clearances/e2e-schema-round-trip.pdf";
+
+    const updateFigures = await api("PATCH", `/api/cases/${caseId}/clearances/${clearId}`, {
       action: "update_figures",
-      figuresAmount: 500000,
-      notes: "Rates clearance figures confirmed",
+      figuresAmount,
+      notes,
     }, SELLER_TOKEN);
-    check("PATCH clearance figures 200", confirmClear.status === 200, JSON.stringify(confirmClear.data));
-  } else {
-    check("Clearance id available", false, "no clearance returned");
+    check("PATCH clearance figures 200", updateFigures.status === 200, JSON.stringify(updateFigures.data));
+
+    const uploadCertificate = await api("PATCH", `/api/cases/${caseId}/clearances/${clearId}`, {
+      action: "upload_certificate",
+      certificateUrl,
+      certificateFileKey,
+    }, SELLER_TOKEN);
+    check("PATCH clearance certificate 200", uploadCertificate.status === 200, JSON.stringify(uploadCertificate.data));
+
+    const confirmPayment = await api("PATCH", `/api/cases/${caseId}/clearances/${clearId}`, {
+      action: "confirm_payment",
+    }, SELLER_TOKEN);
+    check("PATCH clearance payment 200", confirmPayment.status === 200, JSON.stringify(confirmPayment.data));
+
+    const roundTripRes = await api("GET", `/api/cases/${caseId}/clearances`, null, SELLER_TOKEN);
+    check("GET clearance round-trip 200", roundTripRes.status === 200, JSON.stringify(roundTripRes.data));
+    const roundTrip = (roundTripRes.data ?? []).find(clearance => clearance.id === clearId);
+    check("Created clearance returned by GET", !!roundTrip, JSON.stringify(roundTripRes.data));
+    if (roundTrip) {
+      check("Clearance caseId round-trips", roundTrip.caseId === caseId, `got ${roundTrip.caseId}`);
+      check("Clearance type round-trips", roundTrip.clearanceType === clearanceInput.clearanceType, `got ${roundTrip.clearanceType}`);
+      check("Clearance status round-trips", roundTrip.status === "payment_confirmed", `got ${roundTrip.status}`);
+      check("Clearance figuresAmount round-trips", Number(roundTrip.figuresAmount) === figuresAmount, `got ${roundTrip.figuresAmount}`);
+      check("Clearance figuresReceivedAt round-trips", !!roundTrip.figuresReceivedAt, `got ${roundTrip.figuresReceivedAt}`);
+      check("Clearance paymentConfirmedAt round-trips", !!roundTrip.paymentConfirmedAt, `got ${roundTrip.paymentConfirmedAt}`);
+      check("Clearance certificateUrl round-trips", roundTrip.certificateUrl === certificateUrl, `got ${roundTrip.certificateUrl}`);
+      check("Clearance certificateFileKey round-trips", roundTrip.certificateFileKey === certificateFileKey, `got ${roundTrip.certificateFileKey}`);
+      check("Clearance municipalityReference round-trips",
+        roundTrip.municipalityReference === createClear.data?.municipalityReference,
+        `got ${roundTrip.municipalityReference}`);
+      check("Clearance notes round-trip", roundTrip.notes === notes, `got ${roundTrip.notes}`);
+      check("Clearance createdAt round-trips", !!roundTrip.createdAt, `got ${roundTrip.createdAt}`);
+      check("Clearance updatedAt round-trips", !!roundTrip.updatedAt, `got ${roundTrip.updatedAt}`);
+    }
   }
 
   // Step 20: Upload a certificate document
