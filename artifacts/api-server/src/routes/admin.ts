@@ -312,6 +312,43 @@ router.post("/admin/dev/backdate-tasks", requireAuth, requireAdmin, async (req: 
   res.json({ caseId, daysOverdue, backdatedTaskCount: count });
 });
 
+// DEV/TEST ONLY: ages the latest admin health reset so integration tests can
+// verify escalation behavior after the reset grace period without waiting.
+router.post("/admin/dev/backdate-health-reset", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  if (process.env.NODE_ENV === "production") {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+
+  const { caseId, hoursAgo } = req.body;
+  if (!caseId || !Number.isInteger(hoursAgo) || hoursAgo < 0) {
+    res.status(400).json({ error: "caseId and a non-negative integer hoursAgo are required" });
+    return;
+  }
+
+  const result = await db.execute(sql`
+    UPDATE audit_events
+    SET created_at = NOW() - (${hoursAgo} * INTERVAL '1 hour')
+    WHERE id = (
+      SELECT id
+      FROM audit_events
+      WHERE case_id = ${caseId}
+        AND event_type = 'admin_health_reset'
+      ORDER BY created_at DESC
+      LIMIT 1
+    )
+    RETURNING id
+  `);
+
+  const backdatedResetCount = qrows(result).length;
+  if (backdatedResetCount === 0) {
+    res.status(404).json({ error: "Admin health reset not found" });
+    return;
+  }
+
+  res.json({ caseId, hoursAgo, backdatedResetCount });
+});
+
 export default router;
 
     const invitedRolesByCase: Record<string, Set<string>> = {};

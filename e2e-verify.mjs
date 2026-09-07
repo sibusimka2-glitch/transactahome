@@ -1506,7 +1506,7 @@ async function runPathH() {
   console.log("PATH H — Escalation Chaser Health Badges");
   console.log("═══════════════════════════════════════");
   console.log("Verifies: POST /admin/escalation-chaser updates health_status on overdue cases");
-  console.log("          and respects the grace period after an admin manually resets a stalled case");
+  console.log("          and resumes escalation after an admin reset's 24-hour grace period");
 
   const ADMIN_TOKEN = "dev-admin-session-token";
 
@@ -1690,6 +1690,29 @@ async function runPathH() {
   check("Admin-reset health remains on_track after next chaser run",
     caseAfterResetChaser.data?.healthStatus === "on_track",
     `got ${caseAfterResetChaser.data?.healthStatus}`);
+
+  // ── 11. Once the 24-hour reset grace period expires, escalation resumes ──────
+  console.log("\n📋 Step 11: Age the reset past 24 hours and rerun the chaser…");
+  const backdateReset = await api("POST", "/api/admin/dev/backdate-health-reset", {
+    caseId, hoursAgo: 25,
+  }, ADMIN_TOKEN);
+  check("Backdate latest admin health reset by 25 hours", backdateReset.status === 200,
+    `got ${backdateReset.status}: ${JSON.stringify(backdateReset.data)}`);
+  check("Exactly one admin health reset was backdated",
+    backdateReset.data?.backdatedResetCount === 1,
+    `got ${backdateReset.data?.backdatedResetCount}`);
+
+  const chaserAfterGrace = await api("POST", "/api/admin/escalation-chaser", {}, ADMIN_TOKEN);
+  check("Chaser returns 200 after reset grace period", chaserAfterGrace.status === 200,
+    `got ${chaserAfterGrace.status}: ${JSON.stringify(chaserAfterGrace.data)}`);
+  check("Case becomes eligible for stalled escalation again",
+    (chaserAfterGrace.data?.summary?.newlyStalled ?? 0) >= 1,
+    `summary: ${JSON.stringify(chaserAfterGrace.data?.summary)}`);
+
+  const caseAfterGrace = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
+  check("Overdue case is stalled again after reset grace period",
+    caseAfterGrace.data?.healthStatus === "stalled",
+    `got ${caseAfterGrace.data?.healthStatus}`);
 
   console.log(`\n✅ PATH H complete — caseId: ${caseId}`);
 }
