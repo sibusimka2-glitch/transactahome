@@ -31,3 +31,14 @@ test("warns with elapsed time and returns false when a poll times out", async ()
   assert.equal(messages.length, 1);
   assert.match(messages[0], /^\s+⚠️ approval timed out after \d+(?:\.\d)? s$/);
 });
+
+test("preserves the original error when a polling callback throws", async () => {
+  const error = new Error("approval service unavailable");
+
+  await assert.rejects(
+    pollUntil(() => {
+      throw error;
+    }, 100, 10, "approval"),
+    caught => caught === error,
+  );
+});
