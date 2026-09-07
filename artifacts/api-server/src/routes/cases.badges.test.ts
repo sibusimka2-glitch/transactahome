@@ -224,6 +224,43 @@ describe("GET /api/cases/:caseId — badge columns round-trip", () => {
   });
 });
 
+describe("GET /api/cases — badge columns round-trip", () => {
+  it("returns the stored bondApplicationStatus and healthStatus for a listed case", async () => {
+    const { userId: sellerId, token } = await seedAdmin("case-list-badges");
+
+    const [buyer] = await db
+      .insert(usersTable)
+      .values({ email: `buyer-list-${Date.now()}@test.invalid`, passwordHash: "x", firstName: "Buyer", lastName: "List", role: "buyer" as any })
+      .returning({ id: usersTable.id });
+    created.userIds.push(buyer.id);
+
+    const { caseId } = await seedListingOfferCase(sellerId, buyer.id, {
+      bondApplicationStatus: "submitted",
+      healthStatus: "at_risk",
+    });
+
+    await db.insert(casePartiesTable).values({
+      caseId,
+      role: "seller",
+      userId: sellerId,
+      name: "Admin Test",
+      email: `admin-case-party-${caseId}@test.invalid`,
+      status: "active",
+    });
+
+    const res = await supertest(app)
+      .get("/api/cases")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(Array.isArray(res.body)).toBe(true);
+    const listedCase = res.body.find((item: any) => item.id === caseId);
+    expect(listedCase).toBeDefined();
+    expect(listedCase.bondApplicationStatus).toBe("submitted");
+    expect(listedCase.healthStatus).toBe("at_risk");
+  });
+});
+
 describe("GET /api/cases/:caseId/tasks — targetDays round-trip", () => {
   it("returns the correct targetDays value written to the DB for a case task", async () => {
     const { userId: sellerId, token } = await seedAdmin("task-target-a");
