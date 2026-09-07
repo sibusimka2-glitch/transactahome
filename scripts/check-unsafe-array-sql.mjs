@@ -3,7 +3,18 @@ import path from "node:path";
 import process from "node:process";
 import ts from "typescript";
 
-const DEFAULT_ROUTE_DIRECTORY = "artifacts/api-server/src/routes";
+const DEFAULT_SOURCE_DIRECTORY = "artifacts/api-server/src";
+const EXCLUDED_DIRECTORY_NAMES = new Set([
+  "__fixtures__",
+  "__generated__",
+  "__mocks__",
+  "__tests__",
+  "fixtures",
+  "generated",
+  "mocks",
+  "test-fixtures",
+]);
+const EXCLUDED_FILE_PATTERN = /(?:^|\.)(?:fixture|generated|mock|spec|test)\.[cm]?tsx?$/;
 const ARRAY_TYPE = String.raw`(?:"[^"]+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][\w$]*))?(?:\s+(?:"[^"]+"|[A-Za-z_][\w$]*))*\s*\[\s*\]`;
 const UNSAFE_ANY_PATTERNS = [
   new RegExp(String.raw`\bANY\s*\(\s*__EXPR_\d+__\s*::\s*${ARRAY_TYPE}\s*\)`, "i"),
@@ -53,11 +64,21 @@ export function findUnsafeArraySql(sourceText, fileName = "source.ts") {
   return findings;
 }
 
+export function isExcludedSourcePath(filePath) {
+  const parsed = path.parse(filePath);
+  const segments = filePath.split(/[\\/]+/);
+  return (
+    segments.some((segment) => EXCLUDED_DIRECTORY_NAMES.has(segment)) ||
+    EXCLUDED_FILE_PATTERN.test(parsed.base)
+  );
+}
+
 async function sourceFiles(directory) {
   const entries = await readdir(directory, { withFileTypes: true });
   const files = await Promise.all(
     entries.map(async (entry) => {
       const entryPath = path.join(directory, entry.name);
+      if (isExcludedSourcePath(entryPath)) return [];
       if (entry.isDirectory()) return sourceFiles(entryPath);
       return /\.[cm]?tsx?$/.test(entry.name) ? [entryPath] : [];
     }),
@@ -80,7 +101,7 @@ export async function checkDirectories(directories) {
 async function main() {
   const directories = process.argv.slice(2);
   const findings = await checkDirectories(
-    directories.length ? directories : [DEFAULT_ROUTE_DIRECTORY],
+    directories.length ? directories : [DEFAULT_SOURCE_DIRECTORY],
   );
 
   if (findings.length === 0) {
