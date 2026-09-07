@@ -1,7 +1,10 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { ensureTables } from "./lib/ensure-tables";
-import { runGlobalEscalationChaserIfIdle } from "./services/deadline-chaser";
+import {
+  INVALID_CHASER_TIMING_ENVIRONMENT_VARIABLES,
+  runGlobalEscalationChaserIfIdle,
+} from "./services/deadline-chaser";
 import {
   ARCHIVE_CLEANUP_INTERVAL_MS,
   cleanupExpiredCaseArchives,
@@ -20,6 +23,13 @@ const port = Number(rawPort);
 
 if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
+}
+
+if (INVALID_CHASER_TIMING_ENVIRONMENT_VARIABLES.length > 0) {
+  logger.warn(
+    { environmentVariables: INVALID_CHASER_TIMING_ENVIRONMENT_VARIABLES },
+    "Invalid chaser timing settings ignored; using default values",
+  );
 }
 
 // Ensure DB schema additions exist before accepting requests.

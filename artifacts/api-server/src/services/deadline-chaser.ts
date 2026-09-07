@@ -11,14 +11,20 @@ import { db, pool, caseTasksTable, casePartiesTable, notificationsTable } from "
 import { eq, and, sql } from "drizzle-orm";
 
 const WARN_DAYS_BEFORE = 2;
-function dedupHours(envName: string, defaultHours: number): number {
-  const rawValue = process.env[envName]?.trim();
-  if (!rawValue) return defaultHours;
 
-  const configuredHours = Number(rawValue);
-  return Number.isFinite(configuredHours) && configuredHours >= 0
-    ? configuredHours
-    : defaultHours;
+const invalidDedupEnvironmentVariables: string[] = [];
+function dedupHours(envName: string, defaultHours: number): number {
+  const configuredValue = process.env[envName];
+  if (configuredValue === undefined) return defaultHours;
+
+  const rawValue = configuredValue.trim();
+  const configuredHours = rawValue === "" ? Number.NaN : Number(rawValue);
+  if (Number.isFinite(configuredHours) && configuredHours >= 0) {
+    return configuredHours;
+  }
+
+  invalidDedupEnvironmentVariables.push(envName);
+  return defaultHours;
 }
 
 /**
@@ -35,6 +41,8 @@ const DEDUP_WINDOWS = {
   adminOrphanAlertHours: dedupHours("CHASER_DEDUP_ADMIN_HOURS", 24),
 } as const;
 
+export const INVALID_CHASER_TIMING_ENVIRONMENT_VARIABLES =
+  invalidDedupEnvironmentVariables as readonly string[];
 export interface DeadlineWarning {
   taskId: string;
   taskTitle: string;
