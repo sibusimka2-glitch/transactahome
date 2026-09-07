@@ -16,10 +16,13 @@ function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
 
 function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof caseTasksTable.$inferSelect)[]) {
   const deps = t.dependsOn ?? [];
+  const depTasks = allTasks?.filter(at => deps.includes(at.id)) ?? [];
+  const blockedBy = depTasks
+    .filter(dt => dt.status !== "completed")
+    .map(dt => ({ id: dt.id, title: dt.title, status: dt.status }));
   let isBlocked = false;
   if (deps.length > 0 && t.status === "pending" && allTasks) {
     // A task is blocked if any of its dependencies are not yet completed
-    const depTasks = allTasks.filter(at => deps.includes(at.id));
     isBlocked = depTasks.some(dt => dt.status !== "completed");
   } else {
     isBlocked = deps.length > 0 && t.status === "pending";
@@ -37,7 +40,8 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
     completedAt: t.completedAt?.toISOString() ?? null,
     dependsOn: deps,
     isBlocked,
-    blockedReason: isBlocked ? "Waiting for prerequisite tasks to be completed" : null,
+    blockedBy: isBlocked ? blockedBy : [],
+    blockedReason: isBlocked ? `Blocked by: ${blockedBy.map(dt => dt.title).join(", ")}` : null,
     createdAt: t.createdAt.toISOString(),
     targetDays: t.targetDays ?? null,
   };

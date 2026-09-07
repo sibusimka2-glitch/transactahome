@@ -805,6 +805,12 @@ export const CaseTaskLane = {
   admin: 'admin',
 } as const;
 
+export type CaseTaskBlockedByItem = {
+  id: string;
+  title: string;
+  status: string;
+};
+
 export interface CaseTask {
   id: string;
   caseId: string;
@@ -821,6 +827,10 @@ export interface CaseTask {
   /** Task IDs this task depends on */
   dependsOn?: string[];
   isBlocked?: boolean;
+  /** Incomplete prerequisite tasks currently blocking this task */
+  blockedBy: CaseTaskBlockedByItem[];
+  /** @nullable */
+  blockedReason?: string | null;
   createdAt: string;
 }
 

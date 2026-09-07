@@ -7,6 +7,7 @@ import {
   useUpdateCaseTask, useAcceptOffer, useDeclineOffer, useCounterOffer,
   useArchiveCase, useUnarchiveCase,
 } from "@workspace/api-client-react"
+import type { CaseTaskBlockedByItem } from "@workspace/api-client-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { uploadFile } from "@/lib/upload-utils"
 import { Button } from "@/components/ui/button"
@@ -576,6 +577,16 @@ function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRol
   const [completing, setCompleting] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
 
+  function goToBlockingTask(taskId: string) {
+    setShowAll(true)
+    window.history.replaceState(null, "", `#task-${taskId}`)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        document.getElementById(`task-${taskId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })
+      })
+    })
+  }
+
   async function complete(taskId: string) {
     setCompleting(taskId)
     try {
@@ -634,9 +645,9 @@ function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRol
             {displayed.map(t => {
               const isBlocked = t.isBlocked && t.status !== "completed"
               const isMine = t.assignedRole === myRole || t.assignedRole === "both"
-              const blockedReason: string = (t as any).blockedReason ?? "Complete prerequisite tasks first"
+              const blockedBy: CaseTaskBlockedByItem[] = t.blockedBy ?? []
               return (
-                <div key={t.id} className={cn(
+                <div id={`task-${t.id}`} key={t.id} className={cn(
                   "flex items-start gap-3 p-4 rounded-lg border transition-opacity",
                   t.status === "completed" && "opacity-60 bg-muted/30",
                   isBlocked && "opacity-50 border-dashed bg-muted/10",
@@ -661,10 +672,22 @@ function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRol
                           Due {new Date(t.dueDate).toLocaleDateString("en-ZA")}
                         </span>
                       )}
-                      {isBlocked && (
-                        <span className="text-xs text-muted-foreground flex items-center gap-1">
+                      {isBlocked && blockedBy.length > 0 && (
+                        <span className="text-xs text-muted-foreground flex flex-wrap items-center gap-1">
                           <Lock className="h-3 w-3" />
-                          {blockedReason}
+                          <span>Blocked by</span>
+                          {blockedBy.map((blocker, index) => (
+                            <span key={blocker.id}>
+                              <button
+                                type="button"
+                                className="font-medium text-foreground underline underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                                onClick={() => goToBlockingTask(blocker.id)}
+                              >
+                                {blocker.title}
+                              </button>
+                              {index < blockedBy.length - 1 ? "," : ""}
+                            </span>
+                          ))}
                         </span>
                       )}
                     </div>
@@ -680,7 +703,7 @@ function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRol
                           </span>
                         </TooltipTrigger>
                         <TooltipContent side="left" className="max-w-[220px] text-center">
-                          {blockedReason}
+                          Blocked by {blockedBy.map(blocker => blocker.title).join(", ")}
                         </TooltipContent>
                       </Tooltip>
                     ) : (

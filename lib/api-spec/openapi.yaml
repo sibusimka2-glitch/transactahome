@@ -2199,7 +2199,7 @@ components:
 
     CaseTask:
       type: object
-      required: [id, caseId, title, assignedRole, status, lane, createdAt]
+      required: [id, caseId, title, assignedRole, status, lane, blockedBy, createdAt]
       properties:
         id:
           type: string
@@ -2228,6 +2228,21 @@ components:
           description: Task IDs this task depends on
         isBlocked:
           type: boolean
+        blockedBy:
+          type: array
+          description: Incomplete prerequisite tasks currently blocking this task
+          items:
+            type: object
+            required: [id, title, status]
+            properties:
+              id:
+                type: string
+              title:
+                type: string
+              status:
+                type: string
+        blockedReason:
+          type: ["string", "null"]
         createdAt:
           type: string
 

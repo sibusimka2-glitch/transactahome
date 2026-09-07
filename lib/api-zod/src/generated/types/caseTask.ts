@@ -5,6 +5,7 @@
  * TransactaHome API - FSBO property transaction platform for South Africa
  * OpenAPI spec version: 0.1.0
  */
+import type { CaseTaskBlockedByItem } from './caseTaskBlockedByItem';
 import type { CaseTaskLane } from './caseTaskLane';
 import type { CaseTaskStatus } from './caseTaskStatus';
 
@@ -24,5 +25,9 @@ export interface CaseTask {
   /** Task IDs this task depends on */
   dependsOn?: string[];
   isBlocked?: boolean;
+  /** Incomplete prerequisite tasks currently blocking this task */
+  blockedBy: CaseTaskBlockedByItem[];
+  /** @nullable */
+  blockedReason?: string | null;
   createdAt: string;
 }

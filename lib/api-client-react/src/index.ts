@@ -26,3 +26,5 @@ export function useUnarchiveCase(
 ): UseMutationResult<{ caseId: string; archived: boolean }, unknown, { caseId: string }> {
   return useMutation({ mutationFn: ({ caseId }) => unarchiveCase(caseId), ...options });
 }
+export * from './generated/api';
+export * from './generated/api.schemas';

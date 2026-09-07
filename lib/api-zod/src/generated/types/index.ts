@@ -21,6 +21,7 @@ export * from './caseSummary';
 export * from './caseSummaryStage';
 export * from './caseSummaryStatus';
 export * from './caseTask';
+export * from './caseTaskBlockedByItem';
 export * from './caseTaskLane';
 export * from './caseTaskStatus';
 export * from './caseTaskUpdate';

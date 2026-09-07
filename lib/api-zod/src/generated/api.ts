@@ -1329,6 +1329,12 @@ export const GetCaseResponse = zod.object({
   "completedAt": zod.string().nullish(),
   "dependsOn": zod.array(zod.string()).optional().describe('Task IDs this task depends on'),
   "isBlocked": zod.boolean().optional(),
+  "blockedBy": zod.array(zod.object({
+  "id": zod.string(),
+  "title": zod.string(),
+  "status": zod.string()
+})).describe('Incomplete prerequisite tasks currently blocking this task'),
+  "blockedReason": zod.string().nullish(),
   "createdAt": zod.string()
 })).optional(),
   "listing": zod.object({
@@ -1390,6 +1396,12 @@ export const GetCaseTasksResponseItem = zod.object({
   "completedAt": zod.string().nullish(),
   "dependsOn": zod.array(zod.string()).optional().describe('Task IDs this task depends on'),
   "isBlocked": zod.boolean().optional(),
+  "blockedBy": zod.array(zod.object({
+  "id": zod.string(),
+  "title": zod.string(),
+  "status": zod.string()
+})).describe('Incomplete prerequisite tasks currently blocking this task'),
+  "blockedReason": zod.string().nullish(),
   "createdAt": zod.string()
 })
 export const GetCaseTasksResponse = zod.array(GetCaseTasksResponseItem)
@@ -1420,6 +1432,12 @@ export const UpdateCaseTaskResponse = zod.object({
   "completedAt": zod.string().nullish(),
   "dependsOn": zod.array(zod.string()).optional().describe('Task IDs this task depends on'),
   "isBlocked": zod.boolean().optional(),
+  "blockedBy": zod.array(zod.object({
+  "id": zod.string(),
+  "title": zod.string(),
+  "status": zod.string()
+})).describe('Incomplete prerequisite tasks currently blocking this task'),
+  "blockedReason": zod.string().nullish(),
   "createdAt": zod.string()
 })
 
@@ -1607,6 +1625,12 @@ export const GetSellerDashboardResponse = zod.object({
   "completedAt": zod.string().nullish(),
   "dependsOn": zod.array(zod.string()).optional().describe('Task IDs this task depends on'),
   "isBlocked": zod.boolean().optional(),
+  "blockedBy": zod.array(zod.object({
+  "id": zod.string(),
+  "title": zod.string(),
+  "status": zod.string()
+})).describe('Incomplete prerequisite tasks currently blocking this task'),
+  "blockedReason": zod.string().nullish(),
   "createdAt": zod.string()
 })),
   "complianceAlerts": zod.array(zod.string()),
@@ -1688,6 +1712,12 @@ export const GetBuyerDashboardResponse = zod.object({
   "completedAt": zod.string().nullish(),
   "dependsOn": zod.array(zod.string()).optional().describe('Task IDs this task depends on'),
   "isBlocked": zod.boolean().optional(),
+  "blockedBy": zod.array(zod.object({
+  "id": zod.string(),
+  "title": zod.string(),
+  "status": zod.string()
+})).describe('Incomplete prerequisite tasks currently blocking this task'),
+  "blockedReason": zod.string().nullish(),
   "createdAt": zod.string()
 })),
   "recentSearches": zod.array(zod.object({
