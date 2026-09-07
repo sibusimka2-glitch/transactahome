@@ -326,6 +326,13 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
 
   const signUrl = offer ? `/offers/${offer.id}/sign` : "#"
   const clauseExpiresAt = txCase.clause72ExpiresAt ? new Date(txCase.clause72ExpiresAt) : null
+  const clauseDeadline = clauseExpiresAt
+    ? `${clauseExpiresAt.toLocaleString("en-ZA", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "Africa/Johannesburg",
+      })} SAST`
+    : null
   const hasActiveClause = txCase.clause72Resolution === "pending" && clauseExpiresAt !== null
   const clauseHasExpired = clauseExpiresAt ? clauseExpiresAt.getTime() <= Date.now() : false
 
@@ -449,7 +456,7 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
               <p className="font-semibold text-amber-950 text-sm">72-hour clause active</p>
               <p className="text-xs text-amber-800 mt-0.5">
                 A better competing offer was received. Remove all suspensive conditions before{" "}
-                <span className="font-semibold">{clauseExpiresAt!.toLocaleString("en-ZA")}</span>{" "}
+                <span className="font-semibold">{clauseDeadline}</span>{" "}
                 to keep this transaction in place.
               </p>
             </div>

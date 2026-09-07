@@ -5,6 +5,14 @@ import { requireAuth, type AuthRequest } from "../middlewares/auth";
 
 const router: IRouter = Router();
 
+function formatClause72Deadline(expiresAt: Date): string {
+  return `${expiresAt.toLocaleString("en-ZA", {
+    dateStyle: "medium",
+    timeStyle: "short",
+    timeZone: "Africa/Johannesburg",
+  })} SAST`;
+}
+
 function formatOffer(o: typeof offersTable.$inferSelect) {
   return {
     id: o.id,
@@ -113,6 +121,7 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
         )).limit(1);
       if (!activation) {
         const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
+        const formattedDeadline = formatClause72Deadline(expiresAt);
         await tx.update(casesTable).set({
           clause72ExpiresAt: expiresAt,
           competingCaseId: txCase.id,
@@ -121,7 +130,7 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
         }).where(eq(casesTable.id, triggeredOffer.caseId));
         await tx.insert(notificationsTable).values({
           userId: triggeredOffer.buyerId, type: "offer", title: "72-hour clause activated",
-          message: `The seller has received a better offer. Remove your suspensive conditions before ${expiresAt.toLocaleString("en-ZA")} or the sale will proceed with the competing offer.`,
+          message: `The seller has received a better offer. Remove your suspensive conditions before ${formattedDeadline} or the sale will proceed with the competing offer.`,
           caseId: triggeredOffer.caseId, listingId, actionUrl: `/cases/${triggeredOffer.caseId}`,
         });
         await tx.insert(auditEventsTable).values({
