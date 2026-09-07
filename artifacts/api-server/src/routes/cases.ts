@@ -2553,8 +2553,14 @@ router.post("/cases/:caseId/regress-stage", requireAuth, async (req: AuthRequest
       metadata: { reason: note, regressedFrom: currentStage, regressedTo: previousStage },
     });
 
-    const parties = await trx.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
-    const toNotify = parties.filter(p => p.userId && p.userId !== req.userId);
+    const toNotify = await trx
+      .selectDistinct({ userId: casePartiesTable.userId })
+      .from(casePartiesTable)
+      .where(and(
+        eq(casePartiesTable.caseId, caseId),
+        eq(casePartiesTable.status, "active"),
+        ne(casePartiesTable.userId, req.userId!),
+      ));
     if (toNotify.length > 0) {
       await trx.insert(notificationsTable).values(
         toNotify.map(p => ({

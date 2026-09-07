@@ -2628,6 +2628,23 @@ async function runSuite() {
     if (e2eSignal.aborted) throw e2eSignal.reason;
     check("tsc --noEmit api-server", false, e.stdout ?? e.message);
   }
+  currentStep = "checking Deeds rejection recipient safeguards";
+  try {
+    const { stdout } = await execFileAsync("sh", ["-c",
+      "sed -n '/router.post(\"\\/cases\\/:caseId\\/regress-stage\"/,/res.json({/p' artifacts/api-server/src/routes/cases.ts",
+    ], {
+      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+    });
+    check("Deeds rejection alerts select only active, distinct non-actor recipients",
+      stdout.includes("selectDistinct({ userId: casePartiesTable.userId })")
+        && stdout.includes('eq(casePartiesTable.status, "active")')
+        && stdout.includes("ne(casePartiesTable.userId, req.userId!)"),
+      "regress-stage must exclude former parties and the actor while deduplicating active recipients");
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    check("Deeds rejection alerts select only active, distinct non-actor recipients",
+      false, e.stdout ?? e.stderr ?? e.message);
+  }
   currentStep = "running API integration tests";
   try {
     await execFileAsync("pnpm", [
