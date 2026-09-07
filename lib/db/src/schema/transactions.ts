@@ -4,6 +4,7 @@ import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { listingsTable, viewingRequestsTable } from "./listings";
 import { usersTable } from "./users";
+import { protectedUserReference } from "./user-reference-constraints";
 
 export const offersTable = pgTable("offers", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
@@ -13,7 +14,7 @@ export const offersTable = pgTable("offers", {
   caseId: text("case_id"), // set after acceptance
   parentOfferId: text("parent_offer_id"), // for counter-offers
   version: integer("version").notNull().default(1),
-  proposedBy: text("proposed_by").references(() => usersTable.id), // userId of the party that proposed this version
+  proposedBy: protectedUserReference("offer"), // userId of the party that proposed this version
   status: text("status", {
     enum: ["pending", "accepted", "declined", "countered", "signed_buyer", "signed_seller", "fully_signed", "lapsed"],
   }).notNull().default("pending"),
@@ -74,7 +75,7 @@ export const caseArchivesTable = pgTable(
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
-    userId: text("user_id").notNull().references(() => usersTable.id),
+    userId: protectedUserReference("case-archive").notNull(),
     archivedAt: timestamp("archived_at", { withTimezone: true }).notNull().defaultNow(),
     legalHold: boolean("legal_hold").notNull().default(false),
     retainUntil: timestamp("retain_until", { withTimezone: true }),
@@ -94,7 +95,7 @@ export const casePartiesTable = pgTable(
     role: text("role", {
       enum: ["seller", "buyer", "transfer_attorney", "bond_attorney", "bond_originator"],
     }).notNull(),
-    userId: text("user_id").references(() => usersTable.id),
+    userId: protectedUserReference("case-party"),
     name: text("name").notNull(),
     email: text("email"),
     status: text("status", {
@@ -115,7 +116,7 @@ export const caseTasksTable = pgTable("case_tasks", {
   title: text("title").notNull(),
   description: text("description"),
   assignedRole: text("assigned_role").notNull(),
-  assignedUserId: text("assigned_user_id").references(() => usersTable.id),
+  assignedUserId: protectedUserReference("case-task"),
   status: text("status", {
     enum: ["pending", "in_progress", "waiting", "completed", "blocked", "cancelled"],
   }).notNull().default("pending"),
@@ -139,7 +140,7 @@ export const caseDocumentsTable = pgTable("case_documents", {
   documentType: text("document_type").notNull(),
   storageKey: text("storage_key").notNull(),
   url: text("url").notNull(),
-  uploadedBy: text("uploaded_by").notNull().references(() => usersTable.id),
+  uploadedBy: protectedUserReference("case-document").notNull(),
   visibleToRoles: text("visible_to_roles").array().default([
     "seller", "buyer", "transfer_attorney", "bond_attorney", "admin",
   ]),
@@ -153,7 +154,7 @@ export const auditEventsTable = pgTable("audit_events", {
   description: text("description").notNull(),
   milestone: boolean("milestone").notNull().default(false),
   stage: text("stage"),
-  createdBy: text("created_by").notNull().references(() => usersTable.id),
+  createdBy: protectedUserReference("audit-event").notNull(),
   metadata: jsonb("metadata"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -161,7 +162,7 @@ export const auditEventsTable = pgTable("audit_events", {
 export const bondApplicationsTable = pgTable("bond_applications", {
   id: text("id").primaryKey(),
   caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
-  buyerId: text("buyer_id").notNull().references(() => usersTable.id),
+  buyerId: protectedUserReference("bond-application").notNull(),
   loanAmount: bigint("loan_amount", { mode: "number" }).notNull(),
   depositAmount: bigint("deposit_amount", { mode: "number" }).notNull().default(0),
   propertyValue: bigint("property_value", { mode: "number" }).notNull(),
@@ -232,7 +233,7 @@ export const clearanceRequestsTable = pgTable("clearance_requests", {
 export const caseIssuesTable = pgTable("case_issues", {
   id: text("id").primaryKey(),
   caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
-  raisedByUserId: text("raised_by_user_id").notNull().references(() => usersTable.id),
+  raisedByUserId: protectedUserReference("case-issue").notNull(),
   title: text("title").notNull(),
   description: text("description"),
   status: text("status", { enum: ["open", "resolved", "closed"] }).notNull().default("open"),
