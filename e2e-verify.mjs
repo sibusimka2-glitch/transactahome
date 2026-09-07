@@ -1512,8 +1512,20 @@ async function runPathI() {
   const adminBefore = await api("GET", "/api/admin/cases", null, ADMIN_TOKEN);
   check("GET /admin/cases 200 (I before)", adminBefore.status === 200,
     `got ${adminBefore.status}: ${JSON.stringify(adminBefore.data)}`);
+  const adminCases = adminBefore.data?.cases ?? [];
+  const adminSummary = adminBefore.data?.summary ?? {};
+  const summarizedCaseCount =
+    (adminSummary.stalled ?? 0) +
+    (adminSummary.at_risk ?? 0) +
+    (adminSummary.on_track ?? 0);
+  check("Admin overview handles multiple active cases", adminCases.length >= 2,
+    `active cases=${adminCases.length}`);
+  check("Admin overview health counts are non-zero", summarizedCaseCount > 0,
+    `summary=${JSON.stringify(adminSummary)}`);
+  check("Admin overview health counts match active cases", summarizedCaseCount === adminCases.length,
+    `summary count=${summarizedCaseCount}, active cases=${adminCases.length}`);
 
-  const caseBefore = (adminBefore.data?.cases ?? []).find(c => c.id === caseId);
+  const caseBefore = adminCases.find(c => c.id === caseId);
   check("Case appears in admin list before invite", !!caseBefore,
     `case ${caseId} not found in ${(adminBefore.data?.cases ?? []).map(c => c.id).join(",")}`);
   check("unassignedPros=true before any invite", caseBefore?.unassignedPros === true,
