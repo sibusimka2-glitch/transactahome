@@ -22,6 +22,7 @@ import {
 import { cn } from "@/lib/utils"
 
 // ─── Types ────────────────────────────────────────────────────────────────────
+import { Textarea } from "@/components/ui/textarea"
 
 interface OverdueTask {
   taskId: string
@@ -413,12 +414,16 @@ function CaseGroup({
   cases,
   onResetHealth,
   resetting,
+  onResolveEscalation,
+  resolving,
 }: {
   title: string
   icon: React.ReactNode
   cases: AdminCase[]
   onResetHealth: (caseId: string) => void
   resetting: string | null
+  onResolveEscalation: (caseId: string, note: string) => Promise<boolean>
+  resolving: string | null
 }) {
   if (cases.length === 0) return null
 
@@ -492,6 +497,14 @@ function CaseGroup({
                       Reset to on-track
                     </Button>
                   )}
+                  {c.bondOrigination.originationMode === "human_assisted"
+                    && ["requested", "assigned"].includes(c.bondOrigination.escalationStatus) && (
+                    <ResolveEscalationDialog
+                      caseId={c.id}
+                      resolving={resolving === c.id}
+                      onResolve={onResolveEscalation}
+                    />
+                  )}
                 </div>
               </div>
             </CardContent>
@@ -499,6 +512,62 @@ function CaseGroup({
         ))}
       </div>
     </div>
+  )
+}
+
+function ResolveEscalationDialog({
+  caseId,
+  resolving,
+  onResolve,
+}: {
+  caseId: string
+  resolving: boolean
+  onResolve: (caseId: string, note: string) => Promise<boolean>
+}) {
+  const [open, setOpen] = useState(false)
+  const [note, setNote] = useState("")
+
+  const submit = async () => {
+    if (await onResolve(caseId, note)) {
+      setOpen(false)
+      setNote("")
+    }
+  }
+
+  return (
+    <>
+      <Button variant="outline" size="sm" className="text-xs h-7" onClick={() => setOpen(true)}>
+        <CheckCircle2 className="h-3 w-3 mr-1" />
+        Resolve assistance
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Return to TransactaHome processing</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor={`resolution-note-${caseId}`}>Resolution note</Label>
+            <Textarea
+              id={`resolution-note-${caseId}`}
+              value={note}
+              onChange={event => setNote(event.target.value)}
+              maxLength={2000}
+              placeholder="Describe how the escalation was resolved."
+            />
+            <p className="text-xs text-muted-foreground">
+              This closes bond-originator access and outstanding originator tasks.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setOpen(false)} disabled={resolving}>Cancel</Button>
+            <Button onClick={submit} disabled={resolving || !note.trim()}>
+              {resolving && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
+              Resolve and return
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 
@@ -668,6 +737,7 @@ function AdminCasesContent() {
   const [loading, setLoading] = useState(true)
   const [resetting, setResetting] = useState<string | null>(null)
   const [chaserRunning, setChaserRunning] = useState(false)
+  const [resolving, setResolving] = useState<string | null>(null)
   const [filter, setFilter] = useState<"all" | "stalled" | "at_risk" | "on_track">("all")
   const { toast } = useToast()
 
@@ -733,6 +803,28 @@ function AdminCasesContent() {
       toast({ title: "Reset failed", description: err.message, variant: "destructive" })
     } finally {
       setResetting(null)
+    }
+  }
+
+  const handleResolveEscalation = async (caseId: string, note: string) => {
+    setResolving(caseId)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/cases/${caseId}/bond/resolve-escalation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ note }),
+      })
+      const result = await res.json()
+      if (!res.ok) throw new Error(result.error ?? "Failed to resolve assistance")
+      toast({ title: "Human assistance resolved", description: result.message })
+      await fetchData()
+      return true
+    } catch (err: any) {
+      toast({ title: "Resolution failed", description: err.message, variant: "destructive" })
+      return false
+    } finally {
+      setResolving(null)
     }
   }
 
@@ -847,6 +939,8 @@ function AdminCasesContent() {
             cases={stalled}
             onResetHealth={handleResetHealth}
             resetting={resetting}
+            onResolveEscalation={handleResolveEscalation}
+            resolving={resolving}
           />
           <CaseGroup
             title="At Risk"
@@ -854,6 +948,8 @@ function AdminCasesContent() {
             cases={atRisk}
             onResetHealth={handleResetHealth}
             resetting={resetting}
+            onResolveEscalation={handleResolveEscalation}
+            resolving={resolving}
           />
           <CaseGroup
             title="On Track"
@@ -861,6 +957,8 @@ function AdminCasesContent() {
             cases={onTrack}
             onResetHealth={handleResetHealth}
             resetting={resetting}
+            onResolveEscalation={handleResolveEscalation}
+            resolving={resolving}
           />
         </>
       )}

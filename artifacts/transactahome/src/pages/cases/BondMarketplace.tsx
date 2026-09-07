@@ -541,7 +541,9 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
           </p>
           <p className="text-xs text-muted-foreground">
             {app.originationMode === "app_led"
-              ? "TransactaHome submits, tracks, and compares lender outcomes for you."
+              ? app.escalationStatus === "resolved"
+                ? "Human assistance has ended. TransactaHome is managing this application again."
+                : "TransactaHome submits, tracks, and compares lender outcomes for you."
               : app.escalationStatus === "assigned"
                 ? "A human bond originator has been assigned to this escalated application."
                 : "This application needs human assistance. Invite a bond originator from the Parties panel."}

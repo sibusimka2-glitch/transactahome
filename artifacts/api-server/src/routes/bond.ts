@@ -658,6 +658,101 @@ router.post("/cases/:caseId/bond/escalate", requireAuth, async (req: AuthRequest
   res.json({ applicationId: application.id, originationMode: "human_assisted", escalationStatus: nextStatus, complexityReasons: mergedReasons });
 });
 
+router.post("/cases/:caseId/bond/resolve-escalation", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = req.params.caseId as string;
+  if (req.userRole !== "admin") {
+    res.status(403).json({ error: "Only an admin can resolve human bond assistance" }); return;
+  }
+  const note = typeof req.body?.note === "string" ? req.body.note.trim() : "";
+  if (!note) {
+    res.status(400).json({ error: "A resolution note is required" }); return;
+  }
+  if (note.length > 2000) {
+    res.status(400).json({ error: "Resolution note must be 2000 characters or fewer" }); return;
+  }
+
+  const result = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${caseId}, 0))`);
+    const caseRows = qrows(await tx.execute(sql`SELECT status FROM cases WHERE id = ${caseId} FOR UPDATE`));
+    if (!caseRows[0]) return { error: "not_found" as const };
+    if (caseRows[0].status !== "active") return { error: "inactive_case" as const };
+
+    const applications = qrows(await tx.execute(sql`
+      SELECT id, origination_mode, escalation_status
+      FROM bond_applications
+      WHERE case_id = ${caseId}
+      ORDER BY created_at DESC
+      LIMIT 1
+      FOR UPDATE
+    `));
+    const application = applications[0];
+    if (!application) return { error: "no_application" as const };
+    if (application.origination_mode !== "human_assisted"
+      || !["requested", "assigned"].includes(application.escalation_status)) {
+      return { error: "not_escalated" as const };
+    }
+
+    await tx.update(bondApplicationsTable).set({
+      originationMode: "app_led",
+      escalationStatus: "resolved",
+      updatedAt: new Date(),
+    }).where(eq(bondApplicationsTable.id, application.id));
+
+    const removedParties = await tx.update(casePartiesTable).set({ status: "removed" }).where(and(
+      eq(casePartiesTable.caseId, caseId),
+      eq(casePartiesTable.role, "bond_originator"),
+      sql`${casePartiesTable.status} IN ('invited', 'accepted', 'active')`,
+    )).returning({ id: casePartiesTable.id });
+
+    const cancelledTasks = await tx.update(caseTasksTable).set({
+      status: "cancelled",
+      notes: note,
+      updatedAt: new Date(),
+    }).where(and(
+      eq(caseTasksTable.caseId, caseId),
+      eq(caseTasksTable.lane, "bond_originator"),
+      sql`${caseTasksTable.status} IN ('pending', 'in_progress', 'waiting', 'blocked')`,
+    )).returning({ id: caseTasksTable.id });
+
+    await tx.insert(auditEventsTable).values({
+      caseId,
+      eventType: "bond_origination_resolved",
+      description: `Human bond assistance resolved: ${note}`,
+      milestone: false,
+      stage: "bond_application",
+      createdBy: req.userId!,
+      metadata: {
+        applicationId: application.id,
+        resolutionNote: note,
+        originatorAccessClosed: removedParties.length,
+        exceptionalTasksClosed: cancelledTasks.length,
+      },
+    });
+
+    return {
+      applicationId: application.id,
+      originatorAccessClosed: removedParties.length,
+      exceptionalTasksClosed: cancelledTasks.length,
+    };
+  });
+
+  if ("error" in result) {
+    const status = result.error === "not_found" || result.error === "no_application" ? 404 : 409;
+    const message = result.error === "not_found" ? "Case not found"
+      : result.error === "no_application" ? "No bond application exists for this case"
+      : result.error === "inactive_case" ? "Human assistance can only be resolved for an active case"
+      : "This bond application does not have an active human-assistance escalation";
+    res.status(status).json({ error: message }); return;
+  }
+
+  res.json({
+    ...result,
+    originationMode: "app_led",
+    escalationStatus: "resolved",
+    message: "Human assistance resolved. TransactaHome has resumed app-led processing.",
+  });
+});
+
 // ─── GET /cases/:caseId/bond/messages/:lenderCode — message thread per lender ─
 // Messages are stored as audit events with eventType = 'bond_message_<lenderCode>'
 
