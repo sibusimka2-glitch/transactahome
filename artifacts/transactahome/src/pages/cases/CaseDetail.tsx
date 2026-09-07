@@ -1434,9 +1434,20 @@ function BondStatusCard({ caseId, stage, myRole, currentStatus, onDone }: { case
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 function CaseDetailContent() {
+  const [location] = useLocation()
+  const requestedTab = new URLSearchParams(location.split("?")[1] ?? "").get("tab")
+  const validTabs = ["offer", "tasks", "bond", "clearances", "timeline", "documents"]
+  const initialTab = validTabs.includes(requestedTab ?? "")
+    ? requestedTab!
+    : "offer"
+  const [activeTab, setActiveTab] = useState(initialTab)
   const { id: caseId } = useParams<{ id: string }>()
   const { user, isAuthenticated } = useAuth()
   const queryClient = useQueryClient()
+
+  useEffect(() => {
+    if (requestedTab && validTabs.includes(requestedTab)) setActiveTab(requestedTab)
+  }, [requestedTab])
   const { toast } = useToast()
 
   const { data: txCase, isLoading, refetch } = useGetCase(caseId ?? "", {
@@ -1656,7 +1667,7 @@ function CaseDetailContent() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Main */}
         <div className="lg:col-span-2">
-          <Tabs defaultValue="offer">
+          <Tabs value={activeTab} onValueChange={setActiveTab}>
             <TabsList className="w-full justify-start mb-4 h-auto flex-wrap gap-1">
               <TabsTrigger value="offer">Offer</TabsTrigger>
               <TabsTrigger value="tasks">Tasks</TabsTrigger>

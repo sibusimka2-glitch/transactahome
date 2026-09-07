@@ -3,8 +3,9 @@ import {
   bondApplicationsTable,
   caseDocumentsTable,
   db,
+  notificationsTable,
 } from "@workspace/db";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 
 export interface BondDocumentRequirement {
   key: string;
@@ -18,6 +19,20 @@ export interface BondDocumentAssessment {
   requirements: Array<BondDocumentRequirement & { satisfied: boolean }>;
   missing: string[];
   exceptional: string[];
+}
+
+export interface BondDocumentAssessmentChange {
+  cleared: string[];
+  newProblems: string[];
+}
+
+export interface BondDocumentNotification {
+  userId: string;
+  type: "milestone" | "alert";
+  title: string;
+  message: string;
+  caseId: string;
+  actionUrl: string;
 }
 
 export const BOND_DOCUMENT_POLICY_VERSION = "2026-09";
@@ -70,65 +85,133 @@ export function assessBondDocuments(
   };
 }
 
-export async function recheckBondApplicationDocuments(caseId: string, createdBy: string) {
-  const [application] = await db
-    .select()
-    .from(bondApplicationsTable)
-    .where(eq(bondApplicationsTable.caseId, caseId))
-    .orderBy(desc(bondApplicationsTable.createdAt))
-    .limit(1);
-  if (!application) return null;
+export function compareBondDocumentAssessments(
+  prior: BondDocumentAssessment,
+  next: BondDocumentAssessment,
+): BondDocumentAssessmentChange {
+  const priorProblems = new Set([
+    ...prior.missing.map(key => `missing:${key}`),
+    ...prior.exceptional.map(key => `exceptional:${key}`),
+  ]);
+  const nextProblems = new Set([
+    ...next.missing.map(key => `missing:${key}`),
+    ...next.exceptional.map(key => `exceptional:${key}`),
+  ]);
 
-  const documents = await db
-    .select({ documentType: caseDocumentsTable.documentType })
-    .from(caseDocumentsTable)
-    .where(eq(caseDocumentsTable.caseId, caseId));
-  const assessment = assessBondDocuments(documents.map(document => document.documentType), application.employmentType);
-  const priorAssessment = application.documentAssessment as BondDocumentAssessment | null;
-  const priorSignature = JSON.stringify({
-    missing: priorAssessment?.missing ?? [],
-    exceptional: priorAssessment?.exceptional ?? [],
-  });
-  const nextSignature = JSON.stringify({ missing: assessment.missing, exceptional: assessment.exceptional });
-  const documentReasons = [
-    ...(assessment.missing.length ? ["missing_documents"] : []),
-    ...(assessment.exceptional.length ? ["exceptional_documents"] : []),
-  ];
-  const existingReasons = application.complexityReasons ?? [];
-  const nonDocumentReasons = existingReasons.filter(reason => reason !== "missing_documents" && reason !== "exceptional_documents");
-  const complexityReasons = [...new Set([...nonDocumentReasons, ...documentReasons])];
-  const requiresAssistance = complexityReasons.length > 0;
+  return {
+    cleared: [...priorProblems].filter(problem => !nextProblems.has(problem)).sort(),
+    newProblems: [...nextProblems].filter(problem => !priorProblems.has(problem)).sort(),
+  };
+}
 
-  await db.update(bondApplicationsTable).set({
-    documentAssessment: assessment,
-    complexityReasons,
-    originationMode: requiresAssistance
-      ? "human_assisted"
-      : nonDocumentReasons.length === 0 ? "app_led" : application.originationMode,
-    escalationStatus: requiresAssistance && application.escalationStatus === "not_escalated"
-      ? "requested"
-      : application.escalationStatus,
-    escalationInitiatedBy: requiresAssistance ? application.escalationInitiatedBy ?? createdBy : application.escalationInitiatedBy,
-    escalatedAt: requiresAssistance ? application.escalatedAt ?? new Date() : application.escalatedAt,
-    updatedAt: new Date(),
-  }).where(and(
-    eq(bondApplicationsTable.id, application.id),
-    eq(bondApplicationsTable.caseId, caseId),
-  ));
+function describeProblem(problem: string, assessment: BondDocumentAssessment): string {
+  const [kind, key] = problem.split(":", 2);
+  if (kind === "missing") {
+    return assessment.requirements.find(requirement => requirement.key === key)?.label ?? key.replace(/_/g, " ");
+  }
+  return key.replace(/^exceptional_?/, "").replace(/_/g, " ") || "exceptional document";
+}
 
-  if (priorSignature !== nextSignature) {
-    await db.insert(auditEventsTable).values({
+export function getBondDocumentChangeNotifications(
+  caseId: string,
+  buyerId: string,
+  prior: BondDocumentAssessment,
+  next: BondDocumentAssessment,
+  change = compareBondDocumentAssessments(prior, next),
+): BondDocumentNotification[] {
+  const actionUrl = `/cases/${caseId}?tab=bond`;
+  const notifications: BondDocumentNotification[] = [];
+  if (change.cleared.length) {
+    const labels = change.cleared.map(problem => describeProblem(problem, prior));
+    notifications.push({
+      userId: buyerId,
+      type: "milestone",
+      title: "Bond document requirement cleared",
+      message: `${labels.join(", ")} ${labels.length === 1 ? "is" : "are"} now cleared. Review your updated bond document checklist.`,
       caseId,
-      eventType: "bond_document_check",
-      description: assessment.missing.length || assessment.exceptional.length
-        ? `Bond document check found ${assessment.missing.length} missing and ${assessment.exceptional.length} exceptional document item(s).`
-        : "Bond document check passed with all required documents present.",
-      milestone: false,
-      stage: "bond_application",
-      createdBy,
-      metadata: { applicationId: application.id, assessment },
+      actionUrl,
     });
   }
+  if (change.newProblems.length) {
+    const labels = change.newProblems.map(problem => describeProblem(problem, next));
+    notifications.push({
+      userId: buyerId,
+      type: "alert",
+      title: "Bond document checklist needs attention",
+      message: `${labels.join(", ")} ${labels.length === 1 ? "needs" : "need"} attention. Review your updated bond document checklist.`,
+      caseId,
+      actionUrl,
+    });
+  }
+  return notifications;
+}
 
-  return assessment;
+export async function recheckBondApplicationDocuments(caseId: string, createdBy: string) {
+  return db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"bond-document-check:" + caseId}, 0))`);
+
+    const [application] = await tx
+      .select()
+      .from(bondApplicationsTable)
+      .where(eq(bondApplicationsTable.caseId, caseId))
+      .orderBy(desc(bondApplicationsTable.createdAt))
+      .limit(1);
+    if (!application) return null;
+
+    const documents = await tx
+      .select({ documentType: caseDocumentsTable.documentType })
+      .from(caseDocumentsTable)
+      .where(eq(caseDocumentsTable.caseId, caseId));
+    const assessment = assessBondDocuments(documents.map(document => document.documentType), application.employmentType);
+    const priorAssessment = application.documentAssessment as BondDocumentAssessment | null;
+    const change = priorAssessment
+      ? compareBondDocumentAssessments(priorAssessment, assessment)
+      : { cleared: [], newProblems: [] };
+    const changed = change.cleared.length > 0 || change.newProblems.length > 0;
+    const documentReasons = [
+      ...(assessment.missing.length ? ["missing_documents"] : []),
+      ...(assessment.exceptional.length ? ["exceptional_documents"] : []),
+    ];
+    const existingReasons = application.complexityReasons ?? [];
+    const nonDocumentReasons = existingReasons.filter(reason => reason !== "missing_documents" && reason !== "exceptional_documents");
+    const complexityReasons = [...new Set([...nonDocumentReasons, ...documentReasons])];
+    const requiresAssistance = complexityReasons.length > 0;
+
+    await tx.update(bondApplicationsTable).set({
+      documentAssessment: assessment,
+      complexityReasons,
+      originationMode: requiresAssistance
+        ? "human_assisted"
+        : nonDocumentReasons.length === 0 ? "app_led" : application.originationMode,
+      escalationStatus: requiresAssistance && application.escalationStatus === "not_escalated"
+        ? "requested"
+        : application.escalationStatus,
+      escalationInitiatedBy: requiresAssistance ? application.escalationInitiatedBy ?? createdBy : application.escalationInitiatedBy,
+      escalatedAt: requiresAssistance ? application.escalatedAt ?? new Date() : application.escalatedAt,
+      updatedAt: new Date(),
+    }).where(and(
+      eq(bondApplicationsTable.id, application.id),
+      eq(bondApplicationsTable.caseId, caseId),
+    ));
+
+    if (changed) {
+      await tx.insert(auditEventsTable).values({
+        caseId,
+        eventType: "bond_document_check",
+        description: assessment.missing.length || assessment.exceptional.length
+          ? `Bond document check found ${assessment.missing.length} missing and ${assessment.exceptional.length} exceptional document item(s).`
+          : "Bond document check passed with all required documents present.",
+        milestone: false,
+        stage: "bond_application",
+        createdBy,
+        metadata: { applicationId: application.id, assessment, change },
+      });
+
+      const notifications: Array<typeof notificationsTable.$inferInsert> =
+        getBondDocumentChangeNotifications(caseId, application.buyerId, priorAssessment, assessment, change);
+      await tx.insert(notificationsTable).values(notifications);
+    }
+
+    return assessment;
+  });
 }
