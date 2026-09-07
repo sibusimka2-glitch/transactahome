@@ -136,7 +136,55 @@ async function seedCaseWithoutBondApplication() {
     status: "active",
   });
 
-  return { caseId: txCase.id, token };
+  return { buyerId: buyer.id, caseId: txCase.id, token };
+}
+
+async function seedCaseWithDeclinedBondApplication() {
+  const seeded = await seedCaseWithoutBondApplication();
+  const applicationId = `bond-lock-declined-${crypto.randomUUID()}`;
+
+  await db.insert(bondApplicationsTable).values({
+    id: applicationId,
+    caseId: seeded.caseId,
+    buyerId: seeded.buyerId,
+    loanAmount: 800_000_00,
+    depositAmount: 100_000_00,
+    propertyValue: 900_000_00,
+    incomeMonthly: 75_000_00,
+    expensesMonthly: 20_000_00,
+    employmentType: "employed",
+    employmentDurationMonths: 24,
+    termMonths: 240,
+    status: "declined",
+  });
+
+  const priorOffers = await db
+    .insert(lenderOffersTable)
+    .values([
+      {
+        applicationId,
+        caseId: seeded.caseId,
+        lenderCode: "PRIOR_A",
+        lenderName: "Prior Lender A",
+        status: "declined",
+        declineReason: "Prior test decline A",
+      },
+      {
+        applicationId,
+        caseId: seeded.caseId,
+        lenderCode: "PRIOR_B",
+        lenderName: "Prior Lender B",
+        status: "declined",
+        declineReason: "Prior test decline B",
+      },
+    ])
+    .returning({ id: lenderOffersTable.id });
+
+  return {
+    ...seeded,
+    declinedApplicationId: applicationId,
+    priorOfferIds: priorOffers.map(offer => offer.id),
+  };
 }
 
 async function waitForOffers(applicationId: string, expectedCount: number) {
@@ -235,5 +283,101 @@ describe("POST /api/bond/apply submission lock", () => {
     expect(new Set(lenderOffers.map(offer => offer.lenderCode))).toEqual(
       new Set(providers.map(provider => provider.code)),
     );
+  });
+
+  it("accepts exactly one of two concurrent retries and preserves the declined round", async () => {
+    const {
+      caseId,
+      token,
+      declinedApplicationId,
+      priorOfferIds,
+    } = await seedCaseWithDeclinedBondApplication();
+
+    const providers: LenderProvider[] = [
+      {
+        code: "RETRY_A",
+        name: "Retry Test Lender A",
+        evaluate: async () => ({
+          lenderCode: "RETRY_A",
+          lenderName: "Retry Test Lender A",
+          status: "approved_in_principle",
+          approvedAmount: 810_000_00,
+          interestRate: 10.25,
+          termMonths: 240,
+          monthlyPayment: 79_000_00,
+          delayMs: 0,
+        }),
+      },
+      {
+        code: "RETRY_B",
+        name: "Retry Test Lender B",
+        evaluate: async () => ({
+          lenderCode: "RETRY_B",
+          lenderName: "Retry Test Lender B",
+          status: "declined",
+          declineReason: "Retry test decline",
+          delayMs: 0,
+        }),
+      },
+    ];
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...providers);
+
+    const payload = {
+      caseId,
+      loanAmount: 810_000_00,
+      depositAmount: 90_000_00,
+      propertyValue: 900_000_00,
+      incomeMonthly: 80_000_00,
+      expensesMonthly: 20_000_00,
+      employmentType: "employed",
+      employmentDurationMonths: 36,
+      termMonths: 240,
+    };
+
+    const responses = await Promise.all([
+      supertest(app)
+        .post("/api/bond/apply")
+        .set("Authorization", `Bearer ${token}`)
+        .send(payload),
+      supertest(app)
+        .post("/api/bond/apply")
+        .set("Authorization", `Bearer ${token}`)
+        .send(payload),
+    ]);
+
+    expect(responses.map(response => response.status).sort()).toEqual([202, 409]);
+
+    const accepted = responses.find(response => response.status === 202)!;
+    const conflict = responses.find(response => response.status === 409)!;
+    expect(conflict.body.applicationId).toBe(accepted.body.applicationId);
+    expect(accepted.body.applicationId).not.toBe(declinedApplicationId);
+
+    const applications = await db
+      .select()
+      .from(bondApplicationsTable)
+      .where(eq(bondApplicationsTable.caseId, caseId));
+    expect(applications).toHaveLength(2);
+    expect(applications).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: declinedApplicationId,
+        status: "declined",
+      }),
+      expect.objectContaining({
+        id: accepted.body.applicationId,
+      }),
+    ]));
+
+    const retryOffers = await waitForOffers(accepted.body.applicationId, providers.length);
+    expect(retryOffers).toHaveLength(providers.length);
+    expect(new Set(retryOffers.map(offer => offer.lenderCode))).toEqual(
+      new Set(providers.map(provider => provider.code)),
+    );
+
+    const priorOffers = await db
+      .select()
+      .from(lenderOffersTable)
+      .where(eq(lenderOffersTable.applicationId, declinedApplicationId));
+    expect(priorOffers).toHaveLength(priorOfferIds.length);
+    expect(new Set(priorOffers.map(offer => offer.id))).toEqual(new Set(priorOfferIds));
   });
 });
