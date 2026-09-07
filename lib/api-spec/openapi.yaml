@@ -2224,7 +2224,7 @@ components:
 
     CaseTask:
       type: object
-      required: [id, caseId, title, assignedRole, status, lane, blockedBy, createdAt]
+      required: [id, caseId, title, assignedRole, assignedUserId, status, lane, blockedBy, createdAt]
       properties:
         id:
           type: string
@@ -2236,6 +2236,8 @@ components:
           type: ["string", "null"]
         assignedRole:
           type: string
+        assignedUserId:
+          type: ["string", "null"]
         status:
           type: string
           enum: [pending, in_progress, waiting, completed, blocked, cancelled]

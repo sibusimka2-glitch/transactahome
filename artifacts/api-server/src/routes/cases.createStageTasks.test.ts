@@ -493,6 +493,26 @@ describe("createStageTasks", () => {
       .where(eq(caseTasksTable.id, createdTask.id));
     expect(reassignedTask.assignedUserId).toBe(replacementId);
 
+    await db.insert(sessionsTable).values({
+      userId: sellerId,
+      token,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+
+    const taskListResponse = await supertest(app)
+      .get(`/api/cases/${caseId}/tasks`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(taskListResponse.body.find((task: { id: string }) => task.id === createdTask.id))
+      .toMatchObject({ assignedUserId: replacementId });
+
+    const caseDetailResponse = await supertest(app)
+      .get(`/api/cases/${caseId}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(caseDetailResponse.body.tasks.find((task: { id: string }) => task.id === createdTask.id))
+      .toMatchObject({ assignedUserId: replacementId });
+
     const replacementNotifications = await db.select().from(notificationsTable).where(and(
       eq(notificationsTable.userId, replacementId),
       eq(notificationsTable.caseId, caseId),

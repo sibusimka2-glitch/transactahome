@@ -117,6 +117,7 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
     title: t.title,
     description: t.description ?? null,
     assignedRole: t.assignedRole,
+    assignedUserId: t.assignedUserId ?? null,
     status: t.status,
     lane: t.lane,
     notes: t.notes ?? null,

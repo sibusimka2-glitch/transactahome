@@ -16,6 +16,8 @@ export interface CaseTask {
   /** @nullable */
   description?: string | null;
   assignedRole: string;
+  /** @nullable */
+  assignedUserId: string | null;
   status: CaseTaskStatus;
   lane: CaseTaskLane;
   /** @nullable */
