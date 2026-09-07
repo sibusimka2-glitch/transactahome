@@ -1022,18 +1022,27 @@ router.post("/cases/:caseId/regress-stage", requireAuth, async (req: AuthRequest
   // Regress the stage
   await db.update(casesTable).set({ stage: previousStage as any }).where(eq(casesTable.id, caseId));
 
-  // Reopen only tasks that belong to the affected stages (lodgement + compliance_clearances templates)
-  // We identify them by matching task titles from the relevant STAGE_TASKS templates.
-  const affectedTitles = [
-    ...(STAGE_TASKS[currentStage] ?? []).map(t => t.title),
-    ...(STAGE_TASKS[previousStage] ?? []).map(t => t.title),
-  ];
-  if (affectedTitles.length > 0) {
+  // Tasks from the stage being left are no longer actionable. Cancel them so
+  // professionals do not continue to see stale work after the regression.
+  const regressedStageTitles = (STAGE_TASKS[currentStage] ?? []).map(t => t.title);
+  if (regressedStageTitles.length > 0) {
+    await db.update(caseTasksTable)
+      .set({ status: "cancelled", completedAt: null })
+      .where(and(
+        eq(caseTasksTable.caseId, caseId),
+        inArray(caseTasksTable.title, regressedStageTitles),
+        ne(caseTasksTable.status, "cancelled")
+      ));
+  }
+
+  // Reopen only work belonging to the destination stage.
+  const destinationStageTitles = (STAGE_TASKS[previousStage] ?? []).map(t => t.title);
+  if (destinationStageTitles.length > 0) {
     await db.update(caseTasksTable)
       .set({ status: "pending", completedAt: null })
       .where(and(
         eq(caseTasksTable.caseId, caseId),
-        inArray(caseTasksTable.title, affectedTitles),
+        inArray(caseTasksTable.title, destinationStageTitles),
         ne(caseTasksTable.status, "cancelled")
       ));
   }
@@ -1067,7 +1076,7 @@ router.post("/cases/:caseId/regress-stage", requireAuth, async (req: AuthRequest
     previousStage: currentStage,
     stage: previousStage,
     rejectionNote: note,
-    message: `Case regressed to ${previousStage.replace(/_/g, " ")}. All affected tasks have been reopened.`,
+    message: `Case regressed to ${previousStage.replace(/_/g, " ")}. Tasks from the previous stage were cancelled and destination-stage tasks were reopened.`,
   });
 });
 

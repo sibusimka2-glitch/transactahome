@@ -464,16 +464,61 @@ async function runPathA() {
   check("Stage = lodgement", prog5.data?.stage === "lodgement", `got ${prog5.data?.stage}`);
   const lodgeTasks = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
   check("Lodgement tasks present", lodgeTasks.data?.some(t => t.title?.toLowerCase().includes("lodg")));
+  const attorneyLodgementTasks = (lodgeTasks.data ?? []).filter(
+    t => t.lane === "transfer_attorney"
+      && t.title?.toLowerCase().includes("lodg")
+      && ["pending", "in_progress"].includes(t.status),
+  );
+  check("Transfer attorney has active lodgement tasks before regression",
+    attorneyLodgementTasks.length > 0,
+    `tasks: ${(lodgeTasks.data ?? []).map(t => `${t.title}(${t.lane},${t.status})`).join(" | ")}`);
 
   // Step 23: Deeds rejection regression — requires transfer_attorney role
   // Mokoena was invited as transfer_attorney and accepted (status=active after invite since user exists)
   console.log("\n📋 Step 23: Deeds rejection — regress lodgement (as transfer attorney)…");
+  const attorneyNotificationsBeforeRegression = await api("GET", "/api/notifications", null, ATTY_TOKEN);
+  check("Attorney notifications load before regression",
+    attorneyNotificationsBeforeRegression.status === 200,
+    JSON.stringify(attorneyNotificationsBeforeRegression.data));
+  const beforeNotifications = Array.isArray(attorneyNotificationsBeforeRegression.data)
+    ? attorneyNotificationsBeforeRegression.data
+    : [];
+  const taskNotificationsBeforeRegression = beforeNotifications.filter(
+    n => n.caseId === caseId && n.type === "task_assigned",
+  );
   const regressRes = await api("POST", `/api/cases/${caseId}/regress-stage`, {
     reason: "Deeds office rejection — missing bond documents",
   }, ATTY_TOKEN);
   check("Regress lodgement 200", regressRes.status === 200, JSON.stringify(regressRes.data));
   check("Stage = compliance_clearances after regress",
     regressRes.data?.stage === "compliance_clearances", `got ${regressRes.data?.stage}`);
+  const tasksAfterRegression = await api("GET", `/api/cases/${caseId}/tasks`, null, ATTY_TOKEN);
+  check("Attorney tasks load after regression", tasksAfterRegression.status === 200,
+    JSON.stringify(tasksAfterRegression.data));
+  const regressedLodgementTasks = (tasksAfterRegression.data ?? []).filter(
+    t => attorneyLodgementTasks.some(before => before.id === t.id),
+  );
+  check("Regressed lodgement tasks are cancelled",
+    regressedLodgementTasks.length === attorneyLodgementTasks.length
+      && regressedLodgementTasks.every(t => t.status === "cancelled"),
+    `tasks: ${regressedLodgementTasks.map(t => `${t.title}(${t.status})`).join(" | ")}`);
+
+  const attorneyNotificationsAfterRegression = await api("GET", "/api/notifications", null, ATTY_TOKEN);
+  check("Attorney notifications load after regression",
+    attorneyNotificationsAfterRegression.status === 200,
+    JSON.stringify(attorneyNotificationsAfterRegression.data));
+  const afterNotifications = Array.isArray(attorneyNotificationsAfterRegression.data)
+    ? attorneyNotificationsAfterRegression.data
+    : [];
+  const taskNotificationsAfterRegression = afterNotifications.filter(
+    n => n.caseId === caseId && n.type === "task_assigned",
+  );
+  check("Regression sends no new task-assigned notifications",
+    taskNotificationsAfterRegression.length === taskNotificationsBeforeRegression.length,
+    `before=${taskNotificationsBeforeRegression.length}, after=${taskNotificationsAfterRegression.length}`);
+  check("Attorney notification count does not increase on regression",
+    afterNotifications.length === beforeNotifications.length,
+    `before=${beforeNotifications.length}, after=${afterNotifications.length}`);
 
   // Step 24: Re-progress lodgement
   console.log("\n📋 Step 24: Re-lodge after fix…");
