@@ -922,6 +922,54 @@ function DocumentsTab({ caseId }: { caseId: string }) {
 
 // ─── Progress stage button ────────────────────────────────────────────────────
 
+type StageToast = ReturnType<typeof useToast>["toast"]
+
+export async function progressCaseStage({
+  caseId,
+  nextStageLabel,
+  onDone,
+  toast,
+  requestInFlight,
+  setLoading,
+  token,
+  fetchImpl = fetch,
+}: {
+  caseId: string
+  nextStageLabel: string
+  onDone: () => void
+  toast: StageToast
+  requestInFlight: { current: boolean }
+  setLoading: (loading: boolean) => void
+  token: string | null
+  fetchImpl?: typeof fetch
+}) {
+  if (requestInFlight.current) return
+  requestInFlight.current = true
+  setLoading(true)
+  try {
+    const res = await fetchImpl(`/api/cases/${caseId}/progress-stage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    })
+    if (res.status === 409) {
+      toast({ title: "Stage was already updated — refreshing…" })
+      onDone()
+      return
+    }
+    if (!res.ok) {
+      const err = await res.json()
+      throw new Error(err.error ?? "Failed")
+    }
+    toast({ title: "Stage advanced", description: `Now at: ${nextStageLabel}` })
+    onDone()
+  } catch (err: any) {
+    toast({ variant: "destructive", title: "Cannot advance stage", description: err.message })
+  } finally {
+    requestInFlight.current = false
+    setLoading(false)
+  }
+}
+
 function ProgressStageButton({ caseId, stage, myRole, onDone }: { caseId: string; stage: string; myRole: string; onDone: () => void }) {
   const { toast } = useToast()
   const [loading, setLoading] = useState(false)
@@ -937,32 +985,15 @@ function ProgressStageButton({ caseId, stage, myRole, onDone }: { caseId: string
   const canAdvance = permittedRoles.includes(myRole) || myRole === "admin"
 
   async function advance() {
-    if (requestInFlight.current) return
-    requestInFlight.current = true
-    setLoading(true)
-    try {
-      const token = localStorage.getItem("transactahome_token")
-      const res = await fetch(`/api/cases/${caseId}/progress-stage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      })
-      if (res.status === 409) {
-        toast({ title: "Stage was already updated — refreshing…" })
-        onDone()
-        return
-      }
-      if (!res.ok) {
-        const err = await res.json()
-        throw new Error(err.error ?? "Failed")
-      }
-      toast({ title: "Stage advanced", description: `Now at: ${nextStage.label}` })
-      onDone()
-    } catch (err: any) {
-      toast({ variant: "destructive", title: "Cannot advance stage", description: err.message })
-    } finally {
-      requestInFlight.current = false
-      setLoading(false)
-    }
+    await progressCaseStage({
+      caseId,
+      nextStageLabel: nextStage.label,
+      onDone,
+      toast,
+      requestInFlight,
+      setLoading,
+      token: localStorage.getItem("transactahome_token"),
+    })
   }
 
   if (!canAdvance) {

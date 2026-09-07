@@ -20,7 +20,51 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: vi.fn() }),
 }))
 
-import { TasksTab } from "./CaseDetail"
+import { progressCaseStage, TasksTab } from "./CaseDetail"
+
+describe("progressCaseStage", () => {
+  it("refreshes after a concurrent stage update and ignores repeated clicks while pending", async () => {
+    let resolveRequest!: (response: Response) => void
+    const fetchImpl = vi.fn(() => new Promise<Response>(resolve => {
+      resolveRequest = resolve
+    }))
+    const toast = vi.fn()
+    const onDone = vi.fn()
+    const setLoading = vi.fn()
+    const requestInFlight = { current: false }
+    const request = {
+      caseId: "case-1",
+      nextStageLabel: "Signed",
+      onDone,
+      toast,
+      requestInFlight,
+      setLoading,
+      token: "test-token",
+      fetchImpl,
+    }
+
+    const firstClick = progressCaseStage(request)
+    const repeatedClick = progressCaseStage(request)
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(fetchImpl).toHaveBeenCalledWith("/api/cases/case-1/progress-stage", expect.objectContaining({
+      method: "POST",
+    }))
+
+    resolveRequest(new Response(null, { status: 409 }))
+    await Promise.all([firstClick, repeatedClick])
+
+    expect(toast).toHaveBeenCalledWith({
+      title: "Stage was already updated — refreshing…",
+    })
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({
+      variant: "destructive",
+    }))
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(setLoading).toHaveBeenNthCalledWith(1, true)
+    expect(setLoading).toHaveBeenLastCalledWith(false)
+  })
+})
 
 describe("TasksTab", () => {
   beforeEach(() => {
