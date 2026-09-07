@@ -1743,10 +1743,36 @@ export const UploadCaseDocumentBody = zod.object({
   "label": zod.string(),
   "documentType": zod.string(),
   "fileKey": zod.string(),
-  "visibleToRoles": zod.string().optional().describe('Comma-separated roles that can see this document')
+  "visibleToRoles": zod.string().optional()
 })
 
 export const UploadCaseDocumentResponse = zod.object({
+  "id": zod.string(),
+  "caseId": zod.string(),
+  "label": zod.string(),
+  "documentType": zod.string(),
+  "url": zod.string().optional().describe('Signed short-lived URL'),
+  "uploadedBy": zod.string(),
+  "uploadedByName": zod.string().nullish(),
+  "visibleToRoles": zod.array(zod.string()).optional(),
+  "createdAt": zod.string()
+})
+
+
+/**
+ * @summary Privately upload and register a document for a bond requirement
+ */
+export const UploadBondRequirementDocumentParams = zod.object({
+  "caseId": zod.coerce.string()
+})
+
+export const UploadBondRequirementDocumentBody = zod.object({
+  "file": zod.instanceof(File),
+  "requirementKey": zod.string(),
+  "documentType": zod.string().describe('Comma-separated roles that can see this document')
+})
+
+export const UploadBondRequirementDocumentResponse = zod.object({
   "id": zod.string(),
   "caseId": zod.string(),
   "label": zod.string(),

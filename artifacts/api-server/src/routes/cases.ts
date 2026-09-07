@@ -1,9 +1,10 @@
 import 
 {
- Router, type IRouter 
+ Router, type IRouter, type NextFunction 
 }
  from "express"
 ;
+import multer from "multer";
 
 import 
 {
@@ -25,7 +26,7 @@ import
 }
  from "../middlewares/auth"
 ;
-import { recheckBondApplicationDocuments } from "../services/bond-document-policy";
+import { getBondDocumentRequirements, recheckBondApplicationDocuments } from "../services/bond-document-policy";
 
 import path from "path"
 ;
@@ -60,6 +61,23 @@ const router: IRouter = Router()
 
 const uploadDir = path.join(process.cwd(), "uploads")
 ;
+const privateCaseDocumentDir = path.join(process.env.PRIVATE_OBJECT_DIR ?? process.cwd(), "case-documents");
+fs.mkdirSync(privateCaseDocumentDir, { recursive: true });
+const privateCaseDocumentUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, privateCaseDocumentDir),
+    filename: (_req, file, callback) => callback(null, `${crypto.randomUUID()}${path.extname(file.originalname)}`),
+  }),
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (_req, file, callback) => {
+    const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+    if (allowed.includes(file.mimetype)) {
+      callback(null, true);
+    } else {
+      callback(new Error("File type not allowed"));
+    }
+  },
+});
 
 function qrows(result: any): any[] 
 {
@@ -994,11 +1012,13 @@ router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: 
   // Serve the file from the upload directory
   const fileKey = doc.storageKey
 ;
-
-  const safeName = path.basename(fileKey)
+  const privatePrefix = "case-documents/";
+  const isPrivateCaseDocument = fileKey.startsWith(privatePrefix);
+  const storedName = isPrivateCaseDocument ? fileKey.slice(privatePrefix.length) : fileKey;
+  const safeName = path.basename(storedName)
 ;
 
-  if (safeName !== fileKey || fileKey.includes("..")) 
+  if (safeName !== storedName || storedName.includes("..")) 
 {
  res.status(400).json(
 {
@@ -1012,7 +1032,7 @@ router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: 
 }
 
 
-  const filePath = path.join(uploadDir, safeName)
+  const filePath = path.join(isPrivateCaseDocument ? privateCaseDocumentDir : uploadDir, safeName)
 ;
 
   if (!fs.existsSync(filePath)) 
@@ -1041,6 +1061,88 @@ router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: 
 
 
 // ─── POST /cases/:caseId/documents ────────────────────────────────────────────
+
+router.post(
+  "/cases/:caseId/documents/upload",
+  requireAuth,
+  async (req: AuthRequest, res, next: NextFunction): Promise<void> => {
+    const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+    const [party] = await db.select().from(casePartiesTable).where(and(
+      eq(casePartiesTable.caseId, caseId),
+      eq(casePartiesTable.userId, req.userId!),
+      eq(casePartiesTable.status, "active"),
+    ));
+    if (!party && req.userRole !== "admin") {
+      res.status(403).json({ error: "Access denied" });
+      return;
+    }
+    next();
+  },
+  privateCaseDocumentUpload.single("file"),
+  async (req: AuthRequest, res, next: NextFunction): Promise<void> => {
+    const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+    if (!req.file) {
+      res.status(400).json({ error: "No file provided" });
+      return;
+    }
+
+    try {
+      const requirementKey = typeof req.body.requirementKey === "string" ? req.body.requirementKey : "";
+      const documentType = typeof req.body.documentType === "string" ? req.body.documentType : "";
+      const [application] = await db.select().from(bondApplicationsTable)
+        .where(eq(bondApplicationsTable.caseId, caseId))
+        .orderBy(desc(bondApplicationsTable.createdAt))
+        .limit(1);
+      const requirement = application
+        ? getBondDocumentRequirements(application.employmentType).find(item => item.key === requirementKey)
+        : null;
+
+      if (!requirement || !requirement.acceptedTypes.includes(documentType)) {
+        await fs.promises.unlink(req.file.path).catch(() => undefined);
+        res.status(400).json({ error: "Choose a document type accepted for this bond requirement" });
+        return;
+      }
+
+      const storageKey = `case-documents/${req.file.filename}`;
+      const [doc] = await db.insert(caseDocumentsTable).values({
+        caseId,
+        label: requirement.label,
+        documentType,
+        storageKey,
+        url: `/api/cases/${caseId}/documents/PLACEHOLDER/download`,
+        uploadedBy: req.userId!,
+        visibleToRoles: ["seller", "buyer", "transfer_attorney", "bond_attorney", "admin"],
+      }).returning();
+      const [updated] = await db.update(caseDocumentsTable)
+        .set({ url: `/api/cases/${caseId}/documents/${doc.id}/download` })
+        .where(eq(caseDocumentsTable.id, doc.id))
+        .returning();
+
+      await db.insert(auditEventsTable).values({
+        caseId,
+        eventType: "document_uploaded",
+        description: `Document uploaded: ${requirement.label} (${documentType})`,
+        milestone: false,
+        createdBy: req.userId!,
+      });
+      await recheckBondApplicationDocuments(caseId, req.userId!);
+
+      res.status(201).json({
+        id: updated.id,
+        caseId: updated.caseId,
+        label: updated.label,
+        documentType: updated.documentType,
+        url: updated.url,
+        uploadedBy: updated.uploadedBy,
+        visibleToRoles: updated.visibleToRoles ?? [],
+        createdAt: updated.createdAt.toISOString(),
+      });
+    } catch (error) {
+      await fs.promises.unlink(req.file.path).catch(() => undefined);
+      next(error);
+    }
+  },
+);
 
 router.post("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, res): Promise<void> => 
 {

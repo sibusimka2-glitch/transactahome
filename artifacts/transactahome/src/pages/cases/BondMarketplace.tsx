@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
-import { Loader2, CheckCircle2, XCircle, Clock, TrendingDown, Award, Building2, ChevronDown, Info, RotateCcw, FileWarning } from "lucide-react"
+import { Loader2, CheckCircle2, XCircle, Clock, TrendingDown, Award, Building2, ChevronDown, Info, RotateCcw, FileWarning, Upload } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 const LENDER_LOGOS: Record<string, string> = {
@@ -99,6 +99,8 @@ interface ApplicationState {
     exceptional: string[]
   } | null
 }
+
+type BondDocumentRequirement = NonNullable<ApplicationState["documentAssessment"]>["requirements"][number]
 
 export interface BondData {
   application: ApplicationState | null
@@ -341,6 +343,10 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
   const [accepting, setAccepting] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [requestingHelp, setRequestingHelp] = useState(false)
+  const [uploadRequirement, setUploadRequirement] = useState<BondDocumentRequirement | null>(null)
+  const [uploadDocumentType, setUploadDocumentType] = useState("")
+  const [uploadDocumentFile, setUploadDocumentFile] = useState<File | null>(null)
+  const [uploadingDocument, setUploadingDocument] = useState(false)
 
   // Form state
   const [loanAmount, setLoanAmount] = useState("")
@@ -497,6 +503,56 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
     } finally { setRequestingHelp(false) }
   }
 
+  function openDocumentUpload(requirement: BondDocumentRequirement) {
+    setUploadRequirement(requirement)
+    setUploadDocumentType(requirement.acceptedTypes[0] ?? "")
+    setUploadDocumentFile(null)
+  }
+
+  function closeDocumentUpload() {
+    if (uploadingDocument) return
+    setUploadRequirement(null)
+    setUploadDocumentType("")
+    setUploadDocumentFile(null)
+  }
+
+  async function uploadMissingDocument() {
+    if (!uploadRequirement || !uploadDocumentType || !uploadDocumentFile) return
+    setUploadingDocument(true)
+    try {
+      const form = new FormData()
+      form.append("file", uploadDocumentFile)
+      form.append("requirementKey", uploadRequirement.key)
+      form.append("documentType", uploadDocumentType)
+      const token = localStorage.getItem("transactahome_token")
+      const response = await fetch(`/api/cases/${caseId}/documents/upload`, {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      })
+      const data = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(data?.error ?? "Could not save the document")
+
+      setUploadRequirement(null)
+      setUploadDocumentType("")
+      setUploadDocumentFile(null)
+      await fetchBondData()
+      onRefresh()
+      toast({
+        title: "Document uploaded",
+        description: `${uploadRequirement.label} has been added and the checklist is up to date.`,
+      })
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Upload failed",
+        description: error instanceof Error ? error.message : "Please try again.",
+      })
+    } finally {
+      setUploadingDocument(false)
+    }
+  }
+
   if (loading) {
     return <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
   }
@@ -575,9 +631,23 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
                 <p className="text-xs text-amber-800">You can continue comparing lenders, but resolving these items now can prevent processing delays.</p>
               </div>
               {app.documentAssessment.missing.length > 0 && (
-                <ul className="list-disc pl-4 text-xs">
+                <ul className="space-y-2 text-xs">
                   {app.documentAssessment.requirements.filter(item => !item.satisfied).map(item => (
-                    <li key={item.key}>Upload {item.label.toLowerCase()}</li>
+                    <li key={item.key} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-white/60 px-3 py-2">
+                      <span>Upload {item.label.toLowerCase()}</span>
+                      {isBuyer && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 border-amber-300 bg-white text-amber-950 hover:bg-amber-100"
+                          onClick={() => openDocumentUpload(item)}
+                        >
+                          <Upload className="mr-1.5 h-3.5 w-3.5" />
+                          Upload
+                        </Button>
+                      )}
+                    </li>
                   ))}
                 </ul>
               )}
@@ -588,6 +658,66 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
           </div>
         </div>
       )}
+      <Dialog open={uploadRequirement !== null} onOpenChange={open => { if (!open) closeDocumentUpload() }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Upload {uploadRequirement?.label.toLowerCase()}</DialogTitle>
+          </DialogHeader>
+          {uploadRequirement && (
+            <div className="space-y-4 py-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="bond-document-type">Document type</Label>
+                <Select value={uploadDocumentType} onValueChange={setUploadDocumentType}>
+                  <SelectTrigger id="bond-document-type">
+                    <SelectValue placeholder="Choose a document type" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {uploadRequirement.acceptedTypes.map(type => (
+                      <SelectItem key={type} value={type}>{statusLabel(type)}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">These choices are accepted for this checklist item.</p>
+              </div>
+              <Label
+                htmlFor={`bond-document-file-${uploadRequirement.key}`}
+                className={cn(
+                  "flex h-28 cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed transition-colors",
+                  uploadDocumentFile ? "border-primary bg-primary/5" : "border-muted-foreground/30 hover:border-primary/50",
+                )}
+              >
+                {uploadDocumentFile ? (
+                  <>
+                    <CheckCircle2 className="mb-1 h-6 w-6 text-primary" />
+                    <span className="max-w-full truncate px-4 text-sm font-medium">{uploadDocumentFile.name}</span>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="mb-1 h-6 w-6 text-muted-foreground/40" />
+                    <span className="text-sm text-muted-foreground">Click to select a file</span>
+                  </>
+                )}
+                <input
+                  id={`bond-document-file-${uploadRequirement.key}`}
+                  type="file"
+                  className="hidden"
+                  onChange={event => setUploadDocumentFile(event.target.files?.[0] ?? null)}
+                />
+              </Label>
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={closeDocumentUpload} disabled={uploadingDocument}>Cancel</Button>
+            <Button
+              type="button"
+              onClick={uploadMissingDocument}
+              disabled={!uploadDocumentFile || !uploadDocumentType || uploadingDocument}
+            >
+              {uploadingDocument ? <Loader2 className="h-4 w-4 animate-spin" /> : "Upload document"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <div className="rounded-lg border bg-primary/5 p-3 flex items-start justify-between gap-3">
         <div>
           <p className="text-sm font-semibold">

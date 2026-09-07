@@ -10,6 +10,5 @@ export interface CaseDocumentInput {
   label: string;
   documentType: string;
   fileKey: string;
-  /** Comma-separated roles that can see this document */
   visibleToRoles?: string;
 }

@@ -1400,6 +1400,31 @@ paths:
               schema:
                 $ref: "#/components/schemas/CaseDocument"
 
+  /cases/{caseId}/documents/upload:
+    post:
+      operationId: uploadBondRequirementDocument
+      tags: [cases]
+      summary: Privately upload and register a document for a bond requirement
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/BondRequirementDocumentUpload"
+      responses:
+        "201":
+          description: Uploaded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseDocument"
+
   # ─── NOTIFICATIONS ───────────────────────────────────────────────────
   /notifications:
     get:
@@ -2117,6 +2142,18 @@ components:
         fileKey:
           type: string
         visibleToRoles:
+          type: string
+
+    BondRequirementDocumentUpload:
+      type: object
+      required: [file, requirementKey, documentType]
+      properties:
+        file:
+          type: string
+          format: binary
+        requirementKey:
+          type: string
+        documentType:
           type: string
           description: Comma-separated roles that can see this document
 

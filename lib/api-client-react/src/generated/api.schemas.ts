@@ -290,6 +290,13 @@ export const MediaAssetQualityFlag = {
 } as const;
 
 export type MediaAssetAssetType = typeof MediaAssetAssetType[keyof typeof MediaAssetAssetType];
+
+
+export const MediaAssetAssetType = {
+  photo: 'photo',
+  panorama: 'panorama',
+} as const;
+
 export interface MediaAsset {
   id: string;
   url: string;
@@ -337,6 +344,78 @@ export interface ListingSearchResult {
 }
 
 export type PanoramaAssetAssetType = typeof PanoramaAssetAssetType[keyof typeof PanoramaAssetAssetType];
+
+
+export const PanoramaAssetAssetType = {
+  panorama: 'panorama',
+} as const;
+
+export interface PanoramaAsset {
+  id: string;
+  url: string;
+  assetType: PanoramaAssetAssetType;
+}
+
+export interface PanoramaUploadInput {
+  file: Blob;
+  roomLabel?: string;
+}
+
+export interface TourHotspot {
+  id: string;
+  targetRoomId: string;
+  yaw: number;
+  pitch: number;
+  /** @nullable */
+  label?: string | null;
+}
+
+export interface TourRoom {
+  id: string;
+  listingId?: string;
+  panoramaAssetId: string;
+  panoramaUrl: string;
+  name: string;
+  sortOrder: number;
+  isStart: boolean;
+  hotspots?: TourHotspot[];
+}
+
+export interface VirtualTour {
+  listingId: string;
+  /** @nullable */
+  startRoomId: string | null;
+  rooms: TourRoom[];
+}
+
+export interface TourRoomInput {
+  /** @minLength 1 */
+  name: string;
+  panoramaAssetId: string;
+  sortOrder?: number;
+}
+
+export interface TourRoomUpdate {
+  /** @minLength 1 */
+  name?: string;
+  sortOrder?: number;
+  isStart?: boolean;
+}
+
+export interface TourHotspotInput {
+  targetRoomId: string;
+  yaw: number;
+  pitch: number;
+  label?: string;
+}
+
+export interface TourHotspotUpdate {
+  targetRoomId?: string;
+  yaw?: number;
+  pitch?: number;
+  label?: string;
+}
+
 export interface PhotoOrderInput {
   /** Ordered list of photo IDs */
   photoIds: string[];
@@ -415,8 +494,14 @@ export interface CaseDocumentInput {
   label: string;
   documentType: string;
   fileKey: string;
-  /** Comma-separated roles that can see this document */
   visibleToRoles?: string;
+}
+
+export interface BondRequirementDocumentUpload {
+  file: Blob;
+  requirementKey: string;
+  /** Comma-separated roles that can see this document */
+  documentType: string;
 }
 
 export type ComplianceItemStatus = typeof ComplianceItemStatus[keyof typeof ComplianceItemStatus];
@@ -1027,79 +1112,7 @@ export type ReorderTourRoomsBody = {
   roomIds: string[];
   startRoomId?: string;
 };
+
 export type GetNotificationsParams = {
 unreadOnly?: boolean;
 };
-export const MediaAssetAssetType = {
-  photo: 'photo',
-  panorama: 'panorama',
-} as const;
-
-export interface PanoramaUploadInput {
-  file: Blob;
-  roomLabel?: string;
-}
-
-export interface TourRoom {
-  id: string;
-  listingId?: string;
-  panoramaAssetId: string;
-  panoramaUrl: string;
-  name: string;
-  sortOrder: number;
-  isStart: boolean;
-  hotspots?: TourHotspot[];
-}
-
-export interface VirtualTour {
-  listingId: string;
-  /** @nullable */
-  startRoomId: string | null;
-  rooms: TourRoom[];
-}
-
-export interface TourRoomUpdate {
-  /** @minLength 1 */
-  name?: string;
-  sortOrder?: number;
-  isStart?: boolean;
-}
-
-export interface TourHotspot {
-  id: string;
-  targetRoomId: string;
-  yaw: number;
-  pitch: number;
-  /** @nullable */
-  label?: string | null;
-}
-
-export interface TourHotspotInput {
-  targetRoomId: string;
-  yaw: number;
-  pitch: number;
-  label?: string;
-}
-
-export const PanoramaAssetAssetType = {
-  panorama: 'panorama',
-} as const;
-
-export interface PanoramaAsset {
-  id: string;
-  url: string;
-  assetType: PanoramaAssetAssetType;
-}
-export interface TourHotspotUpdate {
-  targetRoomId?: string;
-  yaw?: number;
-  pitch?: number;
-  label?: string;
-}
-
-export interface TourRoomInput {
-  /** @minLength 1 */
-  name: string;
-  panoramaAssetId: string;
-  sortOrder?: number;
-}

@@ -23,6 +23,7 @@ import type {
   AddCapability200,
   AddCapabilityBody,
   AuthSession,
+  BondRequirementDocumentUpload,
   BuyerDashboard,
   CaseDetail,
   CaseDocument,
@@ -4696,6 +4697,82 @@ export const useUploadCaseDocument = <TError = ErrorType<unknown>,
         TContext
       > => {
       return useMutation(getUploadCaseDocumentMutationOptions(options));
+    }
+
+export const getUploadBondRequirementDocumentUrl = (caseId: string,) => {
+
+
+
+
+  return `/api/cases/${caseId}/documents/upload`
+}
+
+/**
+ * @summary Privately upload and register a document for a bond requirement
+ */
+export const uploadBondRequirementDocument = async (caseId: string,
+    bondRequirementDocumentUpload: BondRequirementDocumentUpload, options?: RequestInit): Promise<CaseDocument> => {
+    const formData = new FormData();
+formData.append(`file`, bondRequirementDocumentUpload.file);
+formData.append(`requirementKey`, bondRequirementDocumentUpload.requirementKey);
+formData.append(`documentType`, bondRequirementDocumentUpload.documentType);
+
+  return customFetch<CaseDocument>(getUploadBondRequirementDocumentUrl(caseId),
+  {
+    ...options,
+    method: 'POST'
+    ,
+    body: formData
+  }
+);}
+
+
+
+
+
+export const getUploadBondRequirementDocumentMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof uploadBondRequirementDocument>>, TError,{caseId: string;data: BodyType<BondRequirementDocumentUpload>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof uploadBondRequirementDocument>>, TError,{caseId: string;data: BodyType<BondRequirementDocumentUpload>}, TContext> => {
+
+const mutationKey = ['uploadBondRequirementDocument'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof uploadBondRequirementDocument>>, {caseId: string;data: BodyType<BondRequirementDocumentUpload>}> = (props) => {
+          const {caseId,data} = props ?? {};
+
+          return  uploadBondRequirementDocument(caseId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UploadBondRequirementDocumentMutationResult = NonNullable<Awaited<ReturnType<typeof uploadBondRequirementDocument>>>
+    export type UploadBondRequirementDocumentMutationBody = BodyType<BondRequirementDocumentUpload>
+    export type UploadBondRequirementDocumentMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Privately upload and register a document for a bond requirement
+ */
+export const useUploadBondRequirementDocument = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof uploadBondRequirementDocument>>, TError,{caseId: string;data: BodyType<BondRequirementDocumentUpload>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof uploadBondRequirementDocument>>,
+        TError,
+        {caseId: string;data: BodyType<BondRequirementDocumentUpload>},
+        TContext
+      > => {
+      return useMutation(getUploadBondRequirementDocumentMutationOptions(options));
     }
 
 export const getGetNotificationsUrl = (params?: GetNotificationsParams,) => {

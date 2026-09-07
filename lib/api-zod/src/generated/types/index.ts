@@ -10,6 +10,7 @@ export * from './addCapability200';
 export * from './addCapabilityBody';
 export * from './addCapabilityBodyCapability';
 export * from './authSession';
+export * from './bondRequirementDocumentUpload';
 export * from './buyerDashboard';
 export * from './caseDetail';
 export * from './caseDetailClause72Resolution';

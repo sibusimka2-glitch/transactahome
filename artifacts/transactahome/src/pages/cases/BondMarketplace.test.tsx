@@ -156,3 +156,46 @@ describe("bond application rounds", () => {
     expect(`${earlierRoundTwo}${earlierRoundOne}`).not.toContain("Accept ")
   })
 })
+
+describe("bond document checklist", () => {
+  const bondResponse: BondData = {
+    application: {
+      ...application("current", "2026-09-05T10:00:00.000Z"),
+      status: "responses_received",
+      documentAssessment: {
+        policyVersion: "2026-09",
+        checkedAt: "2026-09-05T10:01:00.000Z",
+        requirements: [
+          { key: "identity", label: "Identity document", acceptedTypes: ["sa_id", "id"], satisfied: false },
+          { key: "signed_otp", label: "Signed offer to purchase", acceptedTypes: ["otp", "signed_otp"], satisfied: false },
+        ],
+        missing: ["identity", "signed_otp"],
+        exceptional: [],
+      },
+    },
+    offers: [],
+    rankedOffers: [],
+    pendingResponses: 0,
+    totalLenders: 0,
+    applicationHistory: [],
+  }
+
+  it("offers buyers a direct upload action for every missing policy requirement", () => {
+    const markup = renderToStaticMarkup(
+      <BondMarketplace caseId="case-1" myRole="buyer" offerPrice={2_200_000_00} onRefresh={vi.fn()} initialBondData={bondResponse} />,
+    )
+
+    expect(markup).toContain("Upload identity document")
+    expect(markup).toContain("Upload signed offer to purchase")
+    expect(markup.match(/>Upload<\/button>/g)).toHaveLength(2)
+  })
+
+  it("keeps the remediation upload actions buyer-only", () => {
+    const markup = renderToStaticMarkup(
+      <BondMarketplace caseId="case-1" myRole="seller" offerPrice={2_200_000_00} onRefresh={vi.fn()} initialBondData={bondResponse} />,
+    )
+
+    expect(markup).toContain("Documents need attention")
+    expect(markup).not.toContain(">Upload</button>")
+  })
+})
