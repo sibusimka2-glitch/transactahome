@@ -1466,8 +1466,37 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
 ;
   }
 
-  const newParty = await db.transaction(async tx =>
+  const inviteResult = await db.transaction(async tx =>
   {
+  // Serialize invites with terminal case transitions. The row lock is held
+  // through every party/task/notification write in this transaction.
+  await tx.execute(sql`SELECT id FROM cases WHERE id = ${caseId} FOR UPDATE`)
+  ;
+
+  const [lockedCase] = await tx.select(
+  {
+    status: casesTable.status,
+    stage: casesTable.stage,
+  }
+  ).from(casesTable).where(eq(casesTable.id, caseId))
+  ;
+
+  if (!lockedCase)
+  {
+    return { error: "not_found" as const }
+  ;
+  }
+
+  if (terminalCaseStates.has(lockedCase.status) || terminalCaseStates.has(lockedCase.stage))
+  {
+    return {
+      error: "terminal" as const,
+      status: lockedCase.status,
+      stage: lockedCase.stage,
+    }
+  ;
+  }
+
   let newParty
 ;
 
@@ -1618,9 +1647,32 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
 )
 ;
 
-  return newParty
+  return { newParty }
   ;
   })
+  ;
+
+  if ("error" in inviteResult)
+  {
+    if (inviteResult.error === "not_found")
+    {
+      res.status(404).json({ error: "Case not found" })
+    ;
+    }
+    else
+    {
+      res.status(409).json({
+        error: `Cannot invite professionals to a ${inviteResult.status === "cancelled" ? "cancelled or lapsed" : "closed"} case`,
+        caseStatus: inviteResult.status,
+        caseStage: inviteResult.stage,
+      })
+    ;
+    }
+    return
+  ;
+  }
+
+  const newParty = inviteResult.newParty
   ;
 
   res.status(201).json(

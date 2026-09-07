@@ -95,6 +95,25 @@ async function registerFreshBuyer(suffix = "") {
   return { token, userId: res.data.user?.id, email };
 }
 
+async function registerRaceProfessional(role, suffix) {
+  const email = `race.${role.replace(/_/g, ".")}.${Date.now()}${suffix}@test.dev`;
+  const regRes = await api("POST", "/api/auth/register", {
+    email, password: "TestPass1!", firstName: "Race", lastName: role.replace(/_/g, " "),
+    phone: "+27821000009", popiaConsent: true,
+  });
+  check(`Register ${role} for terminal-state race`, regRes.status === 201,
+    `got ${regRes.status}: ${JSON.stringify(regRes.data)}`);
+  const token = regRes.data?.token;
+  if (!token) return { token: null, userId: null, email };
+
+  const capRes = await api("POST", "/api/users/me/capabilities", {
+    capability: role, firmName: `Race ${role} Firm`,
+  }, token);
+  check(`Add ${role} capability for terminal-state race`, capRes.status === 200,
+    `got ${capRes.status}: ${JSON.stringify(capRes.data)}`);
+  return { token: capRes.status === 200 ? token : null, userId: regRes.data.user?.id, email };
+}
+
 async function runPathA() {
   console.log("\n═══════════════════════════════════════");
   console.log("PATH A — Qualify to Registration");
@@ -559,12 +578,38 @@ async function runPathA() {
   check("Stage = registration", prog6.data?.stage === "registration", `got ${prog6.data?.stage}`);
 
   // Step 26: Progress → closed
-  console.log("\n📋 Step 26: Progress to closed…");
-  const prog7 = await api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN);
+  console.log("\n📋 Step 26: Race progress to closed against a professional invite…");
+  const closingRacePro = await registerRaceProfessional("bond_attorney", "close-race");
+  const [prog7, closingInviteRes] = await Promise.all([
+    api("POST", `/api/cases/${caseId}/progress-stage`, {}, SELLER_TOKEN),
+    api("POST", `/api/cases/${caseId}/parties`, {
+      email: closingRacePro.email,
+      role: "bond_attorney",
+    }, SELLER_TOKEN),
+  ]);
   check("Progress→closed 200", prog7.status === 200, JSON.stringify(prog7.data));
   check("Stage = closed",
     prog7.data?.stage === "closed" || prog7.data?.status === "closed",
     JSON.stringify({ stage: prog7.data?.stage, status: prog7.data?.status }));
+  check("Closing race invite is serialized", [201, 409].includes(closingInviteRes.status),
+    `got ${closingInviteRes.status}: ${JSON.stringify(closingInviteRes.data)}`);
+
+  if (closingInviteRes.status === 409 && closingRacePro.token) {
+    const [caseAfterRace, tasksAfterRace, notificationsAfterRace] = await Promise.all([
+      api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN),
+      api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN),
+      api("GET", "/api/notifications", null, closingRacePro.token),
+    ]);
+    check("Closed case wins race without creating professional party",
+      !(caseAfterRace.data?.parties ?? []).some(p => p.email === closingRacePro.email),
+      JSON.stringify(caseAfterRace.data?.parties));
+    check("Closed case wins race without assigning professional tasks",
+      !(tasksAfterRace.data ?? []).some(t => t.assignedUserId === closingRacePro.userId),
+      JSON.stringify(tasksAfterRace.data));
+    check("Closed case wins race without notifying professional",
+      !(notificationsAfterRace.data ?? []).some(n => n.caseId === caseId),
+      JSON.stringify(notificationsAfterRace.data));
+  }
 
   console.log("\n📋 Verify closed case rejects new professional invites…");
   const closedInviteRes = await api("POST", `/api/cases/${caseId}/parties`, {
@@ -663,18 +708,23 @@ async function runPathB() {
 
   // Race lapse against a new offer. Both operations lock the listing row, so
   // the offer is either rejected before relisting or serialized after lapse.
-  console.log("\n📋 Race OTP lapse against a new offer…");
+  console.log("\n📋 Race OTP lapse against a new offer and professional invite…");
   const racingBuyer = await registerFreshBuyer("race");
+  const lapseRacePro = await registerRaceProfessional("transfer_attorney", "lapse-race");
   const racingOfferBody = {
     offerPrice: listing.askingPrice,
     depositAmount: Math.round(listing.askingPrice * 0.1),
     financeType: "cash", occupationDate: "2026-11-01", has72HourClause: false,
   };
-  const [lapseRes, racingOfferRes] = await Promise.all([
+  const [lapseRes, racingOfferRes, lapseInviteRaceRes] = await Promise.all([
     api("POST", `/api/cases/${caseId}/lapse`, {
       reason: "All lenders declined — buyer elects to let OTP lapse",
     }, buyer.token),
     api("POST", `/api/listings/${listingId}/offers`, racingOfferBody, racingBuyer.token),
+    api("POST", `/api/cases/${caseId}/parties`, {
+      email: lapseRacePro.email,
+      role: "transfer_attorney",
+    }, SELLER_TOKEN),
   ]);
   check("POST /lapse 200", lapseRes.status === 200, JSON.stringify(lapseRes.data));
   check("Concurrent offer is rejected or serialized", [201, 409].includes(racingOfferRes.status),
@@ -683,6 +733,25 @@ async function runPathB() {
   const lapseStatus = lapseRes.data?.status;
   check("Case OTP cancelled (lapsed)", lapseStatus === "cancelled" || lapseStatus === "lapsed",
     `got ${lapseStatus}`);
+  check("Lapse race invite is serialized", [201, 409].includes(lapseInviteRaceRes.status),
+    `got ${lapseInviteRaceRes.status}: ${JSON.stringify(lapseInviteRaceRes.data)}`);
+
+  if (lapseInviteRaceRes.status === 409 && lapseRacePro.token) {
+    const [caseAfterRace, tasksAfterRace, notificationsAfterRace] = await Promise.all([
+      api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN),
+      api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN),
+      api("GET", "/api/notifications", null, lapseRacePro.token),
+    ]);
+    check("Lapsed case wins race without creating professional party",
+      !(caseAfterRace.data?.parties ?? []).some(p => p.email === lapseRacePro.email),
+      JSON.stringify(caseAfterRace.data?.parties));
+    check("Lapsed case wins race without assigning professional tasks",
+      !(tasksAfterRace.data ?? []).some(t => t.assignedUserId === lapseRacePro.userId),
+      JSON.stringify(tasksAfterRace.data));
+    check("Lapsed case wins race without notifying professional",
+      !(notificationsAfterRace.data ?? []).some(n => n.caseId === caseId),
+      JSON.stringify(notificationsAfterRace.data));
+  }
 
   console.log("\n📋 Verify lapsed case rejects new professional invites…");
   const lapsedInviteRes = await api("POST", `/api/cases/${caseId}/parties`, {
