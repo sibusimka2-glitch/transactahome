@@ -191,7 +191,9 @@ export const lenderOffersTable = pgTable("lender_offers", {
   declineReason: text("decline_reason"),
   buyerAccepted: boolean("buyer_accepted").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (table) => [
+  uniqueIndex("lender_offers_application_lender_unique").on(table.applicationId, table.lenderCode),
+]);
 
 export const clearanceRequestsTable = pgTable("clearance_requests", {
   id: text("id").primaryKey(),

@@ -106,6 +106,11 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
       ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ
   `);
 
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS lender_offers_application_lender_unique
+    ON lender_offers (application_id, lender_code)
+  `);
+
   // Partial unique index on (case_id, title) for case_tasks — prevents duplicate
   // task rows if createStageTasks is called concurrently for the same case+stage,
   // while still allowing re-insertion of the same titles after a stage regression

@@ -152,12 +152,60 @@ export async function createAttorneyHandoff(caseId: string, applicationId: strin
   }
 }
 
-// Fan-out to all lenders — runs as fire-and-forget after response is sent
-export async function fanOutToLenders(applicationId: string, caseId: string, app: LenderApplication) {
-  const promises = LENDER_PROVIDERS.map(async provider => {
-    try {
-      const result = await provider.evaluate(app);
-      await db.execute(sql`
+export interface LenderRetryOptions {
+  maxAttempts?: number;
+  retryDelayMs?: number;
+}
+
+export const DEFAULT_LENDER_MAX_ATTEMPTS = 3;
+export const DEFAULT_LENDER_RETRY_DELAY_MS = 30_000;
+
+function wait(ms: number) {
+  return new Promise<void>(resolve => setTimeout(resolve, ms));
+}
+
+async function isRetryEligible(applicationId: string, caseId: string) {
+  const rows = qrows(await db.execute(sql`
+    SELECT 1
+    FROM bond_applications application
+    JOIN cases tx_case ON tx_case.id = application.case_id
+    WHERE application.id = ${applicationId}
+      AND application.case_id = ${caseId}
+      AND application.status = 'submitted'
+      AND tx_case.status = 'active'
+      AND application.id = (
+        SELECT latest.id
+        FROM bond_applications latest
+        WHERE latest.case_id = ${caseId}
+        ORDER BY latest.created_at DESC, latest.id DESC
+        LIMIT 1
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM lender_offers offer
+        WHERE offer.application_id = application.id
+      )
+  `));
+  return rows.length > 0;
+}
+
+// Fan-out to all lenders — runs as fire-and-forget after response is sent.
+// A total provider outage is retried in this same bounded processing run.
+export async function fanOutToLenders(
+  applicationId: string,
+  caseId: string,
+  app: LenderApplication,
+  options: LenderRetryOptions = {},
+) {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_LENDER_MAX_ATTEMPTS);
+  const retryDelayMs = Math.max(0, options.retryDelayMs ?? DEFAULT_LENDER_RETRY_DELAY_MS);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    if (!(await isRetryEligible(applicationId, caseId))) return;
+
+    const promises = LENDER_PROVIDERS.map(async provider => {
+      try {
+        const result = await provider.evaluate(app);
+        await db.execute(sql`
         INSERT INTO lender_offers (id, application_id, case_id, lender_code, lender_name, status,
           approved_amount, interest_rate, term_months, monthly_payment, conditions, decline_reason)
         SELECT
@@ -166,30 +214,54 @@ export async function fanOutToLenders(applicationId: string, caseId: string, app
           ${result.approvedAmount ?? null}, ${result.interestRate ?? null},
           ${result.termMonths ?? null}, ${result.monthlyPayment ?? null},
           ${result.conditions ?? null}, ${result.declineReason ?? null}
-        WHERE EXISTS (
+        WHERE NOT EXISTS (
+          SELECT 1 FROM lender_offers existing_offer
+          WHERE existing_offer.application_id = ${applicationId}
+            AND existing_offer.lender_code = ${result.lenderCode}
+        )
+          AND EXISTS (
           SELECT 1 FROM ${casesTable}
           WHERE ${casesTable.id} = ${caseId}
-            AND ${casesTable.status} != 'cancelled'
+            AND ${casesTable.status} = 'active'
         )
-      `);
-    } catch (e) {
-      console.error(`Lender ${provider.code} failed:`, e);
-    }
-  });
+          AND EXISTS (
+          SELECT 1 FROM bond_applications application
+          WHERE application.id = ${applicationId}
+            AND application.case_id = ${caseId}
+            AND application.status = 'submitted'
+            AND application.id = (
+              SELECT latest.id FROM bond_applications latest
+              WHERE latest.case_id = ${caseId}
+              ORDER BY latest.created_at DESC, latest.id DESC
+              LIMIT 1
+            )
+        )
+        ON CONFLICT (application_id, lender_code) DO NOTHING
+        `);
+      } catch (e) {
+        console.error(`Lender ${provider.code} failed:`, e);
+      }
+    });
 
-  await Promise.allSettled(promises);
+    await Promise.allSettled(promises);
 
   // Determine final status: if every lender declined, mark as 'declined' so the
   // buyer can resubmit; otherwise mark as 'responses_received'.
-  const offersAfterFanOut = await db
-    .select()
-    .from(lenderOffersTable)
-    .where(eq(lenderOffersTable.applicationId, applicationId));
+    const offersAfterFanOut = await db
+      .select()
+      .from(lenderOffersTable)
+      .where(eq(lenderOffersTable.applicationId, applicationId));
 
-  if (offersAfterFanOut.length === 0) return;
+    if (offersAfterFanOut.length === 0) {
+      if (attempt < maxAttempts && await isRetryEligible(applicationId, caseId)) {
+        await wait(retryDelayMs);
+        continue;
+      }
+      return;
+    }
 
-  const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every(o => o.status === "declined");
-  const finalStatus = allDeclined ? "declined" : "responses_received";
+    const allDeclined = offersAfterFanOut.every(o => o.status === "declined");
+    const finalStatus = allDeclined ? "declined" : "responses_received";
 
   // Make the case-status check and application update one database statement.
   // This prevents cancellation from slipping between a separate check and write.
@@ -198,10 +270,17 @@ export async function fanOutToLenders(applicationId: string, caseId: string, app
     .set({ status: finalStatus, updatedAt: new Date() })
     .where(sql`
       ${bondApplicationsTable.id} = ${applicationId}
+      AND ${bondApplicationsTable.status} = 'submitted'
       AND EXISTS (
         SELECT 1 FROM ${casesTable}
         WHERE ${casesTable.id} = ${caseId}
-          AND ${casesTable.status} != 'cancelled'
+          AND ${casesTable.status} = 'active'
+      )
+      AND ${bondApplicationsTable.id} = (
+        SELECT latest.id FROM bond_applications latest
+        WHERE latest.case_id = ${caseId}
+        ORDER BY latest.created_at DESC, latest.id DESC
+        LIMIT 1
       )
     `)
     .returning({ id: bondApplicationsTable.id });
@@ -248,6 +327,8 @@ export async function fanOutToLenders(applicationId: string, caseId: string, app
         'Your bond application has been assessed by multiple lenders. Review your offers now.',
         ${caseId}, ${`/cases/${caseId}`})
     `);
+  }
+    return;
   }
 }
 
