@@ -15,6 +15,16 @@ interface VirtualTourViewerProps {
 
 const signedAngle = (angle: number) => ((angle + 540) % 360) - 180
 
+export const hotspotPlacement = (hotspot: { yaw: number; pitch?: number | null }, yaw: number, pitch: number) => {
+  const horizontalDelta = signedAngle(hotspot.yaw - yaw)
+  const verticalDelta = (hotspot.pitch ?? 0) - pitch
+  return {
+    visible: Math.abs(horizontalDelta) <= 55 && Math.abs(verticalDelta) <= 50,
+    left: `${50 + horizontalDelta}%`,
+    top: `${50 - verticalDelta / 0.9}%`,
+  }
+}
+
 export function VirtualTourViewer({ rooms, startRoomId, activeRoomId, onRoomChange, onPlaceHotspot, className }: VirtualTourViewerProps) {
   const initial = activeRoomId ?? startRoomId ?? rooms.find(room => room.isStart)?.id ?? rooms[0]?.id
   const [selectedId, setSelectedId] = useState(initial)
@@ -85,12 +95,12 @@ export function VirtualTourViewer({ rooms, startRoomId, activeRoomId, onRoomChan
         {loading && <div className="absolute inset-0 flex items-center justify-center text-white bg-black/40"><Loader2 className="h-7 w-7 animate-spin" /></div>}
         {failed && <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-white bg-black/60"><p>Panorama could not be loaded.</p><Button variant="secondary" size="sm" onClick={() => { setLoading(true); setFailed(false) }}>Try again</Button></div>}
         {!loading && !failed && room.hotspots.map(hotspot => {
-          const delta = signedAngle(hotspot.yaw - yaw)
-          const pitchDelta = (hotspot.pitch ?? 0) - pitch
-          if (Math.abs(delta) > 55 || Math.abs(pitchDelta) > 50) return null
           const target = rooms.find(candidate => candidate.id === hotspot.targetRoomId)
+          if (!target) return null
+          const placement = hotspotPlacement(hotspot, yaw, pitch)
+          if (!placement.visible) return null
           return <button key={hotspot.id} onClick={(event) => { event.stopPropagation(); select(hotspot.targetRoomId) }}
-            style={{ left: `${50 + delta}%`, top: `${50 - pitchDelta / 0.9}%` }}
+            style={{ left: placement.left, top: placement.top }}
             className="absolute -translate-x-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-primary text-primary-foreground border-2 border-white/90 shadow-lg flex items-center justify-center animate-pulse"
             aria-label={`Go to ${target?.name ?? "connected room"}`} data-testid={`button-tour-hotspot-${hotspot.id}`}>
             <ChevronRight className="h-5 w-5" />

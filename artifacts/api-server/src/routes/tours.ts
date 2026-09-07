@@ -42,7 +42,9 @@ async function tourPayload(listingId: string) {
     startRoomId: rooms.find(room => room.isStart)?.id ?? rooms[0]?.id ?? null,
     rooms: rooms.map(room => ({
       ...room,
-      hotspots: hotspots.filter(hotspot => hotspot.roomId === room.id).map(hotspot => ({
+      hotspots: hotspots.filter(hotspot =>
+        hotspot.roomId === room.id && roomIds.includes(hotspot.targetRoomId)
+      ).map(hotspot => ({
         id: hotspot.id, targetRoomId: hotspot.targetRoomId, yaw: hotspot.yaw, pitch: hotspot.pitch,
         label: hotspot.label ?? null,
       })),

@@ -2267,6 +2267,84 @@ async function runPathL() {
   console.log(`\n✅ PATH L complete — original caseId: ${originalCaseId}`);
 }
 
+async function runPathN() {
+  console.log("\n═══════════════════════════════════════");
+  console.log("PATH N — Concurrent Virtual Tour Edits");
+  console.log("═══════════════════════════════════════");
+
+  const listingsRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
+  const listing = (Array.isArray(listingsRes.data) ? listingsRes.data : [])
+    .find(candidate => candidate.status === "live" && candidate.hasTour);
+  check("Seller has a live listing with a virtual tour (N)", !!listing, JSON.stringify(listingsRes.data));
+  if (!listing) return;
+
+  const tourPath = `/api/listings/${listing.id}/tour`;
+  const initialTour = await api("GET", tourPath, null, SELLER_TOKEN);
+  const initialRooms = initialTour.data?.rooms ?? [];
+  check("Seed tour has three rooms for race coverage (N)", initialRooms.length === 3,
+    `got ${initialRooms.length}`);
+  if (initialRooms.length !== 3) return;
+  check("Seed tour hotspots only target rooms in the same listing (N)",
+    initialRooms.every(room => room.hotspots.every(hotspot =>
+      initialRooms.some(candidate => candidate.id === hotspot.targetRoomId)
+    )), JSON.stringify(initialTour.data));
+
+  const [first, second, deletedForReorder] = initialRooms;
+  console.log("\n📋 Race room deletion against a full-tour reorder (N)…");
+  const [deleteVsReorder, reorderVsDelete] = await Promise.all([
+    api("DELETE", `${tourPath}/rooms/${deletedForReorder.id}`, null, SELLER_TOKEN),
+    api("PATCH", `${tourPath}/rooms`, {
+      roomIds: [second.id, first.id, deletedForReorder.id],
+      startRoomId: second.id,
+    }, SELLER_TOKEN),
+  ]);
+  check("Delete succeeds while reorder is in flight (N)", deleteVsReorder.status === 200,
+    JSON.stringify(deleteVsReorder.data));
+  check("Concurrent reorder either commits first or rejects its stale room set (N)",
+    [200, 400].includes(reorderVsDelete.status), `${reorderVsDelete.status}: ${JSON.stringify(reorderVsDelete.data)}`);
+
+  const afterReorderRace = await api("GET", tourPath, null, SELLER_TOKEN);
+  const roomsAfterReorder = afterReorderRace.data?.rooms ?? [];
+  check("Delete-versus-reorder leaves exactly two valid rooms (N)",
+    roomsAfterReorder.length === 2 && roomsAfterReorder.every(room => room.id !== deletedForReorder.id),
+    JSON.stringify(roomsAfterReorder));
+  check("Delete-versus-reorder leaves exactly one valid start room (N)",
+    roomsAfterReorder.filter(room => room.isStart).length === 1
+      && roomsAfterReorder.some(room => room.id === afterReorderRace.data?.startRoomId),
+    JSON.stringify(afterReorderRace.data));
+
+  const roomToDelete = roomsAfterReorder.find(room => !room.isStart) ?? roomsAfterReorder[1];
+  console.log("\n📋 Race room deletion against selecting that room as the start (N)…");
+  const [deleteVsStart, startVsDelete] = await Promise.all([
+    api("DELETE", `${tourPath}/rooms/${roomToDelete.id}`, null, SELLER_TOKEN),
+    api("PATCH", `${tourPath}/rooms/${roomToDelete.id}`, { isStart: true }, SELLER_TOKEN),
+  ]);
+  check("Delete succeeds while start selection is in flight (N)", deleteVsStart.status === 200,
+    JSON.stringify(deleteVsStart.data));
+  check("Concurrent start selection either commits first or sees the deletion (N)",
+    [200, 404].includes(startVsDelete.status), `${startVsDelete.status}: ${JSON.stringify(startVsDelete.data)}`);
+
+  const finalTour = await api("GET", tourPath, null, SELLER_TOKEN);
+  const finalRooms = finalTour.data?.rooms ?? [];
+  check("Non-empty tour retains exactly one valid start room after both races (N)",
+    finalRooms.length === 1
+      && finalRooms.filter(room => room.isStart).length === 1
+      && finalRooms[0].id === finalTour.data?.startRoomId,
+    JSON.stringify(finalTour.data));
+  check("Returned hotspots only target rooms in the same listing (N)",
+    finalRooms.every(room => room.hotspots.every(hotspot =>
+      finalRooms.some(candidate => candidate.id === hotspot.targetRoomId)
+    )), JSON.stringify(finalTour.data));
+
+  const outsideTarget = await api("POST", `${tourPath}/rooms/${finalRooms[0].id}/hotspots`, {
+    targetRoomId: "room-from-another-listing",
+    yaw: 0,
+    pitch: 0,
+  }, SELLER_TOKEN);
+  check("Hotspots cannot target a room outside the listing (N)", outsideTarget.status === 400,
+    `${outsideTarget.status}: ${JSON.stringify(outsideTarget.data)}`);
+}
+
 async function runSuite() {
   console.log("🏠 TransactaHome E2E Demo Verification");
   console.log("════════════════════════════════════════\n");
@@ -2301,7 +2379,7 @@ async function runSuite() {
 
   try {
     for (const [name, runPath] of [
-      ["Path A", runPathA], ["Path B", runPathB], ["Path G", runPathG],
+      ["Path N", runPathN], ["Path A", runPathA], ["Path B", runPathB], ["Path G", runPathG],
       ["Path C", runPathC], ["Path D", runPathD], ["Path E", runPathE],
       ["Path F", runPathF], ["Path M", runPathM], ["Path H", runPathH], ["Path I", runPathI],
       ["Path J", runPathJ], ["Path K", runPathK], ["Path L", runPathL],
@@ -2369,6 +2447,19 @@ async function runSuite() {
   } catch (e) {
     if (e2eSignal.aborted) throw e2eSignal.reason;
     check("tsc --noEmit transactahome", false, e.stdout ?? e.message);
+  }
+  currentStep = "checking virtual tour viewer placement";
+  try {
+    await execFileAsync("pnpm", [
+      "--filter", "@workspace/transactahome", "exec", "vitest", "run",
+      "src/components/listings/VirtualTourViewer.test.ts",
+    ], {
+      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+    });
+    check("vitest virtual tour viewer placement", true);
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    check("vitest virtual tour viewer placement", false, e.stdout ?? e.stderr ?? e.message);
   }
 
   currentStep = "checking API logs for 500 errors";
