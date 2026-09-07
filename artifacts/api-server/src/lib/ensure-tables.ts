@@ -74,4 +74,11 @@ export async function ensureTables(): Promise<void> {
       UNIQUE (case_id, user_id)
     )
   `);
+
+  // GET /cases filters archived cases by user_id; keep that lookup fast as
+  // archive rows accumulate over the lifetime of the platform.
+  await db.execute(sql`
+    CREATE INDEX IF NOT EXISTS case_archives_user_id_idx
+    ON case_archives (user_id)
+  `);
 }
