@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import express from "express";
 import supertest from "supertest";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import {
   auditEventsTable,
   bondApplicationsTable,
   casePartiesTable,
+  caseTasksTable,
   casesTable,
   db,
   lenderOffersTable,
@@ -249,6 +250,98 @@ async function seedCaseWithDeclinedBondApplication() {
   };
 }
 
+async function seedActiveBondEscalation() {
+  const seeded = await seedCaseWithoutBondApplication();
+  const suffix = crypto.randomUUID();
+  const [adminA, adminB, originator] = await db
+    .insert(usersTable)
+    .values([
+      {
+        email: `bond-resolution-admin-a-${suffix}@test.invalid`,
+        passwordHash: "x",
+        firstName: "Bond Resolution",
+        lastName: "Admin A",
+        role: "admin",
+      },
+      {
+        email: `bond-resolution-admin-b-${suffix}@test.invalid`,
+        passwordHash: "x",
+        firstName: "Bond Resolution",
+        lastName: "Admin B",
+        role: "admin",
+      },
+      {
+        email: `bond-resolution-originator-${suffix}@test.invalid`,
+        passwordHash: "x",
+        firstName: "Bond Resolution",
+        lastName: "Originator",
+        role: "bond_originator",
+      },
+    ])
+    .returning({ id: usersTable.id });
+  created.userIds.push(adminA.id, adminB.id, originator.id);
+
+  const adminAToken = crypto.randomUUID();
+  const adminBToken = crypto.randomUUID();
+  await db.insert(sessionsTable).values([
+    {
+      userId: adminA.id,
+      token: adminAToken,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    },
+    {
+      userId: adminB.id,
+      token: adminBToken,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    },
+  ]);
+
+  const applicationId = `bond-resolution-${crypto.randomUUID()}`;
+  await db.insert(bondApplicationsTable).values({
+    id: applicationId,
+    caseId: seeded.caseId,
+    buyerId: seeded.buyerId,
+    loanAmount: 800_000_00,
+    depositAmount: 100_000_00,
+    propertyValue: 900_000_00,
+    incomeMonthly: 75_000_00,
+    expensesMonthly: 20_000_00,
+    employmentType: "employed",
+    employmentDurationMonths: 24,
+    termMonths: 240,
+    status: "submitted",
+    originationMode: "human_assisted",
+    escalationStatus: "assigned",
+    escalationInitiatedBy: seeded.buyerId,
+    escalatedAt: new Date(),
+  });
+
+  const [originatorParty] = await db.insert(casePartiesTable).values({
+    caseId: seeded.caseId,
+    role: "bond_originator",
+    userId: originator.id,
+    name: "Bond Resolution Originator",
+    status: "active",
+  }).returning({ id: casePartiesTable.id });
+  const [originatorTask] = await db.insert(caseTasksTable).values({
+    caseId: seeded.caseId,
+    title: "Resolve escalated bond application",
+    assignedRole: "bond_originator",
+    assignedUserId: originator.id,
+    lane: "bond_originator",
+    description: "Resolve the active human-assistance escalation.",
+    status: "in_progress",
+  }).returning({ id: caseTasksTable.id });
+
+  return {
+    ...seeded,
+    adminAToken,
+    adminBToken,
+    applicationId,
+    originatorPartyId: originatorParty.id,
+    originatorTaskId: originatorTask.id,
+  };
+}
 async function waitForOffers(applicationId: string, expectedCount: number) {
   const deadline = Date.now() + 2_000;
   while (Date.now() < deadline) {
@@ -345,20 +438,27 @@ describe("POST /api/bond/apply submission lock", () => {
     };
 
     const responses = await Promise.all([
-      supertest(firstServer)
-        .post("/api/bond/apply")
-        .set("Authorization", `Bearer ${token}`)
-        .send(payload),
-      supertest(secondServer)
-        .post("/api/bond/apply")
-        .set("Authorization", `Bearer ${token}`)
-        .send(payload),
+      supertest(app)
+        .post(`/api/cases/${caseId}/bond/resolve-escalation`)
+        .set("Authorization", `Bearer ${adminAToken}`)
+        .send({ note: resolutionNotes[0] }),
+      supertest(app)
+        .post(`/api/cases/${caseId}/bond/resolve-escalation`)
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ note: resolutionNotes[1] }),
     ]);
+
+    const success = responses.find(response => response.status === 200)!;
 
     expect(responses.map(response => response.status).sort()).toEqual([202, 409]);
 
     const accepted = responses.find(response => response.status === 202)!;
     const conflict = responses.find(response => response.status === 409)!;
+
+    const [application] = await db
+      .select()
+      .from(bondApplicationsTable)
+      .where(eq(bondApplicationsTable.id, applicationId));
     expect(conflict.body.applicationId).toBe(accepted.body.applicationId);
     expect(accepted.body.applicationId).not.toBe(declinedApplicationId);
 
@@ -448,20 +548,27 @@ describe("POST /api/bond/apply submission lock", () => {
     const secondServer = createBondApp();
 
     const responses = await Promise.all([
-      supertest(firstServer)
-        .post("/api/bond/apply")
-        .set("Authorization", `Bearer ${token}`)
-        .send(payload),
-      supertest(secondServer)
-        .post("/api/bond/apply")
-        .set("Authorization", `Bearer ${token}`)
-        .send(payload),
+      supertest(app)
+        .post(`/api/cases/${caseId}/bond/resolve-escalation`)
+        .set("Authorization", `Bearer ${adminAToken}`)
+        .send({ note: resolutionNotes[0] }),
+      supertest(app)
+        .post(`/api/cases/${caseId}/bond/resolve-escalation`)
+        .set("Authorization", `Bearer ${adminBToken}`)
+        .send({ note: resolutionNotes[1] }),
     ]);
+
+    const success = responses.find(response => response.status === 200)!;
 
     expect(responses.map(response => response.status).sort()).toEqual([202, 409]);
 
     const accepted = responses.find(response => response.status === 202)!;
     const conflict = responses.find(response => response.status === 409)!;
+
+    const [application] = await db
+      .select()
+      .from(bondApplicationsTable)
+      .where(eq(bondApplicationsTable.id, applicationId));
     expect(conflict.body.applicationId).toBe(accepted.body.applicationId);
     expect(accepted.body.applicationId).not.toBe(declinedApplicationId);
 
@@ -490,13 +597,15 @@ describe("POST /api/bond/apply submission lock", () => {
       .select()
       .from(lenderOffersTable)
       .where(eq(lenderOffersTable.applicationId, declinedApplicationId));
-    expect(priorOffers).toHaveLength(priorOfferIds.length);
-    expect(new Set(priorOffers.map(offer => offer.id))).toEqual(new Set(priorOfferIds));
-  });
-});
 
-describe("total lender failure alerts", () => {
-  it("alerts operators once per application without exposing financial details", async () => {
+    const {
+      caseId,
+      adminAToken,
+      adminBToken,
+      applicationId,
+      originatorPartyId,
+      originatorTaskId,
+    } = await seedActiveBondEscalation();
     const { caseId, buyerId } = await seedCaseWithoutBondApplication();
     const suffix = crypto.randomUUID();
     const [admin] = await db.insert(usersTable).values({
@@ -660,3 +769,26 @@ describe("total lender failure alerts", () => {
 });
 
     const { adminId, token } = await addAdminSession();
+
+    const [originatorParty] = await db
+      .select()
+      .from(casePartiesTable)
+      .where(eq(casePartiesTable.id, originatorPartyId));
+
+    const [originatorTask] = await db
+      .select()
+      .from(caseTasksTable)
+      .where(eq(caseTasksTable.id, originatorTaskId));
+
+    const resolutionNotes = [
+      "Resolved by the first administrator.",
+      "Resolved by the second administrator.",
+    ];
+
+    const resolutionEvents = await db
+      .select()
+      .from(auditEventsTable)
+      .where(and(
+        eq(auditEventsTable.caseId, caseId),
+        eq(auditEventsTable.eventType, "bond_origination_resolved"),
+      ));
