@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, offersTable, casesTable, casePartiesTable, caseTasksTable, auditEventsTable, listingsTable, usersTable, notificationsTable } from "@workspace/db";
-import { eq, and } from "drizzle-orm";
+import { eq, and, sql } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 
 const router: IRouter = Router();
@@ -46,78 +46,113 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
   const { offerPrice, depositAmount, financeType, bondAmount, occupationDate,
     occupationalRent, suspensiveConditions, fixturesList, has72HourClause, message } = req.body;
 
+  if (!offerPrice || !depositAmount || !financeType || !occupationDate) {
+    res.status(400).json({ error: "offerPrice, depositAmount, financeType, and occupationDate are required" });
+    return;
+  }
+
   const parsedOfferPrice = parseInt(offerPrice, 10);
-  const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, offerId));
-
-  // Create a transaction case immediately
-  const [txCase] = await db.insert(casesTable).values({
-    listingId,
-    offerId: offer.id,
-    stage: "offer_submitted",
-  }).returning();
-
-  // Update offer with caseId
-  await db.update(offersTable).set({ caseId: txCase.id }).where(eq(offersTable.id, offer.id));
-
-  // Add parties
   const [buyer] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName }).from(usersTable).where(eq(usersTable.id, req.userId!));
   const [seller] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName }).from(usersTable).where(eq(usersTable.id, listing.sellerId));
 
-  await db.insert(casePartiesTable).values([
-    { caseId: txCase.id, role: "buyer", userId: req.userId!, name: buyer ? `${buyer.firstName} ${buyer.lastName}` : "Buyer", email: null },
-    { caseId: txCase.id, role: "seller", userId: listing.sellerId, name: seller ? `${seller.firstName} ${seller.lastName}` : "Seller", email: null },
-  ]);
+  const { offer, txCase } = await db.transaction(async tx => {
+    // Serialize offers for a listing so simultaneous better offers cannot both
+    // activate the same clause before either activation is visible.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${listingId}, 0))`);
 
-  // Create initial tasks
-  await db.insert(caseTasksTable).values([
-    { caseId: txCase.id, title: "Review submitted offer", assignedRole: "seller", status: "pending", lane: "seller", dueDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), description: "Review the Offer to Purchase and either accept, decline, or counter." },
-    { caseId: txCase.id, title: "Confirm buyer details and verification tier", assignedRole: "seller", status: "pending", lane: "seller", description: "Check the buyer's verification status before responding to the offer." },
-  ]);
+    const existingOffers = await tx.select().from(offersTable)
+      .where(eq(offersTable.listingId, listingId));
+    const triggeredOffer = existingOffers.find(existing =>
+      existing.buyerId !== req.userId &&
+      existing.has72HourClause &&
+      ["accepted", "signed_buyer", "signed_seller", "fully_signed"].includes(existing.status) &&
+      parsedOfferPrice > existing.offerPrice
+    );
 
-  // Record audit event
-  await db.insert(auditEventsTable).values({
-    caseId: txCase.id,
-    eventType: "offer_submitted",
-    description: `Offer of R ${(parseInt(offerPrice, 10) / 100).toLocaleString("en-ZA")} submitted by buyer.`,
-    milestone: true,
-    stage: "offer_submitted",
-    createdBy: req.userId!,
-  });
-
-  // Notify seller
-  await db.insert(notificationsTable).values({
-    userId: listing.sellerId,
-    type: "offer",
-    title: "New offer received",
-    message: `You have received an offer of R ${(parseInt(offerPrice, 10) / 100).toLocaleString("en-ZA")} on your ${listing.suburb} property.`,
-    caseId: txCase.id,
-    listingId,
-    actionUrl: `/cases/${txCase.id}`,
-  });
-
-  if (triggeredOffer?.caseId) {
-    await db.insert(notificationsTable).values({
-      userId: triggeredOffer.buyerId,
-      type: "offer",
-      title: "72-hour clause activated",
-      message: "The seller has received a better offer. You have 72 hours to remove your suspensive conditions or the sale may proceed with the competing offer.",
-      caseId: triggeredOffer.caseId,
+    const [offer] = await tx.insert(offersTable).values({
       listingId,
-      actionUrl: `/cases/${triggeredOffer.caseId}`,
-    });
+      buyerId: req.userId!,
+      sellerId: listing.sellerId,
+      version: 1,
+      proposedBy: req.userId!,
+      offerPrice: parsedOfferPrice,
+      depositAmount: parseInt(depositAmount, 10),
+      financeType,
+      bondAmount: bondAmount ? parseInt(bondAmount, 10) : null,
+      occupationDate,
+      occupationalRent: occupationalRent ? parseInt(occupationalRent, 10) : null,
+      suspensiveConditions: suspensiveConditions ?? null,
+      fixturesList: fixturesList ?? null,
+      has72HourClause: has72HourClause ?? false,
+      message: message ?? null,
+    } as any).returning();
 
-    await db.insert(auditEventsTable).values({
-      caseId: triggeredOffer.caseId,
-      eventType: "72_hour_clause_activated",
-      description: "A better competing offer activated the 72-hour clause. The original buyer was notified.",
+    const [txCase] = await tx.insert(casesTable).values({
+      listingId,
+      offerId: offer.id,
+      stage: "offer_submitted",
+    }).returning();
+
+    await tx.update(offersTable).set({ caseId: txCase.id }).where(eq(offersTable.id, offer.id));
+    await tx.insert(casePartiesTable).values([
+      { caseId: txCase.id, role: "buyer", userId: req.userId!, name: buyer ? `${buyer.firstName} ${buyer.lastName}` : "Buyer", email: null },
+      { caseId: txCase.id, role: "seller", userId: listing.sellerId, name: seller ? `${seller.firstName} ${seller.lastName}` : "Seller", email: null },
+    ]);
+    await tx.insert(caseTasksTable).values([
+      { caseId: txCase.id, title: "Review submitted offer", assignedRole: "seller", status: "pending", lane: "seller", dueDate: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000), description: "Review the Offer to Purchase and either accept, decline, or counter." },
+      { caseId: txCase.id, title: "Confirm buyer details and verification tier", assignedRole: "seller", status: "pending", lane: "seller", description: "Check the buyer's verification status before responding to the offer." },
+    ]);
+    await tx.insert(auditEventsTable).values({
+      caseId: txCase.id,
+      eventType: "offer_submitted",
+      description: `Offer of R ${(parsedOfferPrice / 100).toLocaleString("en-ZA")} submitted by buyer.`,
       milestone: true,
-      stage: "suspensive_conditions",
+      stage: "offer_submitted",
       createdBy: req.userId!,
     });
-  }
+    await tx.insert(notificationsTable).values({
+      userId: listing.sellerId,
+      type: "offer",
+      title: "New offer received",
+      message: `You have received an offer of R ${(parsedOfferPrice / 100).toLocaleString("en-ZA")} on your ${listing.suburb} property.`,
+      caseId: txCase.id,
+      listingId,
+      actionUrl: `/cases/${txCase.id}`,
+    });
 
-  // Update listing status
-  await db.update(listingsTable).set({ status: "under_offer" }).where(eq(listingsTable.id, listingId));
+    if (triggeredOffer?.caseId) {
+      const [activation] = await tx.select({ id: auditEventsTable.id })
+        .from(auditEventsTable)
+        .where(and(
+          eq(auditEventsTable.caseId, triggeredOffer.caseId),
+          eq(auditEventsTable.eventType, "72_hour_clause_activated"),
+        ))
+        .limit(1);
+
+      if (!activation) {
+        await tx.insert(notificationsTable).values({
+          userId: triggeredOffer.buyerId,
+          type: "offer",
+          title: "72-hour clause activated",
+          message: "The seller has received a better offer. You have 72 hours to remove your suspensive conditions or the sale may proceed with the competing offer.",
+          caseId: triggeredOffer.caseId,
+          listingId,
+          actionUrl: `/cases/${triggeredOffer.caseId}`,
+        });
+        await tx.insert(auditEventsTable).values({
+          caseId: triggeredOffer.caseId,
+          eventType: "72_hour_clause_activated",
+          description: "A better competing offer activated the 72-hour clause. The original buyer was notified.",
+          milestone: true,
+          stage: "suspensive_conditions",
+          createdBy: req.userId!,
+        });
+      }
+    }
+
+    await tx.update(listingsTable).set({ status: "under_offer" }).where(eq(listingsTable.id, listingId));
+    return { offer, txCase };
+  });
 
   const updatedOffer = { ...formatOffer(offer), caseId: txCase.id };
   res.status(201).json(updatedOffer);
@@ -436,13 +471,3 @@ router.post("/offers/:offerId/sign", requireAuth, async (req: AuthRequest, res):
 });
 
 export default router;
-
-  const triggeredOffer = existingOffers.find(existing =>
-    existing.buyerId !== req.userId &&
-    existing.has72HourClause &&
-    ["accepted", "signed_buyer", "signed_seller", "fully_signed"].includes(existing.status) &&
-    parsedOfferPrice > existing.offerPrice
-  );
-
-  const existingOffers = await db.select().from(offersTable)
-    .where(eq(offersTable.listingId, listingId));

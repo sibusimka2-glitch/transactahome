@@ -2065,8 +2065,9 @@ async function runPathL() {
 
   const originalBuyer = await registerFreshBuyer("l1");
   const competingBuyer = await registerFreshBuyer("l2");
-  if (!originalBuyer.token || !competingBuyer.token) {
-    check("L: Both buyers registered", false);
+  const secondCompetingBuyer = await registerFreshBuyer("l3");
+  if (!originalBuyer.token || !competingBuyer.token || !secondCompetingBuyer.token) {
+    check("L: All buyers registered", false);
     return;
   }
 
@@ -2108,14 +2109,24 @@ async function runPathL() {
   check("L: Better competing offer submitted", competingOffer.status === 201,
     JSON.stringify(competingOffer.data));
 
+  const secondCompetingOffer = await api("POST", `/api/listings/${listing.id}/offers`, {
+    offerPrice: listing.askingPrice + 100000,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "cash",
+    occupationDate: "2026-11-10",
+    has72HourClause: false,
+  }, secondCompetingBuyer.token);
+  check("L: Second better competing offer submitted", secondCompetingOffer.status === 201,
+    JSON.stringify(secondCompetingOffer.data));
+
   const notifications = await api("GET", "/api/notifications", null, originalBuyer.token);
   check("L: Original buyer notifications load", notifications.status === 200,
     JSON.stringify(notifications.data));
-  const clauseNotification = (notifications.data ?? []).find(notification =>
+  const clauseNotifications = (notifications.data ?? []).filter(notification =>
     notification.caseId === originalCaseId &&
     `${notification.title} ${notification.message}`.toLowerCase().includes("72 hour")
   );
-  check("L: Original buyer receives 72-hour warning", !!clauseNotification,
+  check("L: Original buyer receives one 72-hour warning", clauseNotifications.length === 1,
     `notifications: ${(notifications.data ?? []).map(n => `${n.title}: ${n.message}`).join(" | ")}`);
 
   console.log(`\n✅ PATH L complete — original caseId: ${originalCaseId}`);
