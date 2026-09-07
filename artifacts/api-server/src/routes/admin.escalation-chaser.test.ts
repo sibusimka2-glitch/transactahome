@@ -1,0 +1,104 @@
+import express from "express";
+import supertest from "supertest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  execute: vi.fn(),
+  runGlobalEscalationChaser: vi.fn(),
+}));
+
+vi.mock("@workspace/db", () => ({
+  db: {
+    execute: mocks.execute,
+    insert: vi.fn(),
+  },
+  casesTable: {},
+  casePartiesTable: {},
+  caseTasksTable: {},
+  listingsTable: {},
+  offersTable: {},
+  usersTable: {},
+  auditEventsTable: {},
+}));
+
+vi.mock("../middlewares/auth", () => ({
+  requireAuth: (req: { userId?: string; userRole?: string }, _res: unknown, next: () => void) => {
+    req.userId = "admin-test-user";
+    req.userRole = "admin";
+    next();
+  },
+}));
+
+vi.mock("../services/deadline-chaser", () => ({
+  runGlobalEscalationChaser: mocks.runGlobalEscalationChaser,
+}));
+
+import adminRouter from "./admin";
+
+const app = express();
+app.use(express.json());
+app.use("/api", adminRouter);
+
+const counts = {
+  rows: [{ stalled: 0, at_risk: 0, on_track: 1 }],
+};
+
+beforeEach(() => {
+  mocks.execute.mockReset();
+  mocks.execute.mockResolvedValue(counts);
+  mocks.runGlobalEscalationChaser.mockReset();
+});
+
+describe("POST /api/admin/escalation-chaser lock", () => {
+  it("returns 409 for a second POST while the first chaser run is in flight", async () => {
+    let releaseChaser!: () => void;
+    let signalChaserStarted!: () => void;
+    const chaserStarted = new Promise<void>((resolve) => {
+      signalChaserStarted = resolve;
+    });
+
+    mocks.runGlobalEscalationChaser.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseChaser = resolve;
+          signalChaserStarted();
+        }),
+    );
+
+    const firstResponsePromise = supertest(app)
+      .post("/api/admin/escalation-chaser")
+      .then((response) => response);
+
+    await chaserStarted;
+
+    const secondResponse = await supertest(app)
+      .post("/api/admin/escalation-chaser")
+      .expect(409);
+
+    releaseChaser();
+    const firstResponse = await firstResponsePromise;
+
+    expect(firstResponse.status).toBe(200);
+    expect(secondResponse.body).toEqual({
+      error: "Escalation chaser is already running. Please wait for it to finish.",
+    });
+    expect(mocks.runGlobalEscalationChaser).toHaveBeenCalledTimes(1);
+  });
+
+  it("releases the lock when the chaser throws so the next POST succeeds", async () => {
+    mocks.runGlobalEscalationChaser
+      .mockRejectedValueOnce(new Error("simulated chaser crash"))
+      .mockResolvedValueOnce(undefined);
+
+    await supertest(app)
+      .post("/api/admin/escalation-chaser")
+      .expect(500, { error: "Failed to run escalation chaser" });
+
+    const retryResponse = await supertest(app)
+      .post("/api/admin/escalation-chaser")
+      .expect(200);
+
+    expect(retryResponse.body.ran).toBe(true);
+    expect(mocks.runGlobalEscalationChaser).toHaveBeenCalledTimes(2);
+  });
+});
