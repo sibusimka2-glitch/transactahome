@@ -1018,6 +1018,9 @@ async function runPathF() {
   check("Application status = declined (F)",
     bondStatus1.data?.application?.status === "declined",
     `got ${bondStatus1.data?.application?.status}`);
+  const firstDecline = declinedOffers.find(o => o.declineReason);
+  check("First round includes lender decline feedback (F)", !!firstDecline,
+    JSON.stringify(declinedOffers));
 
   // ── Core of Path F: Revise & Resubmit ─────────────────────────────────────
   console.log("\n📋 Revise & Resubmit — POST second /bond/apply (should be 202, not 409)…");
@@ -1066,6 +1069,31 @@ async function runPathF() {
   check("At least one approved offer after resubmit (F)", approvedAfterResubmit.length > 0,
     `approved: ${approvedAfterResubmit.length}/${resubmitOffers.length}`);
   check("recommendedId set after resubmit (F)", !!bondStatus2.data?.recommendedId);
+
+  const firstRoundHistory = (bondStatus2.data?.applicationHistory ?? [])
+    .find(round => round.application?.id === firstApplicationId);
+  check("Declined first application remains in bond history (F)", !!firstRoundHistory,
+    JSON.stringify(bondStatus2.data?.applicationHistory));
+  check("First-round lender feedback remains visible after resubmit (F)",
+    !!firstDecline && firstRoundHistory?.offers?.some(offer =>
+      offer.lenderName === firstDecline.lenderName &&
+      offer.status === "declined" &&
+      offer.declineReason === firstDecline.declineReason),
+    JSON.stringify(firstRoundHistory?.offers));
+
+  const timeline = await api("GET", `/api/cases/${caseId}/timeline`, null, buyer.token);
+  check("GET timeline after resubmit 200 (F)", timeline.status === 200);
+  const firstRoundOutcome = (timeline.data ?? []).find(event =>
+    event.eventType === "bond_application_outcome" &&
+    event.metadata?.applicationId === firstApplicationId);
+  check("Timeline preserves first declined application outcome (F)", !!firstRoundOutcome,
+    `events: ${(timeline.data ?? []).map(event => event.eventType).join(",")}`);
+  check("Timeline preserves first-round lender decline reason (F)",
+    !!firstDecline && firstRoundOutcome?.metadata?.lenderDecisions?.some(decision =>
+      decision.lenderName === firstDecline.lenderName &&
+      decision.status === "declined" &&
+      decision.declineReason === firstDecline.declineReason),
+    JSON.stringify(firstRoundOutcome?.metadata));
 
   console.log(`\n✅ PATH F complete — caseId: ${caseId}`);
 }

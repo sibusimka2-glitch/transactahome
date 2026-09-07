@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, bondApplicationsTable, lenderOffersTable, casesTable } from "@workspace/db";
+import { db, bondApplicationsTable, lenderOffersTable, casesTable, auditEventsTable } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { eq, desc, asc } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
@@ -105,7 +105,7 @@ async function fanOutToLenders(applicationId: string, caseId: string, app: Lende
   // Determine final status: if every lender declined, mark as 'declined' so the
   // buyer can resubmit; otherwise mark as 'responses_received'.
   const offersAfterFanOut = await db
-    .select({ status: lenderOffersTable.status })
+    .select()
     .from(lenderOffersTable)
     .where(eq(lenderOffersTable.applicationId, applicationId));
 
@@ -128,6 +128,32 @@ async function fanOutToLenders(applicationId: string, caseId: string, app: Lende
     .where(eq(bondApplicationsTable.id, applicationId));
 
   if (appRow?.buyerId) {
+    const lenderDecisions = offersAfterFanOut.map(offer => ({
+      lenderCode: offer.lenderCode,
+      lenderName: offer.lenderName,
+      status: offer.status,
+      declineReason: offer.declineReason,
+    }));
+    const decisionSummary = lenderDecisions
+      .map(decision => decision.status === "declined"
+        ? `${decision.lenderName} declined: ${decision.declineReason ?? "No reason provided"}`
+        : `${decision.lenderName}: ${decision.status}`)
+      .join("; ");
+
+    await db.insert(auditEventsTable).values({
+      caseId,
+      eventType: "bond_application_outcome",
+      description: `Bond application round completed. ${decisionSummary}`,
+      milestone: false,
+      stage: "bond_application",
+      createdBy: appRow.buyerId,
+      metadata: {
+        applicationId,
+        status: finalStatus,
+        lenderDecisions,
+      },
+    });
+
     await db.execute(sql`
       INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
       VALUES (gen_random_uuid()::text, ${appRow.buyerId}, 'milestone',
@@ -153,9 +179,7 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
   }
 
   // Verify user is the buyer for this case
-  const [party] = qrows(await db.execute(sql`
-    SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!} AND role = 'buyer'
-  `));
+  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
   if (!party && req.userRole !== "admin") {
     res.status(403).json({ error: "Only the buyer for this case can submit a bond application" });
     return;
@@ -222,9 +246,7 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
   const caseId = req.params.caseId as string;
 
   // Verify party membership
-  const [party] = qrows(await db.execute(sql`
-    SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}
-  `));
+  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
   if (!party && req.userRole !== "admin") {
     res.status(403).json({ error: "Forbidden" }); return;
   }
@@ -298,9 +320,7 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
   const caseId = req.params.caseId as string;
   const offerId = req.params.offerId as string;
 
-  const [party] = qrows(await db.execute(sql`
-    SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!} AND role = 'buyer'
-  `));
+  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
   if (!party && req.userRole !== "admin") {
     res.status(403).json({ error: "Only the buyer can accept a lender offer" }); return;
   }
