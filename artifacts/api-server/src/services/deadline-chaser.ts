@@ -184,10 +184,14 @@ export async function runGlobalEscalationChaser(): Promise<void> {
             if (alreadyNotified.length === 0) {
               await db.execute(sql`
                 INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
-                VALUES (gen_random_uuid()::text, ${admin.id}, 'milestone',
+                SELECT gen_random_uuid()::text, ${admin.id}, 'milestone',
                   ${alertTitle},
                   ${alertMessage},
-                  ${task.case_id}, ${'/cases/' + task.case_id})
+                  ${task.case_id}, ${'/cases/' + task.case_id}
+                WHERE EXISTS (
+                  SELECT 1 FROM case_tasks
+                  WHERE id = ${task.id} AND status IN ('pending', 'in_progress')
+                )
               `);
             }
           }
@@ -208,10 +212,14 @@ export async function runGlobalEscalationChaser(): Promise<void> {
         if (already.length === 0) {
           await db.execute(sql`
             INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
-            VALUES (gen_random_uuid()::text, ${responsible.user_id}, 'milestone',
+            SELECT gen_random_uuid()::text, ${responsible.user_id}, 'milestone',
               ${'SLA reminder: ' + task.title},
               ${`Task "${task.title}" is ${daysOverdue} day(s) overdue. Please complete it urgently.`},
-              ${task.case_id}, ${'/cases/' + task.case_id})
+              ${task.case_id}, ${'/cases/' + task.case_id}
+            WHERE EXISTS (
+              SELECT 1 FROM case_tasks
+              WHERE id = ${task.id} AND status IN ('pending', 'in_progress')
+            )
           `);
         }
       }
@@ -236,10 +244,14 @@ export async function runGlobalEscalationChaser(): Promise<void> {
             if (already.length === 0) {
               await db.execute(sql`
                 INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
-                VALUES (gen_random_uuid()::text, ${cp.user_id}, 'milestone',
+                SELECT gen_random_uuid()::text, ${cp.user_id}, 'milestone',
                   'Transaction at risk: overdue task',
                   ${`The task "${task.title}" is significantly overdue. The transaction may be delayed.`},
-                  ${task.case_id}, ${'/cases/' + task.case_id})
+                  ${task.case_id}, ${'/cases/' + task.case_id}
+                WHERE EXISTS (
+                  SELECT 1 FROM case_tasks
+                  WHERE id = ${task.id} AND status IN ('pending', 'in_progress')
+                )
               `);
             }
           }
