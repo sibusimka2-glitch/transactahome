@@ -240,6 +240,11 @@ router.post("/admin/escalation-chaser", requireAuth, requireAdmin, async (req: A
 // Requires: admin role.
 
 router.post("/admin/dev/backdate-tasks", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  if (process.env.NODE_ENV === "production") {
+    res.status(404).json({ error: "Not found" });
+    return;
+  }
+
   const { caseId, daysOverdue } = req.body;
   if (!caseId || typeof daysOverdue !== "number" || daysOverdue < 1) {
     res.status(400).json({ error: "caseId (string) and daysOverdue (number >= 1) are required" });
