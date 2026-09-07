@@ -3,6 +3,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db, listingsTable, mediaAssetsTable, tourHotspotsTable, tourRoomsTable } from "@workspace/db";
 import { optionalAuth, requireAuth, type AuthRequest } from "../middlewares/auth";
 import { upload } from "./upload";
+import fs from "node:fs/promises";
+import { isEquirectangularPanorama, readImageDimensions } from "../lib/panorama-dimensions";
 
 const router: IRouter = Router();
 
@@ -70,6 +72,16 @@ router.post("/listings/:listingId/tour/panorama", requireAuth, upload.single("fi
   if (!req.file) { res.status(400).json({ error: "No file provided" }); return; }
   if (!["image/jpeg", "image/png", "image/webp"].includes(req.file.mimetype)) {
     res.status(400).json({ error: "Panorama must be a JPEG, PNG, or WebP image" }); return;
+  }
+  const dimensions = readImageDimensions(await fs.readFile(req.file.path), req.file.mimetype);
+  if (!dimensions || !isEquirectangularPanorama(dimensions)) {
+    await fs.unlink(req.file.path).catch(() => undefined);
+    res.status(400).json({
+      error: dimensions
+        ? `This image is ${dimensions.width}×${dimensions.height}. Choose an equirectangular panorama that is approximately twice as wide as it is tall (2:1).`
+        : "Could not read this image. Choose a valid JPEG, PNG, or WebP panorama.",
+    });
+    return;
   }
   const [asset] = await db.insert(mediaAssetsTable).values({
     listingId, url: `/api/files/${req.file.filename}`, storageKey: req.file.filename,

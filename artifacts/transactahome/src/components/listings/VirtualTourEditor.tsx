@@ -8,6 +8,18 @@ import { useToast } from "@/hooks/use-toast"
 import { useVirtualTour, useVirtualTourActions } from "@/lib/virtual-tour"
 import { VirtualTourViewer } from "@/components/listings/VirtualTourViewer"
 
+const hasPanoramaAspectRatio = ({ width, height }: { width: number; height: number }) => {
+  const ratio = width / height
+  return ratio >= 1.9 && ratio <= 2.1
+}
+
+const getImageDimensions = async (file: File) => {
+  const bitmap = await createImageBitmap(file)
+  const dimensions = { width: bitmap.width, height: bitmap.height }
+  bitmap.close()
+  return dimensions
+}
+
 export function VirtualTourEditor({ listingId }: { listingId: string }) {
   const { toast } = useToast()
   const input = useRef<HTMLInputElement>(null)
@@ -25,6 +37,15 @@ export function VirtualTourEditor({ listingId }: { listingId: string }) {
     if (!file) return
     if (!file.type.startsWith("image/")) { toast({ variant: "destructive", title: "Please choose an image panorama" }); return }
     try {
+      const dimensions = await getImageDimensions(file)
+      if (!hasPanoramaAspectRatio(dimensions)) {
+        toast({
+          variant: "destructive",
+          title: "This image is not a 360° panorama",
+          description: `${dimensions.width}×${dimensions.height} images will look distorted. Choose an equirectangular image that is approximately twice as wide as it is tall (2:1).`,
+        })
+        return
+      }
       await actions.uploadRoom.mutateAsync({ file, name: name.trim() || file.name.replace(/\.[^.]+$/, "") })
       setName("")
       toast({ title: "Panorama added" })
