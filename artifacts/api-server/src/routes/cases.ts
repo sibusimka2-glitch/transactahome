@@ -2500,6 +2500,19 @@ router.post("/cases/:caseId/regress-stage", requireAuth, async (req: AuthRequest
     ));
     if (lockedRows.length === 0) return { kind: "not_found" as const };
 
+    if (req.userRole !== "admin") {
+      const [lockedParty] = await trx.select({ role: casePartiesTable.role })
+        .from(casePartiesTable)
+        .where(and(
+          eq(casePartiesTable.caseId, caseId),
+          eq(casePartiesTable.userId, req.userId!),
+          eq(casePartiesTable.status, "active"),
+        ));
+      if (lockedParty?.role !== "transfer_attorney") {
+        return { kind: "forbidden" as const };
+      }
+    }
+
     const currentStage = lockedRows[0].stage as string;
     const previousStage = STAGE_REGRESSION[currentStage];
     if (!previousStage) {
@@ -2560,6 +2573,10 @@ router.post("/cases/:caseId/regress-stage", requireAuth, async (req: AuthRequest
 
   if (regression.kind === "not_found") {
     res.status(404).json({ error: "Case not found" });
+    return;
+  }
+  if (regression.kind === "forbidden") {
+    res.status(403).json({ error: "Only the transfer attorney or admin can record a Deeds Office rejection" });
     return;
   }
   if (regression.kind === "conflict") {
