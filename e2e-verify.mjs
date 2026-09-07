@@ -540,6 +540,17 @@ async function runPathA() {
     prog7.data?.stage === "closed" || prog7.data?.status === "closed",
     JSON.stringify({ stage: prog7.data?.stage, status: prog7.data?.status }));
 
+  console.log("\n📋 Verify closed case rejects new professional invites…");
+  const closedInviteRes = await api("POST", `/api/cases/${caseId}/parties`, {
+    email: "advocate.mokoena@transactahome.dev",
+    role: "bond_attorney",
+  }, SELLER_TOKEN);
+  check("Closed case rejects professional invite (409)", closedInviteRes.status === 409,
+    `got ${closedInviteRes.status}: ${JSON.stringify(closedInviteRes.data)}`);
+  check("Closed invite error explains case is closed",
+    closedInviteRes.data?.error?.toLowerCase().includes("closed"),
+    JSON.stringify(closedInviteRes.data));
+
   // Verify listing marked sold
   const listingAfter = await api("GET", `/api/listings/${listingId}`, null, buyer.token);
   check("Listing status = sold after close", listingAfter.data?.status === "sold",
@@ -646,6 +657,17 @@ async function runPathB() {
   const lapseStatus = lapseRes.data?.status;
   check("Case OTP cancelled (lapsed)", lapseStatus === "cancelled" || lapseStatus === "lapsed",
     `got ${lapseStatus}`);
+
+  console.log("\n📋 Verify lapsed case rejects new professional invites…");
+  const lapsedInviteRes = await api("POST", `/api/cases/${caseId}/parties`, {
+    email: "advocate.mokoena@transactahome.dev",
+    role: "transfer_attorney",
+  }, SELLER_TOKEN);
+  check("Lapsed case rejects professional invite (409)", lapsedInviteRes.status === 409,
+    `got ${lapsedInviteRes.status}: ${JSON.stringify(lapsedInviteRes.data)}`);
+  check("Lapsed invite error explains case is cancelled or lapsed",
+    ["cancelled", "lapsed"].some(state => lapsedInviteRes.data?.error?.toLowerCase().includes(state)),
+    JSON.stringify(lapsedInviteRes.data));
 
   // Verify listing returns to 'live'
   const listingAfter = await api("GET", `/api/listings/${listingId}`, null, buyer.token);

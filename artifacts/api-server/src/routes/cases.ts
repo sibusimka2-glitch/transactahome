@@ -485,6 +485,22 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
   const [myParty] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
   if (!myParty && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
 
+  const [txCase] = await db.select({
+    status: casesTable.status,
+    stage: casesTable.stage,
+  }).from(casesTable).where(eq(casesTable.id, caseId));
+  if (!txCase) { res.status(404).json({ error: "Case not found" }); return; }
+
+  const terminalCaseStates = new Set(["closed", "cancelled", "lapsed"]);
+  if (terminalCaseStates.has(txCase.status) || terminalCaseStates.has(txCase.stage)) {
+    res.status(409).json({
+      error: `Cannot invite professionals to a ${txCase.status === "cancelled" ? "cancelled or lapsed" : "closed"} case`,
+      caseStatus: txCase.status,
+      caseStage: txCase.stage,
+    });
+    return;
+  }
+
   const { email, role } = req.body;
   if (!email || !role) { res.status(400).json({ error: "email and role are required" }); return; }
 
