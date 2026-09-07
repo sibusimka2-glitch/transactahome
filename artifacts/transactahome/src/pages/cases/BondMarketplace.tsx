@@ -38,6 +38,20 @@ function rateDisplay(rate: number | null) {
   return `${rate.toFixed(2)}% p.a.`
 }
 
+function applicationDate(value: string) {
+  return new Intl.DateTimeFormat("en-ZA", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(value))
+}
+
+function statusLabel(status: string) {
+  return status.replace(/_/g, " ").replace(/\b\w/g, letter => letter.toUpperCase())
+}
+
 interface Offer {
   id: string
   lenderCode: string
@@ -167,6 +181,61 @@ function OfferCard({ offer, rank, onAccept, accepting, disabled }: {
         )}
       </CardContent>
     </Card>
+  )
+}
+
+function HistoricalRound({ application, offers, roundNumber }: {
+  application: ApplicationState
+  offers: Offer[]
+  roundNumber: number
+}) {
+  return (
+    <section className="rounded-lg border bg-background p-3" aria-label={`Earlier application round ${roundNumber}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b pb-3">
+        <div>
+          <p className="text-sm font-semibold">Earlier round {roundNumber}</p>
+          <p className="text-xs text-muted-foreground">
+            Submitted {applicationDate(application.submittedAt)} · {fmt(application.loanAmount)} requested
+          </p>
+        </div>
+        <Badge variant="outline" className="border-red-200 bg-red-50 text-red-700">
+          {statusLabel(application.status)}
+        </Badge>
+      </div>
+      <div className="divide-y">
+        {offers.map(offer => (
+          <div key={offer.id} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+            <div className="flex min-w-0 items-start gap-2.5">
+              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted">
+                <Building2 className="h-4 w-4 text-muted-foreground" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold">{offer.lenderName}</p>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {offer.status === "declined"
+                    ? offer.declineReason || "No decline reason was provided."
+                    : offer.conditions || "No additional feedback was provided."}
+                </p>
+              </div>
+            </div>
+            <Badge
+              variant="outline"
+              className={cn(
+                "w-fit",
+                offer.status === "declined"
+                  ? "border-red-200 bg-red-50 text-red-700"
+                  : "border-green-200 bg-green-50 text-green-700",
+              )}
+            >
+              {statusLabel(offer.status)}
+            </Badge>
+          </div>
+        ))}
+        {offers.length === 0 && (
+          <p className="py-3 text-xs text-muted-foreground">No lender decisions were recorded for this round.</p>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -395,8 +464,9 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
   return (
     <div className="space-y-4">
       {/* Status header */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between rounded-lg border border-primary/20 bg-primary/5 p-3">
         <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-primary">Current application round</p>
           <p className="text-sm font-medium">
             Loan applied: {fmt(app.loanAmount)} · {app.termMonths / 12} year term
           </p>
@@ -451,16 +521,39 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
         </div>
       )}
 
-      {(app.status === "declined" || (bondData?.applicationHistory?.length ?? 0) > 0) && (
+      {app.status === "declined" && (
+        <div className="space-y-3">
+          <p className="text-sm font-semibold">Current lender decisions</p>
+          {sortedOffers.map((offer, index) => (
+            <OfferCard key={offer.id} offer={offer} rank={index} onAccept={() => {}} accepting={false} disabled />
+          ))}
+        </div>
+      )}
+
+      {(bondData?.applicationHistory?.length ?? 0) > 0 && (
         <div className="rounded-lg border bg-muted/20">
           <button type="button" className="flex w-full items-center justify-between p-3 text-left text-sm font-medium" onClick={() => setHistoryOpen(open => !open)}>
-            <span>Previous declined offers</span>
+            <span>
+              Earlier application rounds
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                ({bondData?.applicationHistory.length})
+              </span>
+            </span>
             <ChevronDown className={cn("h-4 w-4 transition-transform", historyOpen && "rotate-180")} />
           </button>
           {historyOpen && (
             <div className="space-y-3 border-t p-3">
-              {app.status === "declined" && sortedOffers.map((offer, index) => <OfferCard key={`current-history-${offer.id}`} offer={offer} rank={index} onAccept={() => {}} accepting={false} disabled />)}
-              {(bondData?.applicationHistory ?? []).flatMap(entry => entry.offers).map((offer, index) => <OfferCard key={`history-${offer.id}`} offer={offer} rank={index} onAccept={() => {}} accepting={false} disabled />)}
+              <p className="text-xs text-muted-foreground">
+                Compare previous lender feedback with the current round. Earlier decisions are read-only.
+              </p>
+              {(bondData?.applicationHistory ?? []).map((entry, index) => (
+                <HistoricalRound
+                  key={entry.application.id}
+                  application={entry.application}
+                  offers={entry.offers}
+                  roundNumber={(bondData?.applicationHistory.length ?? 0) - index}
+                />
+              ))}
             </div>
           )}
         </div>
