@@ -91,3 +91,34 @@ describe("POST /api/admin/dev/backdate-tasks route registration", () => {
     expect(mocks.execute).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("POST /api/admin/dev/backdate-health-reset route registration", () => {
+  it("is not registered in production", async () => {
+    const { app, adminRouter } = await loadApp("production");
+
+    await supertest(app)
+      .post("/api/admin/dev/backdate-health-reset")
+      .send({ caseId: "case-123", hoursAgo: 5 })
+      .expect(404);
+
+    expect(registeredRoutePaths(adminRouter)).not.toContain("/admin/dev/backdate-health-reset");
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it.each(["development", "test"])("is registered and usable in %s", async (nodeEnv) => {
+    mocks.execute.mockResolvedValueOnce({ rows: [{ id: "reset-123" }] });
+    const { app, adminRouter } = await loadApp(nodeEnv);
+
+    await supertest(app)
+      .post("/api/admin/dev/backdate-health-reset")
+      .send({ caseId: "case-123", hoursAgo: 5 })
+      .expect(200, {
+        caseId: "case-123",
+        hoursAgo: 5,
+        backdatedResetCount: 1,
+      });
+
+    expect(registeredRoutePaths(adminRouter)).toContain("/admin/dev/backdate-health-reset");
+    expect(mocks.execute).toHaveBeenCalledTimes(1);
+  });
+});
