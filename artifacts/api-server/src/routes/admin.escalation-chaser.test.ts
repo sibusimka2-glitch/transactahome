@@ -64,7 +64,7 @@ beforeEach(() => {
 
 describe("POST /api/admin/escalation-chaser lock", () => {
   it("returns 409 for a second POST while the first chaser run is in flight", async () => {
-    let releaseChaser!: () => void;
+    let releaseChaser!: (ran: boolean) => void;
     let signalChaserStarted!: () => void;
     const chaserStarted = new Promise<void>((resolve) => {
       signalChaserStarted = resolve;
@@ -72,7 +72,7 @@ describe("POST /api/admin/escalation-chaser lock", () => {
 
     mocks.runGlobalEscalationChaser.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
+        new Promise<boolean>((resolve) => {
           releaseChaser = resolve;
           signalChaserStarted();
         }),
@@ -84,24 +84,25 @@ describe("POST /api/admin/escalation-chaser lock", () => {
 
     await chaserStarted;
 
+    mocks.runGlobalEscalationChaser.mockResolvedValueOnce(false);
     const secondResponse = await supertest(app)
       .post("/api/admin/escalation-chaser")
       .expect(409);
 
-    releaseChaser();
+    releaseChaser(true);
     const firstResponse = await firstResponsePromise;
 
     expect(firstResponse.status).toBe(200);
     expect(secondResponse.body).toEqual({
       error: "Escalation chaser is already running. Please wait for it to finish.",
     });
-    expect(mocks.runGlobalEscalationChaser).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlobalEscalationChaser).toHaveBeenCalledTimes(2);
   });
 
   it("releases the lock when the chaser throws so the next POST succeeds", async () => {
     mocks.runGlobalEscalationChaser
       .mockRejectedValueOnce(new Error("simulated chaser crash"))
-      .mockResolvedValueOnce(undefined);
+      .mockResolvedValueOnce(true);
 
     await supertest(app)
       .post("/api/admin/escalation-chaser")

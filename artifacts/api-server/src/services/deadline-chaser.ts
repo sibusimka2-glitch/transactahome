@@ -7,7 +7,7 @@
  *   2× targetDays overdue   → healthStatus='stalled'
  */
 
-import { db, caseTasksTable, casePartiesTable, notificationsTable } from "@workspace/db";
+import { db, pool, caseTasksTable, casePartiesTable, notificationsTable } from "@workspace/db";
 import { eq, and, sql } from "drizzle-orm";
 
 const WARN_DAYS_BEFORE = 2;
@@ -108,6 +108,8 @@ export async function checkAndChaseDeadlines(caseId: string): Promise<{ warned: 
   return { warned, notified };
 }
 
+const ESCALATION_CHASER_LOCK_ID = 1_435_001;
+
 // ─── Global SLA escalation chaser ─────────────────────────────────────────────
 
 let escalationChaserRunning = false;
@@ -137,7 +139,41 @@ export function runGlobalEscalationChaserIfIdle(): Promise<EscalationChaserRunRe
   return runWithEscalationChaserLock(runGlobalEscalationChaser);
 }
 
-export async function runGlobalEscalationChaser(): Promise<void> {
+/**
+ * Runs the global chaser only when this database session can acquire the
+ * application-wide advisory lock. Session-scoped advisory locks are released
+ * by PostgreSQL when the client disconnects, including after an instance exits.
+ */
+export async function runGlobalEscalationChaser(): Promise<boolean> {
+  const client = await pool.connect();
+  let lockAcquired = false;
+
+  try {
+    const lockResult = await client.query<{ acquired: boolean }>(
+      "SELECT pg_try_advisory_lock($1) AS acquired",
+      [ESCALATION_CHASER_LOCK_ID],
+    );
+    lockAcquired = lockResult.rows[0]?.acquired === true;
+    if (!lockAcquired) return false;
+
+    await runGlobalEscalationChaserUnlocked();
+    return true;
+  } finally {
+    if (lockAcquired) {
+      try {
+        await client.query("SELECT pg_advisory_unlock($1)", [ESCALATION_CHASER_LOCK_ID]);
+        client.release();
+      } catch (error) {
+        client.release(error as Error);
+        throw error;
+      }
+    } else {
+      client.release();
+    }
+  }
+}
+
+async function runGlobalEscalationChaserUnlocked(): Promise<void> {
   const now = new Date();
 
   // Find all overdue tasks with target_days set across active cases

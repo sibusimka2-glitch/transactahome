@@ -337,3 +337,5 @@ export default router;
   const archiveId = Array.isArray(req.params.archiveId) ? req.params.archiveId[0] : req.params.archiveId;
 
   let parsedRetainUntil: Date | null | undefined;
+
+    const ran = await runGlobalEscalationChaser();
