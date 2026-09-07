@@ -1129,6 +1129,13 @@ router.patch("/cases/:caseId/bond-application", requireAuth, async (req: AuthReq
     return;
   }
 
+  // Admin access bypasses party-role checks, but never the cancelled-case
+  // invariant: bond tooling must not re-open a lapsed transaction.
+  if (txCase.status === "cancelled") {
+    res.status(409).json({ error: "Cannot update bond application status on a cancelled case" });
+    return;
+  }
+
   // Update bond status using raw SQL since the column was added via migration
   await db.execute(sql`UPDATE cases SET bond_application_status = ${status} WHERE id = ${caseId}`);
 

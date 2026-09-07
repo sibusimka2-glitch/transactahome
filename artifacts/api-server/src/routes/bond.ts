@@ -71,6 +71,14 @@ async function getApplicationHistory(caseId: string, currentApplicationId: strin
   );
 }
 
+async function isCaseCancelled(caseId: string) {
+  const [txCase] = await db
+    .select({ status: casesTable.status })
+    .from(casesTable)
+    .where(eq(casesTable.id, caseId));
+  return txCase?.status === "cancelled";
+}
+
 // Fan-out to all lenders — runs as fire-and-forget after response is sent
 async function fanOutToLenders(applicationId: string, caseId: string, app: LenderApplication) {
   const promises = LENDER_PROVIDERS.map(async provider => {
@@ -103,6 +111,10 @@ async function fanOutToLenders(applicationId: string, caseId: string, app: Lende
 
   const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every(o => o.status === "declined");
   const finalStatus = allDeclined ? "declined" : "responses_received";
+
+  // A case may be cancelled while lender responses are still in flight. Do not
+  // let the asynchronous result write make its bond application active again.
+  if (await isCaseCancelled(caseId)) return;
 
   await db
     .update(bondApplicationsTable)
@@ -291,6 +303,11 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
   `));
   if (!party && req.userRole !== "admin") {
     res.status(403).json({ error: "Only the buyer can accept a lender offer" }); return;
+  }
+
+  if (await isCaseCancelled(caseId)) {
+    res.status(409).json({ error: "Cannot accept a bond offer on a cancelled case" });
+    return;
   }
 
   const [offer] = await db
