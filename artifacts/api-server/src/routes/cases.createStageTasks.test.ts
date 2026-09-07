@@ -11,6 +11,8 @@
  */
 
 import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import supertest from "supertest";
+import express from "express";
 import {
   db,
   usersTable,
@@ -23,6 +25,15 @@ import {
 } from "@workspace/db";
 import { eq, and, inArray, ne, sql } from "drizzle-orm";
 import { createStageTasks } from "./cases";
+import authRouter from "./auth";
+
+const authApp = express();
+authApp.use(express.json());
+authApp.use((req, _res, next) => {
+  (req as any).log = { info: () => undefined };
+  next();
+});
+authApp.use("/api", authRouter);
 
 // ─── One-time setup ───────────────────────────────────────────────────────────
 
@@ -491,6 +502,82 @@ describe("createStageTasks", () => {
       );
 
     expect(allCaseNotifs.length).toBe(1);
+  });
+
+  it("notifies a bond originator when their pending invite is filled after lane tasks already exist", async () => {
+    const sellerId = trackUser(await seedUser({ email: `sel-late-bo-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-late-bo-${Date.now()}@test.invalid`, role: "buyer" }));
+    const invitedEmail = `late-bo-${Date.now()}@test.invalid`;
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    await db.insert(casePartiesTable).values({
+      caseId,
+      role: "bond_originator",
+      userId: null,
+      name: invitedEmail,
+      email: invitedEmail,
+      status: "invited",
+    });
+
+    expect(await createStageTasks(caseId, "attorneys_appointed")).toBe(7);
+
+    const beforeAcceptance = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.caseId, caseId),
+          eq(notificationsTable.type, "task_assigned"),
+        ),
+      );
+    expect(beforeAcceptance).toHaveLength(0);
+
+    const registration = await supertest(authApp)
+      .post("/api/auth/register")
+      .send({
+        email: invitedEmail,
+        password: "strong-test-password",
+        firstName: "Late",
+        lastName: "Originator",
+        popiaConsent: true,
+      });
+    expect(registration.status).toBe(201);
+
+    const [registeredUser] = await db
+      .select({ id: usersTable.id })
+      .from(usersTable)
+      .where(eq(usersTable.email, invitedEmail));
+    expect(registeredUser).toBeTruthy();
+    trackUser(registeredUser.id);
+
+    const [filledParty] = await db
+      .select()
+      .from(casePartiesTable)
+      .where(
+        and(
+          eq(casePartiesTable.caseId, caseId),
+          eq(casePartiesTable.role, "bond_originator"),
+        ),
+      );
+    expect(filledParty.userId).toBe(registeredUser.id);
+    expect(filledParty.status).toBe("active");
+
+    const taskNotifications = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.userId, registeredUser.id),
+          eq(notificationsTable.caseId, caseId),
+          eq(notificationsTable.type, "task_assigned"),
+        ),
+      );
+
+    expect(taskNotifications).toHaveLength(1);
+    expect(taskNotifications[0].title).toBe(
+      "Action required: Issue guarantee instructions to bond attorney",
+    );
+    expect(taskNotifications[0].actionUrl).toBe(`/cases/${caseId}`);
   });
 
   /**
