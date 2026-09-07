@@ -11,9 +11,12 @@ const PROFESSIONAL_CAPABILITIES = new Set(["transfer_attorney", "bond_attorney",
 const canonicalEmail = (email: string): string => email.trim().toLowerCase();
 
 function isUniqueViolation(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-  if ("code" in error && error.code === "23505") return true;
-  return "cause" in error && isUniqueViolation(error.cause);
+  let current: unknown = error;
+  while (current && typeof current === "object") {
+    if ("code" in current && current.code === "23505") return true;
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
 }
 
 /**
@@ -56,19 +59,89 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  let user: typeof usersTable.$inferSelect | undefined;
+  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  let registrationResult: { user: typeof usersTable.$inferSelect; linkedInvites: number };
   try {
-    [user] = await db.insert(usersTable).values({
-      email: normalizedEmail,
-      passwordHash,
-      firstName,
-      lastName,
-      phone: phone ?? null,
-      role: "individual",
-      capabilities: ["buyer"],
-      popiaConsentAt: new Date(),
-    }).returning();
+    registrationResult = await db.transaction(async (tx) => {
+      const [user] = await tx.insert(usersTable).values({
+        email: normalizedEmail,
+        passwordHash,
+        firstName,
+        lastName,
+        phone: phone ?? null,
+        role: "individual",
+        capabilities: ["buyer"],
+        popiaConsentAt: new Date(),
+      }).returning();
+
+      await tx.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
+
+      // Link pending invites and backfill notifications in the same transaction
+      // as the account and session, so an interrupted signup can be retried.
+      const pendingInvites = await tx
+        .select()
+        .from(casePartiesTable)
+        .where(
+          and(
+            sql`lower(trim(${casePartiesTable.email})) = ${user.email}`,
+            eq(casePartiesTable.status, "invited"),
+          )
+        );
+
+      let linkedInvites = 0;
+      for (const invite of pendingInvites) {
+        const [activatedInvite] = await tx
+          .update(casePartiesTable)
+          .set({ userId: user.id, status: "active" })
+          .where(
+            and(
+              eq(casePartiesTable.id, invite.id),
+              eq(casePartiesTable.status, "invited"),
+            ),
+          )
+          .returning({ id: casePartiesTable.id });
+
+        if (!activatedInvite) continue;
+        linkedInvites += 1;
+
+        await tx.insert(notificationsTable).values({
+          userId: user.id,
+          type: "milestone" as const,
+          title: "You have been added to a case",
+          message: `You have been added as ${invite.role.replace(/_/g, " ")} to a property transaction case.`,
+          caseId: invite.caseId,
+          actionUrl: `/cases/${invite.caseId}`,
+        });
+
+        const pendingLaneTasks = await tx
+          .select()
+          .from(caseTasksTable)
+          .where(
+            and(
+              eq(caseTasksTable.caseId, invite.caseId),
+              eq(caseTasksTable.lane, invite.role as any),
+              inArray(caseTasksTable.status, ["pending", "in_progress"]),
+            )
+          );
+
+        for (const task of pendingLaneTasks) {
+          await tx.insert(notificationsTable).values({
+            userId: user.id,
+            type: "task_assigned" as const,
+            title: `Action required: ${task.title}`,
+            message: task.description ?? `You have a task assigned to you on this case.`,
+            caseId: invite.caseId,
+            actionUrl: `/cases/${invite.caseId}`,
+          });
+        }
+      }
+
+      return { user, linkedInvites };
+    });
   } catch (error) {
+    // The pre-check is only an optimization; the unique constraint resolves
+    // simultaneous registrations authoritatively.
     if (isUniqueViolation(error)) {
       res.status(409).json({ error: "Email already registered" });
       return;
@@ -76,80 +149,8 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     throw error;
   }
 
-  // The pre-check above gives a quick response in the common case, while the
-  // unique constraint is authoritative when registrations race.
-  if (!user) {
-    res.status(409).json({ error: "Email already registered" });
-    return;
-  }
-
-  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-  await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
-
-  // Link any pending invites for this email and send backfill task notifications
-  const pendingInvites = await db
-    .select()
-    .from(casePartiesTable)
-    .where(
-      and(
-        sql`lower(trim(${casePartiesTable.email})) = ${user.email}`,
-        eq(casePartiesTable.status, "invited"),
-      )
-    );
-
-  for (const invite of pendingInvites) {
-    // Activate the party row
-    const [activatedInvite] = await db
-      .update(casePartiesTable)
-      .set({ userId: user.id, status: "active" })
-      .where(
-        and(
-          eq(casePartiesTable.id, invite.id),
-          eq(casePartiesTable.status, "invited"),
-        ),
-      )
-      .returning({ id: casePartiesTable.id });
-
-    // Another registration or invite-acceptance path may have activated this
-    // row since it was selected. Only the request that claimed it may notify.
-    if (!activatedInvite) continue;
-
-    // Notify about the case itself
-    await db.insert(notificationsTable).values({
-      userId: user.id,
-      type: "milestone" as const,
-      title: "You have been added to a case",
-      message: `You have been added as ${invite.role.replace(/_/g, " ")} to a property transaction case.`,
-      caseId: invite.caseId,
-      actionUrl: `/cases/${invite.caseId}`,
-    });
-
-    // Backfill any pending tasks in their lane
-    const pendingLaneTasks = await db
-      .select()
-      .from(caseTasksTable)
-      .where(
-        and(
-          eq(caseTasksTable.caseId, invite.caseId),
-          eq(caseTasksTable.lane, invite.role as any),
-          inArray(caseTasksTable.status, ["pending", "in_progress"]),
-        )
-      );
-
-    for (const task of pendingLaneTasks) {
-      await db.insert(notificationsTable).values({
-        userId: user.id,
-        type: "task_assigned" as const,
-        title: `Action required: ${task.title}`,
-        message: task.description ?? `You have a task assigned to you on this case.`,
-        caseId: invite.caseId,
-        actionUrl: `/cases/${invite.caseId}`,
-      });
-    }
-  }
-
-  req.log.info({ userId: user.id, linkedInvites: pendingInvites.length }, "User registered");
+  const { user, linkedInvites } = registrationResult;
+  req.log.info({ userId: user.id, linkedInvites }, "User registered");
   res.status(201).json({ user: formatUser(user), token });
 });
 

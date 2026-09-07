@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import express from "express";
 import {
@@ -104,6 +104,7 @@ function registration(email: string) {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   if (created.caseIds.length) {
     await db.delete(casesTable).where(inArray(casesTable.id, created.caseIds));
   }
@@ -134,6 +135,51 @@ describe("POST /auth/register invite activation", () => {
       .from(usersTable)
       .where(sql`lower(trim(${usersTable.email})) = ${`${localPart}@example.test`}`);
     expect(matchingUsers).toHaveLength(1);
+  });
+
+  it("rolls back an interrupted signup so the same email can retry safely", async () => {
+    const email = `retry-${crypto.randomUUID()}@example.test`;
+    const partyId = await seedInvitedParty(email);
+    const originalTransaction = db.transaction.bind(db);
+
+    vi.spyOn(db, "transaction").mockImplementationOnce((async (callback: any) =>
+      originalTransaction(async (tx) => {
+        const interruptedTx = new Proxy(tx as object, {
+          get(target, property, receiver) {
+            if (property === "insert") {
+              return (table: unknown) => {
+                if (table === notificationsTable) {
+                  throw new Error("injected notification failure");
+                }
+                return (tx as any).insert(table);
+              };
+            }
+            return Reflect.get(target, property, receiver);
+          },
+        });
+        return callback(interruptedTx);
+      })) as typeof db.transaction);
+
+    const interrupted = await registration(email);
+    expect(interrupted.status).toBe(500);
+
+    expect(await db.select().from(usersTable).where(eq(usersTable.email, email))).toHaveLength(0);
+    const [stillInvited] = await db.select().from(casePartiesTable).where(eq(casePartiesTable.id, partyId));
+    expect(stillInvited.status).toBe("invited");
+    expect(stillInvited.userId).toBeNull();
+
+    const retried = await registration(email);
+    expect(retried.status).toBe(201);
+    created.userIds.push(retried.body.user.id);
+
+    const [claimed] = await db.select().from(casePartiesTable).where(eq(casePartiesTable.id, partyId));
+    expect(claimed.status).toBe("active");
+    expect(claimed.userId).toBe(retried.body.user.id);
+    const notifications = await db
+      .select()
+      .from(notificationsTable)
+      .where(eq(notificationsTable.userId, retried.body.user.id));
+    expect(notifications.filter((item) => item.title === "You have been added to a case")).toHaveLength(1);
   });
 
   it("does not re-process an already-active invite on a second registration", async () => {
