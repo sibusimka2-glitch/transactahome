@@ -9,6 +9,7 @@
     "start": "node --enable-source-maps ./dist/index.mjs",
     "typecheck": "tsc --build ../../lib/db ../../lib/api-zod && tsc -p tsconfig.json --noEmit",
     "seed": "tsx src/seed.ts",
+    "reconcile-accounts": "tsx src/reconcile-accounts.ts",
     "test": "vitest run"
   },
   "dependencies": {
