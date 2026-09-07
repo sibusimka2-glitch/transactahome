@@ -5,6 +5,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { pollUntil } from "./e2e-poll.mjs";
 
 const BASE = "http://localhost:8080";
 const SELLER_TOKEN = "dev-seller-session-token-thabo";
@@ -58,26 +59,6 @@ function check(label, condition, detail = "") {
 async function login(email, password = "Password1!") {
   const res = await api("POST", "/api/auth/login", { email, password });
   return res.data.token ?? null;
-}
-
-/**
- * Polls fn() every intervalMs until it returns truthy or timeoutMs elapses.
- * Returns true if fn() succeeded within the timeout, false otherwise.
- */
-async function pollUntil(fn, timeoutMs = 10000, intervalMs = 500, label = "poll") {
-  const startedAt = Date.now();
-  const deadline = startedAt + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await fn()) {
-      const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1).replace(/\.0$/, "");
-      console.log(`   ⏱ ${label} resolved in ${elapsedSeconds} s`);
-      return true;
-    }
-    await new Promise(r => setTimeout(r, intervalMs));
-  }
-  const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1).replace(/\.0$/, "");
-  console.log(`   ⚠️ ${label} timed out after ${elapsedSeconds} s`);
-  return false;
 }
 
 async function registerFreshBuyer(suffix = "") {
