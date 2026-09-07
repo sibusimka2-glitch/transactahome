@@ -1,7 +1,7 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { ensureTables } from "./lib/ensure-tables";
-import { runGlobalEscalationChaser } from "./services/deadline-chaser";
+import { runGlobalEscalationChaserIfIdle } from "./services/deadline-chaser";
 import {
   ARCHIVE_CLEANUP_INTERVAL_MS,
   cleanupExpiredCaseArchives,
@@ -36,7 +36,14 @@ ensureTables()
       logger.info({ port }, "Server listening");
 
       // Run global SLA escalation chaser every 5 minutes
-      setInterval(() => runGlobalEscalationChaser().catch(err => logger.warn({ err }, "Escalation chaser error")), 5 * 60 * 1000);
+      setInterval(
+        () => runGlobalEscalationChaserIfIdle()
+          .then(result => {
+            if (!result.ran) logger.info("Escalation chaser skipped because another run is active");
+          })
+          .catch(err => logger.warn({ err }, "Escalation chaser error")),
+        5 * 60 * 1000,
+      );
 
       const runArchiveCleanup = () => cleanupExpiredCaseArchives()
         .then(deleted => logger.info({ deleted }, "Case archive retention cleanup complete"))

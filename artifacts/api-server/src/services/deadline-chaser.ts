@@ -110,6 +110,33 @@ export async function checkAndChaseDeadlines(caseId: string): Promise<{ warned: 
 
 // ─── Global SLA escalation chaser ─────────────────────────────────────────────
 
+let escalationChaserRunning = false;
+
+export type EscalationChaserRunResult<T> =
+  | { ran: false }
+  | { ran: true; result: T };
+
+/**
+ * Runs an operation while holding the process-level escalation chaser lock.
+ * All scheduled and manual entry points must use this wrapper.
+ */
+export async function runWithEscalationChaserLock<T>(
+  operation: () => Promise<T>,
+): Promise<EscalationChaserRunResult<T>> {
+  if (escalationChaserRunning) return { ran: false };
+
+  escalationChaserRunning = true;
+  try {
+    return { ran: true, result: await operation() };
+  } finally {
+    escalationChaserRunning = false;
+  }
+}
+
+export function runGlobalEscalationChaserIfIdle(): Promise<EscalationChaserRunResult<void>> {
+  return runWithEscalationChaserLock(runGlobalEscalationChaser);
+}
+
 export async function runGlobalEscalationChaser(): Promise<void> {
   const now = new Date();
 

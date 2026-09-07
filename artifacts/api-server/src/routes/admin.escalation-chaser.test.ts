@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
   runGlobalEscalationChaser: vi.fn(),
+  runWithEscalationChaserLock: vi.fn(),
 }));
 
 vi.mock("@workspace/db", () => ({
@@ -31,6 +32,7 @@ vi.mock("../middlewares/auth", () => ({
 
 vi.mock("../services/deadline-chaser", () => ({
   runGlobalEscalationChaser: mocks.runGlobalEscalationChaser,
+  runWithEscalationChaserLock: mocks.runWithEscalationChaserLock,
 }));
 
 import adminRouter from "./admin";
@@ -47,6 +49,17 @@ beforeEach(() => {
   mocks.execute.mockReset();
   mocks.execute.mockResolvedValue(counts);
   mocks.runGlobalEscalationChaser.mockReset();
+  mocks.runWithEscalationChaserLock.mockReset();
+  let running = false;
+  mocks.runWithEscalationChaserLock.mockImplementation(async (operation: () => Promise<unknown>) => {
+    if (running) return { ran: false };
+    running = true;
+    try {
+      return { ran: true, result: await operation() };
+    } finally {
+      running = false;
+    }
+  });
 });
 
 describe("POST /api/admin/escalation-chaser lock", () => {
