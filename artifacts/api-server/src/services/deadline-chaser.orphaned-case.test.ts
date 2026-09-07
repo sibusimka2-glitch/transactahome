@@ -247,7 +247,7 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
 });
 
 describe("runGlobalEscalationChaser — missing responsible role", () => {
-  it("alerts admins without sending an escalation to an unrelated party", async () => {
+  it("alerts admins once across repeated runs without escalating to an unrelated party", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
     const adminId = trackUser(await seedUser({ email: `admin-missing-role-${stamp}@test.invalid`, role: "admin" }));
     const sellerId = trackUser(await seedUser({ email: `sel-missing-role-${stamp}@test.invalid`, role: "seller" }));
@@ -263,6 +263,7 @@ describe("runGlobalEscalationChaser — missing responsible role", () => {
     });
     await seedOverdueTask(caseId, "transfer_attorney");
 
+    await runGlobalEscalationChaser();
     await runGlobalEscalationChaser();
 
     const buyerEscalations = await db
