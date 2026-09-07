@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
-import { Loader2, CheckCircle2, XCircle, Clock, TrendingDown, Award, Building2, Info } from "lucide-react"
+import { Loader2, CheckCircle2, XCircle, Clock, TrendingDown, Award, Building2, ChevronDown, Info, RotateCcw } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 const LENDER_LOGOS: Record<string, string> = {
@@ -58,6 +58,10 @@ interface ApplicationState {
   loanAmount: number
   depositAmount: number
   propertyValue: number
+  incomeMonthly: number
+  expensesMonthly: number
+  employmentType: string
+  employmentDurationMonths: number
   termMonths: number
   submittedAt: string
 }
@@ -68,6 +72,7 @@ interface BondData {
   rankedOffers: string[]
   pendingResponses: number
   totalLenders: number
+  applicationHistory: Array<{ application: ApplicationState; offers: Offer[] }>
 }
 
 function OfferCard({ offer, rank, onAccept, accepting, disabled }: {
@@ -182,6 +187,7 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
   const [showForm, setShowForm] = useState(false)
   const [accepting, setAccepting] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
 
   // Form state
   const [loanAmount, setLoanAmount] = useState("")
@@ -258,6 +264,54 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
     } finally { setSubmitting(false) }
   }
 
+  function openApplicationForm(application?: ApplicationState) {
+    if (application) {
+      setLoanAmount(String(application.loanAmount / 100))
+      setDepositAmount(String(application.depositAmount / 100))
+      setIncomeMonthly(String(application.incomeMonthly / 100))
+      setExpensesMonthly(String(application.expensesMonthly / 100))
+      setEmploymentType(application.employmentType || "employed")
+      setEmploymentDuration(String(application.employmentDurationMonths || 24))
+      setTermMonths(String(application.termMonths || 240))
+    }
+    setShowForm(true)
+  }
+
+  const applicationDialog = (
+    <Dialog open={showForm} onOpenChange={setShowForm}>
+      <DialogContent className="max-w-md">
+        <DialogHeader><DialogTitle>{bondData?.application?.status === "declined" ? "Revise Bond Application" : "Bond Application"}</DialogTitle></DialogHeader>
+        <div className="space-y-4 py-2 max-h-[60vh] overflow-y-auto pr-1">
+          <p className="text-xs text-muted-foreground">
+            {bondData?.application?.status === "declined"
+              ? "Your previous details are filled in below. Update what has changed, then resubmit to all lenders."
+              : "Your application will be assessed by 5 lenders simultaneously. Results appear within seconds."}
+          </p>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5"><Label>Loan Amount (ZAR)</Label><div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span><Input className="pl-6" placeholder="0" value={loanAmount} onChange={e => setLoanAmount(e.target.value)} inputMode="numeric" /></div></div>
+            <div className="space-y-1.5"><Label>Deposit (ZAR)</Label><div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span><Input className="pl-6" placeholder="0" value={depositAmount} onChange={e => setDepositAmount(e.target.value)} inputMode="numeric" /></div></div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5"><Label>Gross Monthly Income</Label><div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span><Input className="pl-6" placeholder="0" value={incomeMonthly} onChange={e => setIncomeMonthly(e.target.value)} inputMode="numeric" /></div></div>
+            <div className="space-y-1.5"><Label>Monthly Expenses</Label><div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span><Input className="pl-6" placeholder="0" value={expensesMonthly} onChange={e => setExpensesMonthly(e.target.value)} inputMode="numeric" /></div></div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Employment Type</Label>
+            <Select value={employmentType} onValueChange={setEmploymentType}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="employed">Permanently employed</SelectItem><SelectItem value="contract">Contract / temp</SelectItem><SelectItem value="self_employed">Self-employed</SelectItem></SelectContent></Select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1.5"><Label>Employment Duration</Label><Select value={employmentDuration} onValueChange={setEmploymentDuration}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="3">3 months</SelectItem><SelectItem value="6">6 months</SelectItem><SelectItem value="12">1 year</SelectItem><SelectItem value="24">2+ years</SelectItem><SelectItem value="60">5+ years</SelectItem></SelectContent></Select></div>
+            <div className="space-y-1.5"><Label>Loan Term</Label><Select value={termMonths} onValueChange={setTermMonths}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="120">10 years</SelectItem><SelectItem value="180">15 years</SelectItem><SelectItem value="240">20 years</SelectItem><SelectItem value="300">25 years</SelectItem></SelectContent></Select></div>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setShowForm(false)}>Cancel</Button>
+          <Button onClick={submitApplication} disabled={submitting}>{submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : bondData?.application?.status === "declined" ? "Resubmit to 5 lenders" : "Submit to 5 lenders"}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+
   async function acceptOffer(offerId: string) {
     setAccepting(offerId)
     try {
@@ -327,96 +381,13 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
             </p>
           </div>
           {isBuyer && (
-            <Button onClick={() => setShowForm(true)}>
+            <Button onClick={() => openApplicationForm()}>
               Apply for Bond Financing
             </Button>
           )}
         </div>
 
-        <Dialog open={showForm} onOpenChange={setShowForm}>
-          <DialogContent className="max-w-md">
-            <DialogHeader><DialogTitle>Bond Application</DialogTitle></DialogHeader>
-            <div className="space-y-4 py-2 max-h-[60vh] overflow-y-auto pr-1">
-              <p className="text-xs text-muted-foreground">Your application will be assessed by 5 lenders simultaneously. Results appear within seconds.</p>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>Loan Amount (ZAR)</Label>
-                  <div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span>
-                    <Input className="pl-6" placeholder="0" value={loanAmount} onChange={e => setLoanAmount(e.target.value)} inputMode="numeric" />
-                  </div>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Deposit (ZAR)</Label>
-                  <div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span>
-                    <Input className="pl-6" placeholder="0" value={depositAmount} onChange={e => setDepositAmount(e.target.value)} inputMode="numeric" />
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>Gross Monthly Income</Label>
-                  <div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span>
-                    <Input className="pl-6" placeholder="0" value={incomeMonthly} onChange={e => setIncomeMonthly(e.target.value)} inputMode="numeric" />
-                  </div>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Monthly Expenses</Label>
-                  <div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span>
-                    <Input className="pl-6" placeholder="0" value={expensesMonthly} onChange={e => setExpensesMonthly(e.target.value)} inputMode="numeric" />
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label>Employment Type</Label>
-                <Select value={employmentType} onValueChange={setEmploymentType}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="employed">Permanently employed</SelectItem>
-                    <SelectItem value="contract">Contract / temp</SelectItem>
-                    <SelectItem value="self_employed">Self-employed</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <Label>Employment Duration</Label>
-                  <Select value={employmentDuration} onValueChange={setEmploymentDuration}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="3">3 months</SelectItem>
-                      <SelectItem value="6">6 months</SelectItem>
-                      <SelectItem value="12">1 year</SelectItem>
-                      <SelectItem value="24">2+ years</SelectItem>
-                      <SelectItem value="60">5+ years</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1.5">
-                  <Label>Loan Term</Label>
-                  <Select value={termMonths} onValueChange={setTermMonths}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="120">10 years</SelectItem>
-                      <SelectItem value="180">15 years</SelectItem>
-                      <SelectItem value="240">20 years</SelectItem>
-                      <SelectItem value="300">25 years</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setShowForm(false)}>Cancel</Button>
-              <Button onClick={submitApplication} disabled={submitting}>
-                {submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : `Submit to ${5} lenders`}
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
+        {applicationDialog}
       </div>
     )
   }
@@ -456,8 +427,9 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
       </div>
 
       {/* Lender offer cards */}
-      <div className="space-y-3">
-        {sortedOffers.map((offer, i) => (
+      {app.status !== "declined" && (
+        <div className="space-y-3">
+          {sortedOffers.map((offer, i) => (
           <OfferCard
             key={offer.id}
             offer={offer}
@@ -466,17 +438,33 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
             accepting={accepting === offer.id}
             disabled={anyAccepted || !isBuyer}
           />
-        ))}
-        {/* Pending placeholder slots */}
-        {Array.from({ length: (bondData?.totalLenders ?? 5) - offers.length }).map((_, i) => (
+          ))}
+          {/* Pending placeholder slots */}
+          {Array.from({ length: (bondData?.totalLenders ?? 5) - offers.length }).map((_, i) => (
           <Card key={`pending-${i}`} className="border-dashed">
             <CardContent className="p-4 flex items-center gap-3 text-muted-foreground">
               <Clock className="h-4 w-4 animate-pulse" />
               <p className="text-sm">Awaiting lender response…</p>
             </CardContent>
           </Card>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
+
+      {(app.status === "declined" || (bondData?.applicationHistory?.length ?? 0) > 0) && (
+        <div className="rounded-lg border bg-muted/20">
+          <button type="button" className="flex w-full items-center justify-between p-3 text-left text-sm font-medium" onClick={() => setHistoryOpen(open => !open)}>
+            <span>Previous declined offers</span>
+            <ChevronDown className={cn("h-4 w-4 transition-transform", historyOpen && "rotate-180")} />
+          </button>
+          {historyOpen && (
+            <div className="space-y-3 border-t p-3">
+              {app.status === "declined" && sortedOffers.map((offer, index) => <OfferCard key={`current-history-${offer.id}`} offer={offer} rank={index} onAccept={() => {}} accepting={false} disabled />)}
+              {(bondData?.applicationHistory ?? []).flatMap(entry => entry.offers).map((offer, index) => <OfferCard key={`history-${offer.id}`} offer={offer} rank={index} onAccept={() => {}} accepting={false} disabled />)}
+            </div>
+          )}
+        </div>
+      )}
 
       {approved.length > 1 && !anyAccepted && isBuyer && (
         <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs text-blue-800 flex items-start gap-2">
@@ -489,11 +477,12 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
       {(bondData?.application?.status === "responses_received" || bondData?.application?.status === "declined") && approved.length === 0 && isBuyer && !anyAccepted && (
         <BondDeclineOutcome
           caseId={caseId}
-          onRevise={() => setBondData(null)}
+          onRevise={() => openApplicationForm(app)}
           onRefresh={onRefresh}
           authHeaders={authHeaders}
         />
       )}
+      {applicationDialog}
     </div>
   )
 }
@@ -540,10 +529,10 @@ function BondDeclineOutcome({ caseId, onRevise, onRefresh, authHeaders }: {
           onClick={() => setShowRevise(true)}
         >
           <p className="font-semibold text-sm flex items-center gap-2">
-            <span className="h-5 w-5 rounded-full bg-primary text-primary-foreground text-xs flex items-center justify-center shrink-0">1</span>
+            <RotateCcw className="h-5 w-5 text-primary shrink-0" />
             Revise &amp; Resubmit
           </p>
-          <p className="text-xs text-muted-foreground">Increase your deposit, adjust the term, or add a co-applicant and submit a new application to all lenders.</p>
+          <p className="text-xs text-muted-foreground">Update your income, expenses, deposit, employment details, or loan term and submit a revised application to all lenders.</p>
         </div>
 
         {/* Option 2: Let OTP Lapse */}
@@ -563,11 +552,11 @@ function BondDeclineOutcome({ caseId, onRevise, onRefresh, authHeaders }: {
         <div className="rounded-lg border bg-white p-4 space-y-3">
           <p className="font-semibold text-sm">Start a revised application</p>
           <p className="text-xs text-muted-foreground">
-            Your previous application will be replaced. Try increasing your deposit or extending the loan term to improve affordability.
+            Your previous application and lender feedback will remain available in history. Update the details that may improve affordability.
           </p>
           <div className="flex gap-2">
             <Button size="sm" onClick={() => { onRevise(); setShowRevise(false) }} className="flex-1">
-              Start New Application
+              Revise &amp; Resubmit
             </Button>
             <Button size="sm" variant="outline" onClick={() => setShowRevise(false)}>Cancel</Button>
           </div>

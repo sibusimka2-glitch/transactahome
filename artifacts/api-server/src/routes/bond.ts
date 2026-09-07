@@ -29,6 +29,48 @@ async function getOffers(applicationId: string) {
     .orderBy(asc(lenderOffersTable.createdAt));
 }
 
+async function getApplicationHistory(caseId: string, currentApplicationId: string) {
+  const applications = await db
+    .select()
+    .from(bondApplicationsTable)
+    .where(eq(bondApplicationsTable.caseId, caseId))
+    .orderBy(desc(bondApplicationsTable.createdAt));
+
+  return Promise.all(
+    applications
+      .filter(application => application.id !== currentApplicationId && application.status === "declined")
+      .map(async application => ({
+        application: {
+          id: application.id,
+          status: application.status,
+          loanAmount: application.loanAmount,
+          depositAmount: application.depositAmount,
+          propertyValue: application.propertyValue,
+          incomeMonthly: application.incomeMonthly,
+          expensesMonthly: application.expensesMonthly,
+          employmentType: application.employmentType,
+          employmentDurationMonths: application.employmentDurationMonths,
+          termMonths: application.termMonths,
+          submittedAt: application.createdAt,
+        },
+        offers: (await getOffers(application.id)).map(offer => ({
+          id: offer.id,
+          lenderCode: offer.lenderCode,
+          lenderName: offer.lenderName,
+          status: offer.status,
+          approvedAmount: offer.approvedAmount,
+          interestRate: offer.interestRate ? Number(offer.interestRate) : null,
+          termMonths: offer.termMonths,
+          monthlyPayment: offer.monthlyPayment,
+          conditions: offer.conditions,
+          declineReason: offer.declineReason,
+          buyerAccepted: offer.buyerAccepted,
+          createdAt: offer.createdAt,
+        })),
+      })),
+  );
+}
+
 // Fan-out to all lenders — runs as fire-and-forget after response is sent
 async function fanOutToLenders(applicationId: string, caseId: string, app: LenderApplication) {
   const promises = LENDER_PROVIDERS.map(async provider => {
@@ -182,6 +224,7 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
   }
 
   const rawOffers = await getOffers(application.id);
+  const applicationHistory = await getApplicationHistory(caseId, application.id);
   const ranked = rankOffers(rawOffers.map(o => ({
     ...o,
     interestRate: o.interestRate ? Number(o.interestRate) : null,
@@ -215,6 +258,8 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
       propertyValue: application.propertyValue,
       incomeMonthly: application.incomeMonthly,
       expensesMonthly: application.expensesMonthly,
+      employmentType: application.employmentType,
+      employmentDurationMonths: application.employmentDurationMonths,
       termMonths: application.termMonths,
       submittedAt: application.createdAt,
     },
@@ -231,6 +276,7 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
     recommendedReason,
     pendingResponses: offersPending,
     totalLenders: LENDER_PROVIDERS.length,
+    applicationHistory,
   });
 });
 
