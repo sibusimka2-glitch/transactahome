@@ -8,7 +8,7 @@
  * Each test writes non-default values directly to the DB, calls the real
  * HTTP route, and asserts the API response reflects those values.
  *
- * Runs against the real DATABASE_URL.  Each test creates isolated rows and
+ * Runs against the dedicated TEST_DATABASE_URL. Each test creates isolated rows and
  * cleans up in afterEach.
  */
 

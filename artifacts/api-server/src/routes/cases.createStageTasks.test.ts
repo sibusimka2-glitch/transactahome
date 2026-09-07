@@ -6,8 +6,8 @@
  *   2. Unfilled party slot → zero notifications for that lane.
  *   3. Re-entered stage after regression → no duplicate notifications (idempotency guard).
  *
- * Runs against the real DATABASE_URL (same DB as the server).  Each test
- * creates its own isolated case and cleans up afterwards.
+ * Runs against the dedicated TEST_DATABASE_URL selected by vitest.config.ts.
+ * Each test creates its own isolated case and cleans up afterwards.
  */
 
 import { describe, it, expect, afterEach, beforeAll } from "vitest";

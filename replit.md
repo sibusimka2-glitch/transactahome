@@ -9,7 +9,8 @@ _Replace the heading above with the project's name, and this line with one sente
 - `pnpm run build` — typecheck + build all packages
 - `pnpm run generate` — regenerate API hooks and Zod schemas together from the OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
-- Required env: `DATABASE_URL` — Postgres connection string
+- Required env: `DATABASE_URL` — development Postgres connection string
+- Required for API tests: `TEST_DATABASE_URL` — dedicated Postgres database; test startup rejects the development database
 - Optional chaser dedup env vars (hours): `CHASER_DEDUP_RESPONSIBLE_HOURS` (default `24`), `CHASER_DEDUP_COUNTERPARTY_HOURS` (default `48`), `CHASER_DEDUP_ADMIN_HOURS` (default `24`)
 
 ## Stack
