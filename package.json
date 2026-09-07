@@ -10,7 +10,9 @@
     "test:e2e-timeout": "node --test tests/e2e-timeout.test.mjs",
     "typecheck:libs": "tsc --build",
     "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck",
-    "verify:api-zod-typecheck": "node scripts/verify-api-zod-typecheck.mjs"
+    "verify:api-zod-typecheck": "node scripts/verify-api-zod-typecheck.mjs",
+    "verify:unsafe-array-sql": "node scripts/check-unsafe-array-sql.mjs",
+    "test:unsafe-array-sql": "node --test scripts/check-unsafe-array-sql.test.mjs"
   },
   "private": true,
   "dependencies": {

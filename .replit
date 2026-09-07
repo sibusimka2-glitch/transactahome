@@ -37,7 +37,7 @@ isValidation = true
 
 [[workflows.workflow.tasks]]
 task = "shell.exec"
-args = "cd /home/runner/workspace && npx tsc --build lib/db && pnpm --filter @workspace/api-server run typecheck"
+args = "cd /home/runner/workspace && pnpm run verify:unsafe-array-sql && npx tsc --build lib/db && pnpm --filter @workspace/api-server run typecheck"
 
 [[workflows.workflow]]
 name = "typecheck-web"
