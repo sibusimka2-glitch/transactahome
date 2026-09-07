@@ -34,23 +34,38 @@ interface OverdueTask {
 
 interface AdminCase {
   id: string
+
   listingSuburb: string
+
   listingCoverPhotoUrl: string | null
+
   offerPrice: number
+
   status: string
+
   stage: string
+
   healthStatus: "on_track" | "at_risk" | "stalled"
+
   pendingTaskCount: number
+
   overdueTasks: OverdueTask[]
+
   unassignedPros: boolean
+
   missingRoles: string[]
+
   bondOrigination: {
     originationMode: "app_led" | "human_assisted"
     escalationStatus: string
     complexityReasons: string[]
   }
+
   createdAt: string
+
   updatedAt: string
+
+  pendingRoles: string[]
 }
 
 interface AdminCasesData {
@@ -320,7 +335,8 @@ function UnassignedProsSection({
                       {c.bondOrigination.originationMode === "app_led" ? "TransactaHome originated" : "Human assistance required"}
                     </span>
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-800">
-                      <UserX className="h-3 w-3" /> Unassigned
+                      <UserX className="h-3 w-3" />
+                      {c.missingRoles.length > 0 ? "Unassigned" : "Pending"}
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground mb-2">
@@ -340,6 +356,19 @@ function UnassignedProsSection({
                           role={role}
                           onSuccess={onInviteSuccess}
                         />
+                      </div>
+                    ))}
+                    {c.pendingRoles.map(role => (
+                      <div key={role} className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-xs">
+                          <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                          <span className="text-amber-700 font-medium">
+                            {MISSING_ROLE_LABELS[role] ?? role}
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800">
+                          Pending
+                        </span>
                       </div>
                     ))}
                   </div>

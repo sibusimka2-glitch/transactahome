@@ -64,7 +64,7 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
 
     // Fetch all parties for these cases to find responsible person names
     const allParties = qrows(await db.execute(sql`
-      SELECT cp.case_id, cp.role, cp.name, cp.email, cp.user_id
+      SELECT cp.case_id, cp.role, cp.name, cp.email, cp.user_id, cp.status
       FROM case_parties cp
       WHERE cp.case_id IN (${caseIdList})
     `));
@@ -115,21 +115,31 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
 
     // Determine which cases are missing transfer_attorney or bond_attorney
     const proRoles = new Set(["transfer_attorney", "bond_attorney"]);
-    const partiesByCase: Record<string, Set<string>> = {};
+
+    const activeRolesByCase: Record<string, Set<string>> = {};
+    const invitedRolesByCase: Record<string, Set<string>> = {};
     for (const p of allParties) {
-      if (!partiesByCase[p.case_id]) partiesByCase[p.case_id] = new Set();
-      partiesByCase[p.case_id].add(p.role);
+      if (p.status === "active") {
+        if (!activeRolesByCase[p.case_id]) activeRolesByCase[p.case_id] = new Set();
+        activeRolesByCase[p.case_id].add(p.role);
+      } else if (p.status === "invited") {
+        if (!invitedRolesByCase[p.case_id]) invitedRolesByCase[p.case_id] = new Set();
+        invitedRolesByCase[p.case_id].add(p.role);
+      }
     }
 
     const result = allCases.map((c: any) => {
-      const assignedRoles = partiesByCase[c.id] ?? new Set();
+      const activeRoles = activeRolesByCase[c.id] ?? new Set();
+      const invitedRoles = invitedRolesByCase[c.id] ?? new Set();
       const bondApplication = bondByCase.get(c.id);
       const needsOriginator = bondApplication?.originationMode === "human_assisted"
         && bondApplication.escalationStatus !== "resolved";
-      const missingRoles = [
-        ...[...proRoles].filter(r => !assignedRoles.has(r)),
-        ...(needsOriginator && !assignedRoles.has("bond_originator") ? ["bond_originator"] : []),
+      const requiredRoles = [
+        ...proRoles,
+        ...(needsOriginator ? ["bond_originator"] : []),
       ];
+      const missingRoles = requiredRoles.filter(r => !activeRoles.has(r) && !invitedRoles.has(r));
+      const pendingRoles = requiredRoles.filter(r => !activeRoles.has(r) && invitedRoles.has(r));
       return {
         id: c.id,
         listingSuburb: c.suburb ?? "Property",
@@ -140,8 +150,9 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
         healthStatus: c.health_status ?? "on_track",
         pendingTaskCount: taskCountMap[c.id] ?? 0,
         overdueTasks: overdueByCase[c.id] ?? [],
-        unassignedPros: missingRoles.length > 0,
+        unassignedPros: missingRoles.length > 0 || pendingRoles.length > 0,
         missingRoles,
+        pendingRoles,
         bondOrigination: bondApplication ? {
           originationMode: bondApplication.originationMode,
           escalationStatus: bondApplication.escalationStatus,
@@ -299,3 +310,5 @@ router.post("/admin/dev/backdate-tasks", requireAuth, requireAdmin, async (req: 
 });
 
 export default router;
+
+    const invitedRolesByCase: Record<string, Set<string>> = {};
