@@ -7,6 +7,68 @@ import {
   offersTable,
 } from "@workspace/db";
 import { and, eq, isNotNull, lte } from "drizzle-orm";
+import { logger } from "../lib/logger";
+
+export const CLAUSE_72_RECOVERY_SIGNAL = "clause_72_startup_recovery";
+
+type Clause72Resolver = () => Promise<number>;
+
+export function createClause72RecoveryMonitor(
+  resolver: Clause72Resolver = resolveExpired72HourClauses,
+) {
+  let startupFailureActive = false;
+
+  return {
+    async runStartup(): Promise<void> {
+      try {
+        const resolved = await resolver();
+        logger.info(
+          { resolved, source: "startup" },
+          "Initial 72-hour clause resolution complete",
+        );
+      } catch (err) {
+        startupFailureActive = true;
+        logger.error(
+          {
+            err,
+            operationalSignal: CLAUSE_72_RECOVERY_SIGNAL,
+            source: "startup",
+            status: "active",
+          },
+          "Initial 72-hour clause recovery failed; expired transactions may remain pending",
+        );
+      }
+    },
+
+    async runTimer(): Promise<void> {
+      try {
+        const resolved = await resolver();
+        if (startupFailureActive) {
+          startupFailureActive = false;
+          logger.info(
+            {
+              operationalSignal: CLAUSE_72_RECOVERY_SIGNAL,
+              resolved,
+              source: "startup_recovery",
+              status: "resolved",
+            },
+            "72-hour clause startup recovery signal resolved",
+          );
+        }
+      } catch (err) {
+        logger.warn(
+          {
+            err,
+            operationalSignal: "clause_72_timer_failure",
+            source: "minute_timer",
+            status: "active",
+          },
+          "72-hour clause resolver timer error",
+        );
+      }
+    },
+  };
+}
 
 export async function resolveExpired72HourClauses(): Promise<number> {
   const now = new Date();

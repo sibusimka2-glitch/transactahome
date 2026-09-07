@@ -9,7 +9,7 @@ import {
   ARCHIVE_CLEANUP_INTERVAL_MS,
   cleanupExpiredCaseArchives,
 } from "./services/archive-retention";
-import { resolveExpired72HourClauses } from "./services/clause-72-resolver";
+import { createClause72RecoveryMonitor } from "./services/clause-72-resolver";
 
 const rawPort = process.env["PORT"];
 
@@ -62,8 +62,9 @@ ensureTables()
       // idempotent, so restarts and overlapping schedules are safe.
       void runArchiveCleanup();
       setInterval(runArchiveCleanup, ARCHIVE_CLEANUP_INTERVAL_MS);
-      setInterval(() => resolveExpired72HourClauses().catch(err => logger.warn({ err }, "72-hour clause resolver error")), 60 * 1000);
-      resolveExpired72HourClauses().catch(err => logger.warn({ err }, "Initial 72-hour clause resolution error"));
+      const clause72RecoveryMonitor = createClause72RecoveryMonitor();
+      setInterval(() => void clause72RecoveryMonitor.runTimer(), 60 * 1000);
+      void clause72RecoveryMonitor.runStartup();
     });
   })
   .catch(err => {
