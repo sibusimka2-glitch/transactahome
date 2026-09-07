@@ -2482,6 +2482,70 @@ async function runPathN() {
   }, SELLER_TOKEN);
   check("Hotspots cannot target a room outside the listing (N)", outsideTarget.status === 400,
     `${outsideTarget.status}: ${JSON.stringify(outsideTarget.data)}`);
+
+  const sourceRoom = finalRooms[0];
+  const createRaceTarget = await api("POST", `${tourPath}/rooms`, {
+    name: "Create race target",
+    panoramaAssetId: initialRooms[1].panoramaAssetId,
+    sortOrder: 1,
+  }, SELLER_TOKEN);
+  check("Create-hotspot race target room is ready (N)", createRaceTarget.status === 201,
+    `${createRaceTarget.status}: ${JSON.stringify(createRaceTarget.data)}`);
+
+  console.log("\n📋 Race hotspot creation against deleting its target room (N)…");
+  const [createHotspotRace, deleteCreateTargetRace] = await Promise.all([
+    api("POST", `${tourPath}/rooms/${sourceRoom.id}/hotspots`, {
+      targetRoomId: createRaceTarget.data?.id, yaw: 15, pitch: -5, label: "Create race",
+    }, SELLER_TOKEN),
+    api("DELETE", `${tourPath}/rooms/${createRaceTarget.data?.id}`, null, SELLER_TOKEN),
+  ]);
+  check("Create-hotspot race returns success or a clear validation response (N)",
+    [201, 400].includes(createHotspotRace.status),
+    `${createHotspotRace.status}: ${JSON.stringify(createHotspotRace.data)}`);
+  check("Create-hotspot target deletion succeeds (N)", deleteCreateTargetRace.status === 200,
+    `${deleteCreateTargetRace.status}: ${JSON.stringify(deleteCreateTargetRace.data)}`);
+  const afterCreateRace = await api("GET", tourPath, null, SELLER_TOKEN);
+  check("No hotspot remains connected to the deleted create-race target (N)",
+    (afterCreateRace.data?.rooms ?? []).every(room =>
+      room.hotspots.every(hotspot => hotspot.targetRoomId !== createRaceTarget.data?.id)),
+    JSON.stringify(afterCreateRace.data));
+
+  const retargetOriginal = await api("POST", `${tourPath}/rooms`, {
+    name: "Retarget original",
+    panoramaAssetId: initialRooms[1].panoramaAssetId,
+    sortOrder: 1,
+  }, SELLER_TOKEN);
+  const retargetDestination = await api("POST", `${tourPath}/rooms`, {
+    name: "Retarget destination",
+    panoramaAssetId: initialRooms[2].panoramaAssetId,
+    sortOrder: 2,
+  }, SELLER_TOKEN);
+  check("Retarget-hotspot race rooms are ready (N)",
+    retargetOriginal.status === 201 && retargetDestination.status === 201,
+    `original: ${retargetOriginal.status} ${JSON.stringify(retargetOriginal.data)}; destination: ${retargetDestination.status} ${JSON.stringify(retargetDestination.data)}`);
+  const hotspotToRetarget = await api("POST", `${tourPath}/rooms/${sourceRoom.id}/hotspots`, {
+    targetRoomId: retargetOriginal.data?.id, yaw: 30, pitch: 2, label: "Retarget race",
+  }, SELLER_TOKEN);
+  check("Hotspot to retarget is ready (N)", hotspotToRetarget.status === 201,
+    `${hotspotToRetarget.status}: ${JSON.stringify(hotspotToRetarget.data)}`);
+
+  console.log("\n📋 Race hotspot retargeting against deleting its destination room (N)…");
+  const [retargetRace, deleteRetargetTargetRace] = await Promise.all([
+    api("PATCH", `${tourPath}/rooms/${sourceRoom.id}/hotspots/${hotspotToRetarget.data?.id}`, {
+      targetRoomId: retargetDestination.data?.id,
+    }, SELLER_TOKEN),
+    api("DELETE", `${tourPath}/rooms/${retargetDestination.data?.id}`, null, SELLER_TOKEN),
+  ]);
+  check("Retarget-hotspot race returns success or a clear validation response (N)",
+    [200, 400].includes(retargetRace.status),
+    `${retargetRace.status}: ${JSON.stringify(retargetRace.data)}`);
+  check("Retarget-hotspot target deletion succeeds (N)", deleteRetargetTargetRace.status === 200,
+    `${deleteRetargetTargetRace.status}: ${JSON.stringify(deleteRetargetTargetRace.data)}`);
+  const afterRetargetRace = await api("GET", tourPath, null, SELLER_TOKEN);
+  check("No hotspot remains connected to the deleted retarget-race destination (N)",
+    (afterRetargetRace.data?.rooms ?? []).every(room =>
+      room.hotspots.every(hotspot => hotspot.targetRoomId !== retargetDestination.data?.id)),
+    JSON.stringify(afterRetargetRace.data));
 }
 
 async function runSuite() {

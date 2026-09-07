@@ -200,9 +200,16 @@ router.post("/listings/:listingId/tour/rooms/:roomId/hotspots", requireAuth, asy
   if (typeof targetRoomId !== "string" || !Number.isFinite(yaw) || !Number.isFinite(pitch) || (label !== undefined && typeof label !== "string")) {
     res.status(400).json({ error: "targetRoomId, yaw, and pitch are required" }); return;
   }
-  const rooms = await db.select({ id: tourRoomsTable.id }).from(tourRoomsTable).where(and(eq(tourRoomsTable.listingId, listingId), inArray(tourRoomsTable.id, [roomId, targetRoomId])));
-  if (rooms.length !== 2) { res.status(400).json({ error: "Both rooms must belong to this listing" }); return; }
-  const [hotspot] = await db.insert(tourHotspotsTable).values({ roomId, targetRoomId, yaw, pitch, label: label ?? null }).returning();
+  const hotspot = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM listings WHERE id = ${listingId} FOR UPDATE`);
+    const rooms = await tx.select({ id: tourRoomsTable.id }).from(tourRoomsTable)
+      .where(and(eq(tourRoomsTable.listingId, listingId), inArray(tourRoomsTable.id, [roomId, targetRoomId])));
+    if (rooms.length !== 2) return null;
+    const [created] = await tx.insert(tourHotspotsTable)
+      .values({ roomId, targetRoomId, yaw, pitch, label: label ?? null }).returning();
+    return created;
+  });
+  if (!hotspot) { res.status(400).json({ error: "Both rooms must belong to this listing" }); return; }
   res.status(201).json({ ...hotspot, label: hotspot.label ?? null });
 });
 
@@ -214,17 +221,23 @@ router.patch("/listings/:listingId/tour/rooms/:roomId/hotspots/:hotspotId", requ
     label !== undefined && typeof label !== "string" || targetRoomId !== undefined && typeof targetRoomId !== "string") {
     res.status(400).json({ error: "Invalid hotspot update" }); return;
   }
-  if (targetRoomId !== undefined) {
-    const [targetRoom] = await db.select({ id: tourRoomsTable.id }).from(tourRoomsTable)
-      .where(and(eq(tourRoomsTable.id, targetRoomId), eq(tourRoomsTable.listingId, listingId)));
-    if (!targetRoom) { res.status(400).json({ error: "targetRoomId must belong to this listing" }); return; }
-  }
-  const [hotspot] = await db.update(tourHotspotsTable).set({
-    ...(targetRoomId !== undefined ? { targetRoomId } : {}), ...(yaw !== undefined ? { yaw } : {}),
-    ...(pitch !== undefined ? { pitch } : {}), ...(label !== undefined ? { label } : {}),
-  }).where(and(eq(tourHotspotsTable.id, hotspotId), eq(tourHotspotsTable.roomId, roomId),
-    sql`EXISTS (SELECT 1 FROM tour_rooms WHERE tour_rooms.id = ${roomId} AND tour_rooms.listing_id = ${listingId})`)).returning();
-  if (!hotspot) { res.status(404).json({ error: "Hotspot not found" }); return; }
+  const result = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT id FROM listings WHERE id = ${listingId} FOR UPDATE`);
+    if (targetRoomId !== undefined) {
+      const [targetRoom] = await tx.select({ id: tourRoomsTable.id }).from(tourRoomsTable)
+        .where(and(eq(tourRoomsTable.id, targetRoomId), eq(tourRoomsTable.listingId, listingId)));
+      if (!targetRoom) return { invalidTarget: true, hotspot: null };
+    }
+    const [updated] = await tx.update(tourHotspotsTable).set({
+      ...(targetRoomId !== undefined ? { targetRoomId } : {}), ...(yaw !== undefined ? { yaw } : {}),
+      ...(pitch !== undefined ? { pitch } : {}), ...(label !== undefined ? { label } : {}),
+    }).where(and(eq(tourHotspotsTable.id, hotspotId), eq(tourHotspotsTable.roomId, roomId),
+      sql`EXISTS (SELECT 1 FROM tour_rooms WHERE tour_rooms.id = ${roomId} AND tour_rooms.listing_id = ${listingId})`)).returning();
+    return { invalidTarget: false, hotspot: updated ?? null };
+  });
+  if (result.invalidTarget) { res.status(400).json({ error: "targetRoomId must belong to this listing" }); return; }
+  if (!result.hotspot) { res.status(404).json({ error: "Hotspot not found" }); return; }
+  const hotspot = result.hotspot;
   res.json({ ...hotspot, label: hotspot.label ?? null });
 });
 
