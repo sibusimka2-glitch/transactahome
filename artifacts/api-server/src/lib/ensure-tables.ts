@@ -189,6 +189,12 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
     WHERE status != 'cancelled'
   `);
 
+  await executor.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS case_parties_case_id_role_active_unique
+    ON case_parties (case_id, role)
+    WHERE status != 'removed'
+  `);
+
   // Create case_archives table for buyer-specific archival of lapsed/cancelled cases
   await executor.execute(sql`
     CREATE TABLE IF NOT EXISTS case_archives (

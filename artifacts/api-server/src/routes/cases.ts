@@ -1497,6 +1497,22 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
   ;
   }
 
+  const [occupiedRole] = await tx.select({ id: casePartiesTable.id })
+    .from(casePartiesTable)
+    .where(and(
+      eq(casePartiesTable.caseId, caseId),
+      eq(casePartiesTable.role, role as any),
+      ne(casePartiesTable.status, "removed"),
+    ))
+    .limit(1)
+  ;
+
+  if (occupiedRole)
+  {
+    return { error: "role_occupied" as const }
+  ;
+  }
+
   let newParty
 ;
 
@@ -1657,6 +1673,13 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
     if (inviteResult.error === "not_found")
     {
       res.status(404).json({ error: "Case not found" })
+    ;
+    }
+    else if (inviteResult.error === "role_occupied")
+    {
+      res.status(409).json({
+        error: `A ${role.replace(/_/g, " ")} has already been added to this case`,
+      })
     ;
     }
     else

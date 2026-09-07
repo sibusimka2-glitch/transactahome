@@ -69,6 +69,11 @@ beforeAll(async () => {
     ON case_tasks (case_id, title)
     WHERE status != 'cancelled'
   `);
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS case_parties_case_id_role_active_unique
+    ON case_parties (case_id, role)
+    WHERE status != 'removed'
+  `);
 });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -199,6 +204,43 @@ afterEach(async () => {
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 describe("createStageTasks", () => {
+  it("allows only one simultaneous professional invite to fill a case role", async () => {
+    const stamp = `${Date.now()}-${Math.random()}`;
+    const adminId = trackUser(await seedUser({ email: `admin-invite-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `seller-invite-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buyer-invite-${stamp}@test.invalid`, role: "buyer" }));
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+    const token = crypto.randomUUID();
+
+    await db.insert(sessionsTable).values({
+      userId: adminId,
+      token,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+
+    const invite = (email: string) => supertest(app)
+      .post(`/api/cases/${caseId}/parties`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ role: "transfer_attorney", email });
+
+    const responses = await Promise.all([
+      invite(`attorney-a-${stamp}@test.invalid`),
+      invite(`attorney-b-${stamp}@test.invalid`),
+    ]);
+
+    expect(responses.map(response => response.status).sort()).toEqual([201, 409]);
+    expect(responses.find(response => response.status === 409)?.body).toEqual({
+      error: "A transfer attorney has already been added to this case",
+    });
+
+    const activeAttorneys = await db.select().from(casePartiesTable).where(and(
+      eq(casePartiesTable.caseId, caseId),
+      eq(casePartiesTable.role, "transfer_attorney"),
+      ne(casePartiesTable.status, "removed"),
+    ));
+    expect(activeAttorneys).toHaveLength(1);
+  });
+
   /**
    * Test 1: A party whose userId is filled receives a task_assigned
    * notification for every task in their lane.

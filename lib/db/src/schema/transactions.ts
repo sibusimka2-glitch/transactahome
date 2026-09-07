@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import { pgTable, text, timestamp, boolean, integer, jsonb, bigint, numeric, index, uniqueIndex } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
@@ -85,20 +86,28 @@ export const caseArchivesTable = pgTable(
     index("case_archives_archived_at_idx").on(table.archivedAt),
   ],
 );
-export const casePartiesTable = pgTable("case_parties", {
-  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
-  caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
-  role: text("role", {
-    enum: ["seller", "buyer", "transfer_attorney", "bond_attorney", "bond_originator"],
-  }).notNull(),
-  userId: text("user_id").references(() => usersTable.id),
-  name: text("name").notNull(),
-  email: text("email"),
-  status: text("status", {
-    enum: ["invited", "accepted", "active", "removed"],
-  }).notNull().default("active"),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const casePartiesTable = pgTable(
+  "case_parties",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
+    role: text("role", {
+      enum: ["seller", "buyer", "transfer_attorney", "bond_attorney", "bond_originator"],
+    }).notNull(),
+    userId: text("user_id").references(() => usersTable.id),
+    name: text("name").notNull(),
+    email: text("email"),
+    status: text("status", {
+      enum: ["invited", "accepted", "active", "removed"],
+    }).notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  table => [
+    uniqueIndex("case_parties_case_id_role_active_unique")
+      .on(table.caseId, table.role)
+      .where(sql`${table.status} != 'removed'`),
+  ],
+);
 
 export const caseTasksTable = pgTable("case_tasks", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
