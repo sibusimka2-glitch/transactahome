@@ -43,6 +43,21 @@ describe("canonical user email maintenance", () => {
     expect(parsed.email).toBe("legacy.user@example.com");
   });
 
+  it.each([
+    "not-an-email",
+    "missing-domain@",
+    "@missing-local.test",
+  ])("rejects malformed email addresses at the application boundary: %s", (email) => {
+    const parsed = insertUserSchema.safeParse({
+      email,
+      passwordHash: "hash",
+      firstName: "Invalid",
+      lastName: "Email",
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+
   it("normalizes safe legacy rows without losing or reassigning users", async () => {
     const id = await withoutCanonicalEmailGuards(() =>
       legacyUser(`  SAFE-${crypto.randomUUID()}@Example.Test  `),

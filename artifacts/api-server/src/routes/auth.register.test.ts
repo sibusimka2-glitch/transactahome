@@ -121,11 +121,38 @@ afterEach(async () => {
 });
 
 describe("POST /auth/register invite activation", () => {
-  it("rejects an address matching a mixed-case legacy user with outer whitespace", async () => {
-    const localPart = `legacy-${crypto.randomUUID()}`;
-    await seedUser(`  ${localPart.toUpperCase()}@Example.Test  `);
+  it.each([
+    "not-an-email",
+    "missing-domain@",
+    "@missing-local.test",
+  ])("rejects malformed email addresses without creating an account: %s", async (email) => {
+    const response = await registration(email);
 
-    const response = await registration(` ${localPart}@example.test `);
+    expect(response.status).toBe(400);
+    expect(response.body).toEqual({ error: "A valid email address is required" });
+    expect(await db.select().from(usersTable).where(eq(usersTable.email, email))).toHaveLength(0);
+  });
+
+  it("canonicalizes a valid mixed-case, whitespace-padded address before storage", async () => {
+    const localPart = `canonical-register-${crypto.randomUUID()}`;
+    const response = await registration(`  ${localPart.toUpperCase()}@Example.Test  `);
+
+    expect(response.status).toBe(201);
+    created.userIds.push(response.body.user.id);
+    expect(response.body.user.email).toBe(`${localPart}@example.test`);
+
+    const [storedUser] = await db
+      .select({ email: usersTable.email })
+      .from(usersTable)
+      .where(eq(usersTable.id, response.body.user.id));
+    expect(storedUser.email).toBe(`${localPart}@example.test`);
+  });
+
+  it("rejects a padded mixed-case address matching an existing canonical user", async () => {
+    const localPart = `legacy-${crypto.randomUUID()}`;
+    await seedUser(`${localPart}@example.test`);
+
+    const response = await registration(` ${localPart.toUpperCase()}@Example.Test `);
 
     expect(response.status).toBe(409);
     expect(response.body).toEqual({ error: "Email already registered" });

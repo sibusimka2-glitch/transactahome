@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import bcrypt from "bcryptjs";
-import { db, usersTable, sessionsTable, otpCodesTable, casePartiesTable, caseTasksTable, notificationsTable } from "@workspace/db";
+import { db, usersTable, sessionsTable, otpCodesTable, casePartiesTable, caseTasksTable, notificationsTable, insertUserSchema } from "@workspace/db";
 import { eq, and, gt, sql, inArray } from "drizzle-orm";
 import { formatUser } from "../lib/format";
 import { type AuthRequest, requireAuth } from "../middlewares/auth";
@@ -48,7 +48,12 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     return;
   }
 
-  const normalizedEmail = canonicalEmail(email);
+  const parsedEmail = insertUserSchema.shape.email.safeParse(email);
+  if (!parsedEmail.success) {
+    res.status(400).json({ error: "A valid email address is required" });
+    return;
+  }
+  const normalizedEmail = parsedEmail.data;
   const [existing] = await db
     .select({ id: usersTable.id })
     .from(usersTable)

@@ -51,7 +51,7 @@ export const sessionsTable = pgTable("sessions", {
 });
 
 export const insertUserSchema = createInsertSchema(usersTable, {
-  email: (schema) => schema.trim().toLowerCase(),
+  email: (schema) => schema.trim().toLowerCase().email(),
 }).omit({ id: true, createdAt: true, updatedAt: true });
 export type InsertUser = z.infer<typeof insertUserSchema>;
 export type User = typeof usersTable.$inferSelect;
