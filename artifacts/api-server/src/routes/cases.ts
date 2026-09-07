@@ -1,33 +1,117 @@
-import { Router, type IRouter } from "express";
-import { db, casesTable, casePartiesTable, caseTasksTable, caseDocumentsTable, auditEventsTable, offersTable, listingsTable, mediaAssetsTable, usersTable, notificationsTable, clearanceRequestsTable, bondApplicationsTable, caseIssuesTable } from "@workspace/db";
-import { eq, and, sql, inArray, ne, desc } from "drizzle-orm";
-import { requireAuth, type AuthRequest } from "../middlewares/auth";
-import path from "path";
-import fs from "fs";
-import { assembleAndDeliverFicaPacks } from "../services/fica-assembler";
-import { checkAndChaseDeadlines } from "../services/deadline-chaser";
-import { municipalityProvider } from "../services/municipality-provider";
+import 
+{
+ Router, type IRouter 
+}
+ from "express"
+;
 
-const router: IRouter = Router();
-const uploadDir = path.join(process.cwd(), "uploads");
-function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
+import 
+{
+ db, casesTable, casePartiesTable, caseTasksTable, caseDocumentsTable, auditEventsTable, offersTable, listingsTable, mediaAssetsTable, usersTable, notificationsTable, clearanceRequestsTable, bondApplicationsTable, caseIssuesTable 
+}
+ from "@workspace/db"
+;
+
+import 
+{
+ eq, and, sql, inArray, ne, desc 
+}
+ from "drizzle-orm"
+;
+
+import 
+{
+ requireAuth, type AuthRequest 
+}
+ from "../middlewares/auth"
+;
+
+import path from "path"
+;
+
+import fs from "fs"
+;
+
+import 
+{
+ assembleAndDeliverFicaPacks 
+}
+ from "../services/fica-assembler"
+;
+
+import 
+{
+ checkAndChaseDeadlines 
+}
+ from "../services/deadline-chaser"
+;
+
+import 
+{
+ municipalityProvider 
+}
+ from "../services/municipality-provider"
+;
+
+
+const router: IRouter = Router()
+;
+
+const uploadDir = path.join(process.cwd(), "uploads")
+;
+
+function qrows(result: any): any[] 
+{
+ return (result?.rows ?? []) as any[]
+;
+ 
+}
+
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof caseTasksTable.$inferSelect)[]) {
-  const deps = t.dependsOn ?? [];
-  const depTasks = allTasks?.filter(at => deps.includes(at.id)) ?? [];
+function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof caseTasksTable.$inferSelect)[]) 
+{
+
+  const deps = t.dependsOn ?? []
+;
+
+  const depTasks = allTasks?.filter(at => deps.includes(at.id)) ?? []
+;
+
   const blockedBy = depTasks
     .filter(dt => dt.status !== "completed")
-    .map(dt => ({ id: dt.id, title: dt.title, status: dt.status }));
-  let isBlocked = false;
-  if (deps.length > 0 && t.status === "pending" && allTasks) {
+    .map(dt => (
+{
+ id: dt.id, title: dt.title, status: dt.status 
+}
+))
+;
+
+  let isBlocked = false
+;
+
+  if (deps.length > 0 && t.status === "pending" && allTasks) 
+{
+
     // A task is blocked if any of its dependencies are not yet completed
-    isBlocked = depTasks.some(dt => dt.status !== "completed");
-  } else {
-    isBlocked = deps.length > 0 && t.status === "pending";
-  }
-  return {
+    isBlocked = depTasks.some(dt => dt.status !== "completed")
+;
+
+  
+}
+ else 
+{
+
+    isBlocked = deps.length > 0 && t.status === "pending"
+;
+
+  
+}
+
+  return 
+{
+
     id: t.id,
     caseId: t.caseId,
     title: t.title,
@@ -44,28 +128,52 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
     blockedReason: isBlocked ? `Blocked by: ${blockedBy.map(dt => dt.title).join(", ")}` : null,
     createdAt: t.createdAt.toISOString(),
     targetDays: t.targetDays ?? null,
-  };
+  
+}
+;
+
 }
 
-const VALID_TASK_STATUSES = new Set(["pending", "in_progress", "waiting", "completed", "blocked", "cancelled", "rejected"]);
 
-export async function assignPendingTasksToParty(caseId: string, role: string, userId: string) {
+const VALID_TASK_STATUSES = new Set(["pending", "in_progress", "waiting", "completed", "blocked", "cancelled", "rejected"])
+;
+
+
+export async function assignPendingTasksToParty(caseId: string, role: string, userId: string) 
+{
+
   const pendingLaneTasks = await db.select().from(caseTasksTable).where(
     and(
       eq(caseTasksTable.caseId, caseId),
       eq(caseTasksTable.lane, role as any),
       inArray(caseTasksTable.status, ["pending", "in_progress"]),
     )
-  );
+  )
+;
 
-  if (pendingLaneTasks.length > 0) {
+
+  if (pendingLaneTasks.length > 0) 
+{
+
     await db.update(caseTasksTable)
-      .set({ assignedUserId: userId })
-      .where(inArray(caseTasksTable.id, pendingLaneTasks.map(task => task.id)));
-  }
+      .set(
+{
+ assignedUserId: userId 
+}
+)
+      .where(inArray(caseTasksTable.id, pendingLaneTasks.map(task => task.id)))
+;
+
+  
+}
+
 
   const existingTaskNotifications = pendingLaneTasks.length > 0
-    ? await db.select({ title: notificationsTable.title }).from(notificationsTable).where(
+    ? await db.select(
+{
+ title: notificationsTable.title 
+}
+).from(notificationsTable).where(
         and(
           eq(notificationsTable.userId, userId),
           eq(notificationsTable.caseId, caseId),
@@ -76,65 +184,150 @@ export async function assignPendingTasksToParty(caseId: string, role: string, us
           ),
         ),
       )
-    : [];
-  const notifiedTitles = new Set(existingTaskNotifications.map(notification => notification.title));
+    : []
+;
 
-  for (const task of pendingLaneTasks) {
-    const title = `Action required: ${task.title}`;
-    if (notifiedTitles.has(title)) continue;
+  const notifiedTitles = new Set(existingTaskNotifications.map(notification => notification.title))
+;
 
-    await db.insert(notificationsTable).values({
+
+  for (const task of pendingLaneTasks) 
+{
+
+    const title = `Action required: ${task.title}`
+;
+
+    if (notifiedTitles.has(title)) continue
+;
+
+
+    await db.insert(notificationsTable).values(
+{
+
       userId,
       type: "task_assigned" as const,
       title,
       message: task.description ?? "You have a task assigned to you on this case.",
       caseId,
       actionUrl: `/cases/${caseId}`,
-    });
-    notifiedTitles.add(title);
-  }
-
-  return pendingLaneTasks.length;
+    
 }
+)
+;
+
+    notifiedTitles.add(title)
+;
+
+  
+}
+
+
+  return pendingLaneTasks.length
+;
+
+}
+
 
 // ─── GET /cases ───────────────────────────────────────────────────────────────
 
-router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const parties = await db.select({ caseId: casePartiesTable.caseId }).from(casePartiesTable).where(and(
+router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const parties = await db.select(
+{
+ caseId: casePartiesTable.caseId 
+}
+).from(casePartiesTable).where(and(
     eq(casePartiesTable.userId, req.userId!),
     eq(casePartiesTable.status, "active"),
-  ));
-  const caseIds = parties.map(p => p.caseId);
-  if (caseIds.length === 0) { res.json([]); return; }
+  ))
+;
 
-  const includeArchived = req.query.includeArchived === "true";
+  const caseIds = parties.map(p => p.caseId)
+;
+
+  if (caseIds.length === 0) 
+{
+ res.json([])
+;
+ return
+;
+ 
+}
+
+
+  const includeArchived = req.query.includeArchived === "true"
+;
+
 
   // Fetch archived case IDs for this user
   const archivedRows = await db.execute(sql`
     SELECT case_id FROM case_archives WHERE user_id = ${req.userId!}
-  `);
-  const archivedCaseIds = new Set(qrows(archivedRows).map((r: any) => r.case_id as string));
+  `)
+;
 
-  const cases = await db.select().from(casesTable).where(inArray(casesTable.id, caseIds)).orderBy(sql`${casesTable.updatedAt} DESC`);
+  const archivedCaseIds = new Set(qrows(archivedRows).map((r: any) => r.case_id as string))
+;
 
-  const result = await Promise.all(cases.map(async c => {
-    const isArchived = archivedCaseIds.has(c.id);
+
+  const cases = await db.select().from(casesTable).where(inArray(casesTable.id, caseIds)).orderBy(sql`${casesTable.updatedAt} DESC`)
+;
+
+
+  const result = await Promise.all(cases.map(async c => 
+{
+
+    const isArchived = archivedCaseIds.has(c.id)
+;
+
     // Skip archived cases unless explicitly requested
-    if (isArchived && !includeArchived) return null;
+    if (isArchived && !includeArchived) return null
+;
 
-    const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, c.offerId));
-    const [listing] = await db.select({ suburb: listingsTable.suburb, coverPhotoUrl: listingsTable.coverPhotoUrl }).from(listingsTable).where(eq(listingsTable.id, c.listingId));
-    const myParty = await db.select({ role: casePartiesTable.role }).from(casePartiesTable).where(and(
+
+    const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, c.offerId))
+;
+
+    const [listing] = await db.select(
+{
+ suburb: listingsTable.suburb, coverPhotoUrl: listingsTable.coverPhotoUrl 
+}
+).from(listingsTable).where(eq(listingsTable.id, c.listingId))
+;
+
+    const myParty = await db.select(
+{
+ role: casePartiesTable.role 
+}
+).from(casePartiesTable).where(and(
       eq(casePartiesTable.caseId, c.id),
       eq(casePartiesTable.userId, req.userId!),
       eq(casePartiesTable.status, "active"),
-    ));
-    const myRole = myParty[0]?.role ?? req.userRole ?? "";
-    // For pros, count only tasks in their lane; admins and sellers/buyers see their own lane tasks
+    ))
+;
+
+    const myRole = myParty[0]?.role ?? req.userRole ?? ""
+;
+
+    // For pros, count only tasks in their lane
+;
+ admins and sellers/buyers see their own lane tasks
     const pendingTasks = req.userRole === "admin"
-      ? await db.select({ count: sql<number>`count(*)` }).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`))
-      : await db.select({ count: sql<number>`count(*)` }).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), eq(caseTasksTable.lane, myRole as any), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`));
-    return {
+      ? await db.select(
+{
+ count: sql<number>`count(*)` 
+}
+).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`))
+      : await db.select(
+{
+ count: sql<number>`count(*)` 
+}
+).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), eq(caseTasksTable.lane, myRole as any), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`))
+;
+
+    return 
+{
+
       id: c.id,
       listingId: c.listingId,
       listingSuburb: listing?.suburb ?? "",
@@ -150,41 +343,105 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
       isArchived,
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
-    };
-  }));
-  res.json(result.filter(Boolean));
-});
+    
+}
+;
+
+  
+}
+))
+;
+
+  res.json(result.filter(Boolean))
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId ───────────────────────────────────────────────────────
 
-router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId));
-  if (!txCase) { res.status(404).json({ error: "Case not found" }); return; }
+router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId))
+;
+
+  if (!txCase) 
+{
+ res.status(404).json(
+{
+ error: "Case not found" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   // Check whether this user has archived the case
   const archivedRows = await db.execute(sql`
     SELECT 1 FROM case_archives WHERE case_id = ${caseId} AND user_id = ${req.userId!}
-  `);
-  const isArchived = qrows(archivedRows).length > 0;
+  `)
+;
 
-  const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, txCase.offerId));
-  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, txCase.listingId));
-  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
-  const tasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId)).orderBy(caseTasksTable.createdAt);
-  const [bondApplication] = await db.select({
+  const isArchived = qrows(archivedRows).length > 0
+;
+
+
+  const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, txCase.offerId))
+;
+
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, txCase.listingId))
+;
+
+  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId))
+;
+
+  const tasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId)).orderBy(caseTasksTable.createdAt)
+;
+
+  const [bondApplication] = await db.select(
+{
+
     originationMode: bondApplicationsTable.originationMode,
     escalationStatus: bondApplicationsTable.escalationStatus,
     complexityReasons: bondApplicationsTable.complexityReasons,
-  }).from(bondApplicationsTable)
+  
+}
+).from(bondApplicationsTable)
     .where(eq(bondApplicationsTable.caseId, caseId))
     .orderBy(sql`${bondApplicationsTable.createdAt} DESC`)
-    .limit(1);
+    .limit(1)
+;
 
-  const formatOfferFull = (o: typeof offersTable.$inferSelect) => ({
+
+  const formatOfferFull = (o: typeof offersTable.$inferSelect) => (
+{
+
     id: o.id, listingId: o.listingId, caseId: o.caseId ?? null,
     buyerId: o.buyerId, sellerId: o.sellerId, parentOfferId: o.parentOfferId ?? null,
     version: o.version, status: o.status, offerPrice: o.offerPrice, depositAmount: o.depositAmount,
@@ -193,9 +450,15 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
     fixturesList: o.fixturesList ?? null, has72HourClause: o.has72HourClause,
     signedDocumentUrl: o.signedDocumentUrl ?? null, declineReason: o.declineReason ?? null,
     createdAt: o.createdAt.toISOString(), updatedAt: o.updatedAt.toISOString(),
-  });
+  
+}
+)
+;
 
-  res.json({
+
+  res.json(
+{
+
     id: txCase.id,
     listingId: txCase.listingId,
     offerId: txCase.offerId,
@@ -203,228 +466,636 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
     status: txCase.status,
     stage: txCase.stage,
     bondApplicationStatus: txCase.bondApplicationStatus,
-    bondOrigination: bondApplication ?? {
+    bondOrigination: bondApplication ?? 
+{
+
       originationMode: "app_led",
       escalationStatus: "not_escalated",
       complexityReasons: [],
-    },
+    
+}
+,
     healthStatus: txCase.healthStatus,
     suspensiveDeadline: txCase.suspensiveDeadline ?? null,
     clause72ExpiresAt: txCase.clause72ExpiresAt?.toISOString() ?? null,
     clause72Resolution: txCase.clause72Resolution ?? null,
     isArchived,
-    parties: parties.map(p => ({
+    parties: parties.map(p => (
+{
+
       role: p.role, userId: p.userId ?? null, name: p.name,
       email: p.email ?? null, status: p.status,
-    })),
+    
+}
+)),
     tasks: tasks.map(t => formatTask(t, tasks)),
-    listing: listing ? {
+    listing: listing ? 
+{
+
       id: listing.id, status: listing.status, suburb: listing.suburb, city: listing.city,
       propertyType: listing.propertyType, beds: listing.beds, baths: listing.baths,
       garages: listing.garages, askingPrice: listing.askingPrice,
       coverPhotoUrl: listing.coverPhotoUrl ?? null, hasTour: listing.hasTour,
       erfSize: listing.erfSize ?? null, floorSize: listing.floorSize ?? null,
-    } : null,
+    
+}
+ : null,
     createdAt: txCase.createdAt.toISOString(),
     updatedAt: txCase.updatedAt.toISOString(),
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/timeline ──────────────────────────────────────────────
 
-router.get("/cases/:caseId/timeline", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.get("/cases/:caseId/timeline", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const events = await db.select().from(auditEventsTable).where(eq(auditEventsTable.caseId, caseId)).orderBy(sql`${auditEventsTable.createdAt} ASC`);
-  const result = await Promise.all(events.map(async e => {
-    const [creator] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName }).from(usersTable).where(eq(usersTable.id, e.createdBy));
-    return {
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const events = await db.select().from(auditEventsTable).where(eq(auditEventsTable.caseId, caseId)).orderBy(sql`${auditEventsTable.createdAt} ASC`)
+;
+
+  const result = await Promise.all(events.map(async e => 
+{
+
+    const [creator] = await db.select(
+{
+ firstName: usersTable.firstName, lastName: usersTable.lastName 
+}
+).from(usersTable).where(eq(usersTable.id, e.createdBy))
+;
+
+    return 
+{
+
       id: e.id, caseId: e.caseId, eventType: e.eventType, description: e.description,
       milestone: e.milestone, stage: e.stage ?? null, createdBy: e.createdBy,
       createdByName: creator ? `${creator.firstName} ${creator.lastName}` : null,
       metadata: e.metadata ?? null,
       createdAt: e.createdAt.toISOString(),
-    };
-  }));
-  res.json(result);
-});
+    
+}
+;
+
+  
+}
+))
+;
+
+  res.json(result)
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/tasks ─────────────────────────────────────────────────
 
-router.get("/cases/:caseId/tasks", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.get("/cases/:caseId/tasks", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const tasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId)).orderBy(caseTasksTable.createdAt);
-  res.json(tasks.map(t => formatTask(t, tasks)));
-});
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const tasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId)).orderBy(caseTasksTable.createdAt)
+;
+
+  res.json(tasks.map(t => formatTask(t, tasks)))
+;
+
+}
+)
+;
+
 
 // ─── PATCH /cases/:caseId/tasks/:taskId ───────────────────────────────────────
 
-router.patch("/cases/:caseId/tasks/:taskId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const taskId = Array.isArray(req.params.taskId) ? req.params.taskId[0] : req.params.taskId;
+router.patch("/cases/:caseId/tasks/:taskId", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const taskId = Array.isArray(req.params.taskId) ? req.params.taskId[0] : req.params.taskId
+;
+
 
   // Must be a case party
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   // Fetch the task
-  const [task] = await db.select().from(caseTasksTable).where(and(eq(caseTasksTable.id, taskId), eq(caseTasksTable.caseId, caseId)));
-  if (!task) { res.status(404).json({ error: "Task not found" }); return; }
+  const [task] = await db.select().from(caseTasksTable).where(and(eq(caseTasksTable.id, taskId), eq(caseTasksTable.caseId, caseId)))
+;
+
+  if (!task) 
+{
+ res.status(404).json(
+{
+ error: "Task not found" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   // Cross-lane authorization: only the party whose role matches the task lane may update it
-  if (req.userRole !== "admin") {
-    const myRole = party?.role ?? req.userRole ?? "";
-    if (task.lane !== myRole) {
-      res.status(403).json({
+  if (req.userRole !== "admin") 
+{
+
+    const myRole = party?.role ?? req.userRole ?? ""
+;
+
+    if (task.lane !== myRole) 
+{
+
+      res.status(403).json(
+{
+
         error: `This task belongs to the ${task.lane.replace(/_/g, " ")} lane. You (${myRole.replace(/_/g, " ")}) do not have permission to update it.`,
         taskLane: task.lane,
         yourRole: myRole,
-      });
-      return;
-    }
-  }
+      
+}
+)
+;
 
-  const { status, notes } = req.body;
+      return
+;
+
+    
+}
+
+  
+}
+
+
+  const 
+{
+ status, notes 
+}
+ = req.body
+;
+
 
   // Validate status enum
-  if (status !== undefined && !VALID_TASK_STATUSES.has(status)) {
-    res.status(400).json({
+  if (status !== undefined && !VALID_TASK_STATUSES.has(status)) 
+{
+
+    res.status(400).json(
+{
+
       error: `Invalid status "${status}". Must be one of: ${[...VALID_TASK_STATUSES].join(", ")}`,
-    });
-    return;
-  }
+    
+}
+)
+;
+
+    return
+;
+
+  
+}
+
 
   // Completed tasks are terminal. Re-opening one without also reconciling its
   // dependency chain would leave downstream tasks incorrectly unblocked.
-  if (task.status === "completed" && status !== undefined && status !== "completed") {
-    res.status(409).json({
+  if (task.status === "completed" && status !== undefined && status !== "completed") 
+{
+
+    res.status(409).json(
+{
+
       error: "Completed tasks cannot be re-opened",
       currentStatus: task.status,
       requestedStatus: status,
-    });
-    return;
-  }
+    
+}
+)
+;
+
+    return
+;
+
+  
+}
+
 
   // Block completing a task whose dependencies are not yet all completed
-  if (status === "completed") {
-    const deps = task.dependsOn ?? [];
-    if (deps.length > 0) {
-      const allTasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId));
-      const depTasks = allTasks.filter(at => deps.includes(at.id));
-      const stillBlocked = depTasks.some(dt => dt.status !== "completed");
-      if (stillBlocked) {
-        res.status(409).json({
+  if (status === "completed") 
+{
+
+    const deps = task.dependsOn ?? []
+;
+
+    if (deps.length > 0) 
+{
+
+      const allTasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId))
+;
+
+      const depTasks = allTasks.filter(at => deps.includes(at.id))
+;
+
+      const stillBlocked = depTasks.some(dt => dt.status !== "completed")
+;
+
+      if (stillBlocked) 
+{
+
+        res.status(409).json(
+{
+
           error: "Cannot complete this task: prerequisite tasks are not yet completed",
           blockedReason: "Waiting for prerequisite tasks to be completed",
-          blockedBy: depTasks.filter(dt => dt.status !== "completed").map(dt => ({ id: dt.id, title: dt.title, status: dt.status })),
-        });
-        return;
-      }
-    }
-  }
+          blockedBy: depTasks.filter(dt => dt.status !== "completed").map(dt => (
+{
+ id: dt.id, title: dt.title, status: dt.status 
+}
+)),
+        
+}
+)
+;
 
-  const updates: Partial<typeof caseTasksTable.$inferInsert> = {};
-  if (status !== undefined) updates.status = status;
-  if (notes !== undefined) updates.notes = notes;
-  if (status === "completed") updates.completedAt = new Date();
+        return
+;
+
+      
+}
+
+    
+}
+
+  
+}
+
+
+  const updates: Partial<typeof caseTasksTable.$inferInsert> = 
+{
+}
+;
+
+  if (status !== undefined) updates.status = status
+;
+
+  if (notes !== undefined) updates.notes = notes
+;
+
+  if (status === "completed") updates.completedAt = new Date()
+;
+
 
   const [updated] = await db.update(caseTasksTable).set(updates)
     .where(and(eq(caseTasksTable.id, taskId), eq(caseTasksTable.caseId, caseId)))
-    .returning();
-  if (!updated) { res.status(404).json({ error: "Task not found" }); return; }
+    .returning()
+;
 
-  if (status === "completed") {
-    await db.insert(auditEventsTable).values({
+  if (!updated) 
+{
+ res.status(404).json(
+{
+ error: "Task not found" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  if (status === "completed") 
+{
+
+    await db.insert(auditEventsTable).values(
+{
+
       caseId, eventType: "task_completed",
       description: `Task completed: ${updated.title}`,
       milestone: false, createdBy: req.userId!,
-    });
-  }
+    
+}
+)
+;
 
-  const allTasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId));
-  res.json(formatTask(updated, allTasks));
-});
+  
+}
+
+
+  const allTasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId))
+;
+
+  res.json(formatTask(updated, allTasks))
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/documents ─────────────────────────────────────────────
 
-router.get("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.get("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const docs = await db.select().from(caseDocumentsTable).where(eq(caseDocumentsTable.caseId, caseId)).orderBy(sql`${caseDocumentsTable.createdAt} DESC`);
-  const accessRole = party?.role ?? req.userRole!;
-  const filtered = docs.filter(d => !d.visibleToRoles || d.visibleToRoles.includes(accessRole));
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
 
-  const result = await Promise.all(filtered.map(async d => {
-    const [uploader] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName }).from(usersTable).where(eq(usersTable.id, d.uploadedBy));
-    return {
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const docs = await db.select().from(caseDocumentsTable).where(eq(caseDocumentsTable.caseId, caseId)).orderBy(sql`${caseDocumentsTable.createdAt} DESC`)
+;
+
+  const accessRole = party?.role ?? req.userRole!
+;
+
+  const filtered = docs.filter(d => !d.visibleToRoles || d.visibleToRoles.includes(accessRole))
+;
+
+
+  const result = await Promise.all(filtered.map(async d => 
+{
+
+    const [uploader] = await db.select(
+{
+ firstName: usersTable.firstName, lastName: usersTable.lastName 
+}
+).from(usersTable).where(eq(usersTable.id, d.uploadedBy))
+;
+
+    return 
+{
+
       id: d.id, caseId: d.caseId, label: d.label, documentType: d.documentType,
       url: `/api/cases/${caseId}/documents/${d.id}/download`,
       uploadedBy: d.uploadedBy,
       uploadedByName: uploader ? `${uploader.firstName} ${uploader.lastName}` : null,
       visibleToRoles: d.visibleToRoles ?? [],
       createdAt: d.createdAt.toISOString(),
-    };
-  }));
-  res.json(result);
-});
+    
+}
+;
+
+  
+}
+))
+;
+
+  res.json(result)
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/documents/:docId/download — auth-guarded file serve ───
 
-router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const docId = Array.isArray(req.params.docId) ? req.params.docId[0] : req.params.docId;
+router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const docId = Array.isArray(req.params.docId) ? req.params.docId[0] : req.params.docId
+;
+
 
   // Verify access
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
 
-  const [doc] = await db.select().from(caseDocumentsTable).where(and(eq(caseDocumentsTable.id, docId), eq(caseDocumentsTable.caseId, caseId)));
-  if (!doc) { res.status(404).json({ error: "Document not found" }); return; }
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const [doc] = await db.select().from(caseDocumentsTable).where(and(eq(caseDocumentsTable.id, docId), eq(caseDocumentsTable.caseId, caseId)))
+;
+
+  if (!doc) 
+{
+ res.status(404).json(
+{
+ error: "Document not found" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   // Check role-based visibility
-  if (doc.visibleToRoles && doc.visibleToRoles.length > 0 && !doc.visibleToRoles.includes(req.userRole!) && req.userRole !== "admin") {
-    res.status(403).json({ error: "You do not have permission to view this document" }); return;
-  }
+  if (doc.visibleToRoles && doc.visibleToRoles.length > 0 && !doc.visibleToRoles.includes(req.userRole!) && req.userRole !== "admin") 
+{
+
+    res.status(403).json(
+{
+ error: "You do not have permission to view this document" 
+}
+)
+;
+ return
+;
+
+  
+}
+
 
   // Serve the file from the upload directory
-  const fileKey = doc.storageKey;
-  const safeName = path.basename(fileKey);
-  if (safeName !== fileKey || fileKey.includes("..")) { res.status(400).json({ error: "Invalid file key" }); return; }
+  const fileKey = doc.storageKey
+;
 
-  const filePath = path.join(uploadDir, safeName);
-  if (!fs.existsSync(filePath)) {
+  const safeName = path.basename(fileKey)
+;
+
+  if (safeName !== fileKey || fileKey.includes("..")) 
+{
+ res.status(400).json(
+{
+ error: "Invalid file key" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const filePath = path.join(uploadDir, safeName)
+;
+
+  if (!fs.existsSync(filePath)) 
+{
+
     // File not found on disk — return a meaningful error (in dev, mock files may not exist)
-    res.status(404).json({ error: "File not found on storage. The document reference exists but the file was not uploaded to this server." });
-    return;
-  }
-  res.sendFile(filePath);
-});
+    res.status(404).json(
+{
+ error: "File not found on storage. The document reference exists but the file was not uploaded to this server." 
+}
+)
+;
+
+    return
+;
+
+  
+}
+
+  res.sendFile(filePath)
+;
+
+}
+)
+;
+
 
 // ─── POST /cases/:caseId/documents ────────────────────────────────────────────
 
-router.post("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.post("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const { label, documentType, fileKey, visibleToRoles } = req.body;
-  if (!label || !documentType || !fileKey) {
-    res.status(400).json({ error: "label, documentType and fileKey are required" });
-    return;
-  }
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const 
+{
+ label, documentType, fileKey, visibleToRoles 
+}
+ = req.body
+;
+
+  if (!label || !documentType || !fileKey) 
+{
+
+    res.status(400).json(
+{
+ error: "label, documentType and fileKey are required" 
+}
+)
+;
+
+    return
+;
+
+  
+}
+
 
   const roles = visibleToRoles
     ? visibleToRoles.split(",").map((r: string) => r.trim())
-    : ["seller", "buyer", "transfer_attorney", "bond_attorney", "admin"];
+    : ["seller", "buyer", "transfer_attorney", "bond_attorney", "admin"]
+;
 
-  const [doc] = await db.insert(caseDocumentsTable).values({
+
+  const [doc] = await db.insert(caseDocumentsTable).values(
+{
+
     caseId,
     label,
     documentType,
@@ -432,39 +1103,92 @@ router.post("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, re
     url: `/api/cases/${caseId}/documents/PLACEHOLDER/download`, // overwritten below
     uploadedBy: req.userId!,
     visibleToRoles: roles,
-  }).returning();
+  
+}
+).returning()
+;
+
 
   // Update URL with the real document ID (auth-guarded download endpoint)
   const [updated] = await db.update(caseDocumentsTable)
-    .set({ url: `/api/cases/${caseId}/documents/${doc.id}/download` })
+    .set(
+{
+ url: `/api/cases/${caseId}/documents/${doc.id}/download` 
+}
+)
     .where(eq(caseDocumentsTable.id, doc.id))
-    .returning();
+    .returning()
+;
 
-  await db.insert(auditEventsTable).values({
+
+  await db.insert(auditEventsTable).values(
+{
+
     caseId, eventType: "document_uploaded",
     description: `Document uploaded: ${label} (${documentType})`,
     milestone: false, createdBy: req.userId!,
-  });
+  
+}
+)
+;
 
-  const [uploader] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName }).from(usersTable).where(eq(usersTable.id, req.userId!));
 
-  res.status(201).json({
+  const [uploader] = await db.select(
+{
+ firstName: usersTable.firstName, lastName: usersTable.lastName 
+}
+).from(usersTable).where(eq(usersTable.id, req.userId!))
+;
+
+
+  res.status(201).json(
+{
+
     id: updated.id, caseId: updated.caseId, label: updated.label, documentType: updated.documentType,
     url: updated.url, uploadedBy: updated.uploadedBy,
     uploadedByName: uploader ? `${uploader.firstName} ${uploader.lastName}` : null,
     visibleToRoles: updated.visibleToRoles ?? [], createdAt: updated.createdAt.toISOString(),
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/offers ────────────────────────────────────────────────
 
-router.get("/cases/:caseId/offers", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.get("/cases/:caseId/offers", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const offers = await db.select().from(offersTable).where(eq(offersTable.caseId, caseId)).orderBy(offersTable.version);
-  const formatO = (o: typeof offersTable.$inferSelect) => ({
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const offers = await db.select().from(offersTable).where(eq(offersTable.caseId, caseId)).orderBy(offersTable.version)
+;
+
+  const formatO = (o: typeof offersTable.$inferSelect) => (
+{
+
     id: o.id, listingId: o.listingId, caseId: o.caseId ?? null,
     buyerId: o.buyerId, sellerId: o.sellerId, parentOfferId: o.parentOfferId ?? null,
     version: o.version, status: o.status, offerPrice: o.offerPrice,
@@ -473,127 +1197,352 @@ router.get("/cases/:caseId/offers", requireAuth, async (req: AuthRequest, res): 
     suspensiveConditions: o.suspensiveConditions ?? null, fixturesList: o.fixturesList ?? null,
     has72HourClause: o.has72HourClause, signedDocumentUrl: o.signedDocumentUrl ?? null,
     declineReason: o.declineReason ?? null, createdAt: o.createdAt.toISOString(), updatedAt: o.updatedAt.toISOString(),
-  });
-  res.json(offers.map(formatO));
-});
+  
+}
+)
+;
+
+  res.json(offers.map(formatO))
+;
+
+}
+)
+;
+
 
 // ─── POST /cases/:caseId/parties — invite a party ────────────────────────────
 
-router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const [myParty] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!myParty && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
 
-  const [txCase] = await db.select({
+
+  const [myParty] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!myParty && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const [txCase] = await db.select(
+{
+
     status: casesTable.status,
     stage: casesTable.stage,
-  }).from(casesTable).where(eq(casesTable.id, caseId));
-  if (!txCase) { res.status(404).json({ error: "Case not found" }); return; }
+  
+}
+).from(casesTable).where(eq(casesTable.id, caseId))
+;
 
-  const terminalCaseStates = new Set(["closed", "cancelled", "lapsed"]);
-  if (terminalCaseStates.has(txCase.status) || terminalCaseStates.has(txCase.stage)) {
-    res.status(409).json({
+  if (!txCase) 
+{
+ res.status(404).json(
+{
+ error: "Case not found" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const terminalCaseStates = new Set(["closed", "cancelled", "lapsed"])
+;
+
+  if (terminalCaseStates.has(txCase.status) || terminalCaseStates.has(txCase.stage)) 
+{
+
+    res.status(409).json(
+{
+
       error: `Cannot invite professionals to a ${txCase.status === "cancelled" ? "cancelled or lapsed" : "closed"} case`,
       caseStatus: txCase.status,
       caseStage: txCase.stage,
-    });
-    return;
-  }
+    
+}
+)
+;
 
-  const { email, role } = req.body;
-  if (!email || !role) { res.status(400).json({ error: "email and role are required" }); return; }
+    return
+;
 
-  const INVITABLE_ROLES = ["transfer_attorney", "bond_attorney", "bond_originator"];
-  if (!INVITABLE_ROLES.includes(role)) {
-    res.status(400).json({ error: `role must be one of: ${INVITABLE_ROLES.join(", ")}` });
-    return;
-  }
+  
+}
+
+
+  const 
+{
+ email, role 
+}
+ = req.body
+;
+
+  if (!email || !role) 
+{
+ res.status(400).json(
+{
+ error: "email and role are required" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const INVITABLE_ROLES = ["transfer_attorney", "bond_attorney", "bond_originator"]
+;
+
+  if (!INVITABLE_ROLES.includes(role)) 
+{
+
+    res.status(400).json(
+{
+ error: `role must be one of: ${INVITABLE_ROLES.join(", ")}` 
+}
+)
+;
+
+    return
+;
+
+  
+}
+
 
   // Role-based invite restrictions: seller invites attorney/bond atty, buyer invites bond originator
-  const myRole = myParty?.role ?? req.userRole ?? "";
-  const sellerRoles = ["transfer_attorney", "bond_attorney"];
-  const buyerRoles = ["bond_originator"];
-  if (req.userRole !== "admin") {
-    if (myRole === "seller" && !sellerRoles.includes(role)) {
-      res.status(403).json({ error: `Sellers can invite: ${sellerRoles.join(", ")}` }); return;
-    }
-    if (myRole === "buyer" && !buyerRoles.includes(role)) {
-      res.status(403).json({ error: `Buyers can invite: ${buyerRoles.join(", ")}` }); return;
-    }
-    if (!["seller", "buyer"].includes(myRole)) {
-      res.status(403).json({ error: "Only sellers and buyers can invite parties" }); return;
-    }
-  }
+  const myRole = myParty?.role ?? req.userRole ?? ""
+;
 
-  if (role === "bond_originator") {
-    const [application] = await db.select({
+  const sellerRoles = ["transfer_attorney", "bond_attorney"]
+;
+
+  const buyerRoles = ["bond_originator"]
+;
+
+  if (req.userRole !== "admin") 
+{
+
+    if (myRole === "seller" && !sellerRoles.includes(role)) 
+{
+
+      res.status(403).json(
+{
+ error: `Sellers can invite: ${sellerRoles.join(", ")}` 
+}
+)
+;
+ return
+;
+
+    
+}
+
+    if (myRole === "buyer" && !buyerRoles.includes(role)) 
+{
+
+      res.status(403).json(
+{
+ error: `Buyers can invite: ${buyerRoles.join(", ")}` 
+}
+)
+;
+ return
+;
+
+    
+}
+
+    if (!["seller", "buyer"].includes(myRole)) 
+{
+
+      res.status(403).json(
+{
+ error: "Only sellers and buyers can invite parties" 
+}
+)
+;
+ return
+;
+
+    
+}
+
+  
+}
+
+
+  if (role === "bond_originator") 
+{
+
+    const [application] = await db.select(
+{
+
       escalationStatus: bondApplicationsTable.escalationStatus,
-    }).from(bondApplicationsTable)
+    
+}
+).from(bondApplicationsTable)
       .where(eq(bondApplicationsTable.caseId, caseId))
       .orderBy(sql`${bondApplicationsTable.createdAt} DESC`)
-      .limit(1);
-    if (!application || !["requested", "assigned"].includes(application.escalationStatus)) {
-      res.status(409).json({ error: "A human bond originator can only be invited after assistance has been requested or the application has been classified as complex" });
-      return;
-    }
-  }
+      .limit(1)
+;
+
+    if (!application || !["requested", "assigned"].includes(application.escalationStatus)) 
+{
+
+      res.status(409).json(
+{
+ error: "A human bond originator can only be invited after assistance has been requested or the application has been classified as complex" 
+}
+)
+;
+
+      return
+;
+
+    
+}
+
+  
+}
+
 
   // Check if this role is already filled
   const existing = await db.select().from(casePartiesTable).where(and(
     eq(casePartiesTable.caseId, caseId),
     eq(casePartiesTable.role, role as any),
     ne(casePartiesTable.status, "removed"),
-  ));
-  if (existing.length > 0) {
-    res.status(409).json({ error: `A ${role.replace(/_/g, " ")} has already been added to this case` }); return;
-  }
+  ))
+;
+
+  if (existing.length > 0) 
+{
+
+    res.status(409).json(
+{
+ error: `A ${role.replace(/_/g, " ")} has already been added to this case` 
+}
+)
+;
+ return
+;
+
+  
+}
+
 
   // Look up user by email
-  const [invitedUser] = await db.select().from(usersTable).where(eq(usersTable.email, email.toLowerCase().trim()));
+  const [invitedUser] = await db.select().from(usersTable).where(eq(usersTable.email, email.toLowerCase().trim()))
+;
 
-  let newParty;
-  if (invitedUser) {
+
+  let newParty
+;
+
+  if (invitedUser) 
+{
+
     // User exists — verify they have the right role
-    if (invitedUser.role !== role) {
-      res.status(400).json({ error: `User found but their role is ${invitedUser.role}, not ${role}` }); return;
-    }
+    if (invitedUser.role !== role) 
+{
+
+      res.status(400).json(
+{
+ error: `User found but their role is ${invitedUser.role}, not ${role}` 
+}
+)
+;
+ return
+;
+
+    
+}
+
     // Add them as an active party
-    const [p] = await db.insert(casePartiesTable).values({
+    const [p] = await db.insert(casePartiesTable).values(
+{
+
       caseId, role: role as any,
       userId: invitedUser.id,
       name: `${invitedUser.firstName} ${invitedUser.lastName}`,
       email: invitedUser.email,
       status: "active",
-    }).returning();
-    newParty = p;
+    
+}
+).returning()
+;
+
+    newParty = p
+;
+
 
     // Notify the invited user
-    await db.insert(notificationsTable).values({
+    await db.insert(notificationsTable).values(
+{
+
       userId: invitedUser.id,
       type: "milestone" as const,
       title: "You have been added to a case",
       message: `You have been added as ${role.replace(/_/g, " ")} to a property transaction case.`,
       caseId,
       actionUrl: `/cases/${caseId}`,
-    });
+    
+}
+)
+;
+
 
     // Assign and notify about any tasks already waiting in their lane.
-    await assignPendingTasksToParty(caseId, role, invitedUser.id);
-  } else {
+    await assignPendingTasksToParty(caseId, role, invitedUser.id)
+;
+
+  
+}
+ else 
+{
+
     // User not found — create pending invite record
-    const [p] = await db.insert(casePartiesTable).values({
+    const [p] = await db.insert(casePartiesTable).values(
+{
+
       caseId, role: role as any,
       userId: null,
       name: email, // Use email as placeholder name until they register
       email: email.toLowerCase().trim(),
       status: "invited",
-    }).returning();
-    newParty = p;
-  }
+    
+}
+).returning()
+;
 
-  if (role === "bond_originator") {
-    const escalationStatus = newParty.userId ? "assigned" : "requested";
+    newParty = p
+;
+
+  
+}
+
+
+  if (role === "bond_originator") 
+{
+
+    const escalationStatus = newParty.userId ? "assigned" : "requested"
+;
+
     await db.execute(sql`
       UPDATE bond_applications SET
         origination_mode = 'human_assisted',
@@ -604,8 +1553,12 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
         WHERE case_id = ${caseId}
         ORDER BY created_at DESC LIMIT 1
       )
-    `);
-    await db.insert(auditEventsTable).values({
+    `)
+;
+
+    await db.insert(auditEventsTable).values(
+{
+
       caseId,
       eventType: "bond_originator_assignment",
       description: newParty.userId
@@ -614,11 +1567,25 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
       milestone: false,
       stage: "bond_application",
       createdBy: req.userId!,
-      metadata: { partyId: newParty.id, status: escalationStatus },
-    });
-    if (newParty.userId) {
-      const title = "Review escalated bond application";
-      await db.insert(caseTasksTable).values({
+      metadata: 
+{
+ partyId: newParty.id, status: escalationStatus 
+}
+,
+    
+}
+)
+;
+
+    if (newParty.userId) 
+{
+
+      const title = "Review escalated bond application"
+;
+
+      await db.insert(caseTasksTable).values(
+{
+
         caseId,
         title,
         assignedRole: "bond_originator",
@@ -627,17 +1594,33 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
         description: "Review the application history and lender feedback, then assist the buyer with the unresolved complex issues.",
         dueDate: new Date(Date.now() + 3 * 86400000),
         targetDays: 3,
-      }).onConflictDoNothing();
-    }
-  }
+      
+}
+).onConflictDoNothing()
+;
 
-  await db.insert(auditEventsTable).values({
+    
+}
+
+  
+}
+
+
+  await db.insert(auditEventsTable).values(
+{
+
     caseId, eventType: "party_invited",
     description: `${role.replace(/_/g, " ")} invited: ${email}`,
     milestone: false, createdBy: req.userId!,
-  });
+  
+}
+)
+;
 
-  res.status(201).json({
+
+  res.status(201).json(
+{
+
     role: newParty.role,
     userId: newParty.userId ?? null,
     name: newParty.name,
@@ -646,12 +1629,21 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
     message: invitedUser
       ? `${role.replace(/_/g, " ")} added to case and notified`
       : `Invitation created. ${email} will be linked when they log in.`,
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── Stage progression map ────────────────────────────────────────────────────
 
-const STAGE_PROGRESSION: Record<string, string> = {
+const STAGE_PROGRESSION: Record<string, string> = 
+{
+
   signed:               "suspensive_conditions",
   suspensive_conditions:"bond_application",
   bond_application:     "attorneys_appointed",
@@ -659,9 +1651,13 @@ const STAGE_PROGRESSION: Record<string, string> = {
   compliance_clearances:"lodgement",
   lodgement:            "registration",
   registration:         "closed",
-};
+}
+;
 
-const STAGE_PERMITTED_ROLES: Record<string, string[]> = {
+
+const STAGE_PERMITTED_ROLES: Record<string, string[]> = 
+{
+
   signed:                ["seller", "buyer", "admin"],
   suspensive_conditions: ["buyer", "admin"],
   bond_application:      ["seller", "admin"],
@@ -669,121 +1665,356 @@ const STAGE_PERMITTED_ROLES: Record<string, string[]> = {
   compliance_clearances: ["seller", "transfer_attorney", "admin"],
   lodgement:             ["seller", "transfer_attorney", "admin"],
   registration:          ["seller", "transfer_attorney", "admin"],
-};
+}
+;
+
 
 export async function advanceCaseStage(
   caseId: string,
   currentStage: string,
   nextStage: string,
-) {
+) 
+{
+
   const [advancedCase] = await db.update(casesTable)
-    .set({ stage: nextStage as any })
+    .set(
+{
+ stage: nextStage as any 
+}
+)
     .where(and(
       eq(casesTable.id, caseId),
       eq(casesTable.stage, currentStage as any),
     ))
-    .returning({ id: casesTable.id });
-  return Boolean(advancedCase);
+    .returning(
+{
+ id: casesTable.id 
+}
+)
+;
+
+  return Boolean(advancedCase)
+;
+
 }
 
+
 // Regression map: only lodgement can be regressed (Deeds Office rejection returns to compliance)
-const STAGE_REGRESSION: Record<string, string> = {
+const STAGE_REGRESSION: Record<string, string> = 
+{
+
   lodgement: "compliance_clearances",
-};
+}
+;
 
-type TaskLane = "seller" | "buyer" | "transfer_attorney" | "bond_attorney" | "bond_originator" | "admin";
-type TaskTemplate = {
-  title: string;
-  assignedRole: string;
-  lane: TaskLane;
-  description: string;
-  daysUntilDue?: number;
-  dependsOnTitles?: string[]; // resolved to IDs after creation
-};
 
-const STAGE_TASKS: Record<string, TaskTemplate[]> = {
+type TaskLane = "seller" | "buyer" | "transfer_attorney" | "bond_attorney" | "bond_originator" | "admin"
+;
+
+type TaskTemplate = 
+{
+
+  title: string
+;
+
+  assignedRole: string
+;
+
+  lane: TaskLane
+;
+
+  description: string
+;
+
+  daysUntilDue?: number
+;
+
+  dependsOnTitles?: string[]
+;
+ // resolved to IDs after creation
+}
+;
+
+
+const STAGE_TASKS: Record<string, TaskTemplate[]> = 
+{
+
   suspensive_conditions: [
-    { title: "Confirm bond approval status", assignedRole: "buyer", lane: "buyer", description: "Confirm whether the bond has been approved and provide the letter from the bank.", daysUntilDue: 14 },
-    { title: "Confirm sale of property (if applicable)", assignedRole: "buyer", lane: "buyer", description: "If the offer was subject to sale of your property, confirm the status.", daysUntilDue: 21 },
+    
+{
+ title: "Confirm bond approval status", assignedRole: "buyer", lane: "buyer", description: "Confirm whether the bond has been approved and provide the letter from the bank.", daysUntilDue: 14 
+}
+,
+    
+{
+ title: "Confirm sale of property (if applicable)", assignedRole: "buyer", lane: "buyer", description: "If the offer was subject to sale of your property, confirm the status.", daysUntilDue: 21 
+}
+,
   ],
   bond_application: [
-    { title: "Submit formal bond application", assignedRole: "buyer", lane: "buyer", description: "Submit one application through TransactaHome for assessment by participating lenders.", daysUntilDue: 7 },
-    { title: "Upload bond approval letter", assignedRole: "buyer", lane: "buyer", description: "Once approved, upload the bank's letter of acceptance to the case.", daysUntilDue: 30, dependsOnTitles: ["Submit formal bond application"] },
-    { title: "Verify bond approval with buyer", assignedRole: "seller", lane: "seller", description: "Confirm receipt and review of the buyer's bond approval letter.", daysUntilDue: 32, dependsOnTitles: ["Upload bond approval letter"] },
-    { title: "Review bond application documents", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Review the buyer's bond application documentation and FICA compliance.", daysUntilDue: 10 },
-    { title: "Confirm bond facility terms", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Confirm the bond facility terms with the originating bank and advise the buyer.", daysUntilDue: 21, dependsOnTitles: ["Review bond application documents"] },
+    
+{
+ title: "Submit formal bond application", assignedRole: "buyer", lane: "buyer", description: "Submit one application through TransactaHome for assessment by participating lenders.", daysUntilDue: 7 
+}
+,
+    
+{
+ title: "Upload bond approval letter", assignedRole: "buyer", lane: "buyer", description: "Once approved, upload the bank's letter of acceptance to the case.", daysUntilDue: 30, dependsOnTitles: ["Submit formal bond application"] 
+}
+,
+    
+{
+ title: "Verify bond approval with buyer", assignedRole: "seller", lane: "seller", description: "Confirm receipt and review of the buyer's bond approval letter.", daysUntilDue: 32, dependsOnTitles: ["Upload bond approval letter"] 
+}
+,
+    
+{
+ title: "Review bond application documents", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Review the buyer's bond application documentation and FICA compliance.", daysUntilDue: 10 
+}
+,
+    
+{
+ title: "Confirm bond facility terms", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Confirm the bond facility terms with the originating bank and advise the buyer.", daysUntilDue: 21, dependsOnTitles: ["Review bond application documents"] 
+}
+,
   ],
   attorneys_appointed: [
-    { title: "Provide FICA documents to transfer attorney", assignedRole: "seller", lane: "seller", description: "Submit your FICA documents (ID, proof of address) to the appointed transfer attorney.", daysUntilDue: 7 },
-    { title: "Sign transfer attorney mandate", assignedRole: "seller", lane: "seller", description: "Sign the mandate authorising the transfer attorney to act on your behalf.", daysUntilDue: 10, dependsOnTitles: ["Provide FICA documents to transfer attorney"] },
-    { title: "Provide FICA documents to bond attorney", assignedRole: "buyer", lane: "buyer", description: "Submit your FICA documents to the bond attorney.", daysUntilDue: 7 },
-    { title: "Sign bond attorney mandate", assignedRole: "buyer", lane: "buyer", description: "Sign the mandate with your bond attorney.", daysUntilDue: 10, dependsOnTitles: ["Provide FICA documents to bond attorney"] },
-    { title: "Conduct FICA verification for seller", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Verify seller FICA documents and confirm compliance with FICA obligations.", daysUntilDue: 10 },
-    { title: "Conduct FICA verification for buyer", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Verify buyer FICA documents for the bond registration.", daysUntilDue: 10 },
+    
+{
+ title: "Provide FICA documents to transfer attorney", assignedRole: "seller", lane: "seller", description: "Submit your FICA documents (ID, proof of address) to the appointed transfer attorney.", daysUntilDue: 7 
+}
+,
+    
+{
+ title: "Sign transfer attorney mandate", assignedRole: "seller", lane: "seller", description: "Sign the mandate authorising the transfer attorney to act on your behalf.", daysUntilDue: 10, dependsOnTitles: ["Provide FICA documents to transfer attorney"] 
+}
+,
+    
+{
+ title: "Provide FICA documents to bond attorney", assignedRole: "buyer", lane: "buyer", description: "Submit your FICA documents to the bond attorney.", daysUntilDue: 7 
+}
+,
+    
+{
+ title: "Sign bond attorney mandate", assignedRole: "buyer", lane: "buyer", description: "Sign the mandate with your bond attorney.", daysUntilDue: 10, dependsOnTitles: ["Provide FICA documents to bond attorney"] 
+}
+,
+    
+{
+ title: "Conduct FICA verification for seller", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Verify seller FICA documents and confirm compliance with FICA obligations.", daysUntilDue: 10 
+}
+,
+    
+{
+ title: "Conduct FICA verification for buyer", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Verify buyer FICA documents for the bond registration.", daysUntilDue: 10 
+}
+,
   ],
   compliance_clearances: [
-    { title: "Apply for rates clearance figures", assignedRole: "seller", lane: "seller", description: "Request rates clearance figures from the local municipality.", daysUntilDue: 21 },
-    { title: "Pay outstanding rates and obtain clearance certificate", assignedRole: "seller", lane: "seller", description: "Pay all outstanding municipal rates and obtain the clearance certificate.", daysUntilDue: 30, dependsOnTitles: ["Apply for rates clearance figures"] },
-    { title: "Obtain electrical compliance certificate", assignedRole: "seller", lane: "seller", description: "Arrange for a qualified electrician to issue the certificate of compliance.", daysUntilDue: 21 },
-    { title: "Obtain plumbing / beetle clearance", assignedRole: "seller", lane: "seller", description: "Arrange the relevant clearance certificates required in your municipality.", daysUntilDue: 21 },
-    { title: "Submit all certificates to transfer attorney", assignedRole: "seller", lane: "seller", description: "Provide all clearance certificates to the transfer attorney.", daysUntilDue: 35, dependsOnTitles: ["Pay outstanding rates and obtain clearance certificate", "Obtain electrical compliance certificate", "Obtain plumbing / beetle clearance"] },
-    { title: "Verify all compliance certificates", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Review all compliance certificates received from the seller and confirm completeness.", daysUntilDue: 38, dependsOnTitles: ["Submit all certificates to transfer attorney"] },
-    { title: "Issue bond guarantee", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Issue the bank guarantee for the balance of the purchase price to the transfer attorney.", daysUntilDue: 28 },
-    { title: "Update utilities and municipal accounts", assignedRole: "buyer", lane: "buyer", description: "Transfer municipal account, electricity, and other utilities into your name.", daysUntilDue: 30 },
+    
+{
+ title: "Apply for rates clearance figures", assignedRole: "seller", lane: "seller", description: "Request rates clearance figures from the local municipality.", daysUntilDue: 21 
+}
+,
+    
+{
+ title: "Pay outstanding rates and obtain clearance certificate", assignedRole: "seller", lane: "seller", description: "Pay all outstanding municipal rates and obtain the clearance certificate.", daysUntilDue: 30, dependsOnTitles: ["Apply for rates clearance figures"] 
+}
+,
+    
+{
+ title: "Obtain electrical compliance certificate", assignedRole: "seller", lane: "seller", description: "Arrange for a qualified electrician to issue the certificate of compliance.", daysUntilDue: 21 
+}
+,
+    
+{
+ title: "Obtain plumbing / beetle clearance", assignedRole: "seller", lane: "seller", description: "Arrange the relevant clearance certificates required in your municipality.", daysUntilDue: 21 
+}
+,
+    
+{
+ title: "Submit all certificates to transfer attorney", assignedRole: "seller", lane: "seller", description: "Provide all clearance certificates to the transfer attorney.", daysUntilDue: 35, dependsOnTitles: ["Pay outstanding rates and obtain clearance certificate", "Obtain electrical compliance certificate", "Obtain plumbing / beetle clearance"] 
+}
+,
+    
+{
+ title: "Verify all compliance certificates", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Review all compliance certificates received from the seller and confirm completeness.", daysUntilDue: 38, dependsOnTitles: ["Submit all certificates to transfer attorney"] 
+}
+,
+    
+{
+ title: "Issue bond guarantee", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Issue the bank guarantee for the balance of the purchase price to the transfer attorney.", daysUntilDue: 28 
+}
+,
+    
+{
+ title: "Update utilities and municipal accounts", assignedRole: "buyer", lane: "buyer", description: "Transfer municipal account, electricity, and other utilities into your name.", daysUntilDue: 30 
+}
+,
   ],
   lodgement: [
-    { title: "Lodge transfer documents at deeds office", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "The transfer attorney lodges the signed transfer and bond documents at the Deeds Office.", daysUntilDue: 7 },
-    { title: "Confirm lodgement reference number", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Provide the Deeds Office lodgement reference to all parties.", daysUntilDue: 8, dependsOnTitles: ["Lodge transfer documents at deeds office"] },
+    
+{
+ title: "Lodge transfer documents at deeds office", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "The transfer attorney lodges the signed transfer and bond documents at the Deeds Office.", daysUntilDue: 7 
+}
+,
+    
+{
+ title: "Confirm lodgement reference number", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Provide the Deeds Office lodgement reference to all parties.", daysUntilDue: 8, dependsOnTitles: ["Lodge transfer documents at deeds office"] 
+}
+,
   ],
   registration: [
-    { title: "Confirm balance of purchase price transferred", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Ensure the guarantee or payment is in place for the balance of the purchase price.", daysUntilDue: 14 },
-    { title: "Attend registration at Deeds Office", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "The transfer attorney attends the Deeds Office for registration of transfer.", daysUntilDue: 21, dependsOnTitles: ["Confirm balance of purchase price transferred"] },
+    
+{
+ title: "Confirm balance of purchase price transferred", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Ensure the guarantee or payment is in place for the balance of the purchase price.", daysUntilDue: 14 
+}
+,
+    
+{
+ title: "Attend registration at Deeds Office", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "The transfer attorney attends the Deeds Office for registration of transfer.", daysUntilDue: 21, dependsOnTitles: ["Confirm balance of purchase price transferred"] 
+}
+,
   ],
   closed: [
-    { title: "Hand over keys to buyer", assignedRole: "seller", lane: "seller", description: "Physically hand over the keys and security access codes to the buyer on occupation date.", daysUntilDue: 1 },
-    { title: "Confirm occupation and handover", assignedRole: "buyer", lane: "buyer", description: "Confirm receipt of keys and that occupation is complete.", daysUntilDue: 3, dependsOnTitles: ["Hand over keys to buyer"] },
-    { title: "Update utilities and municipal accounts (final)", assignedRole: "buyer", lane: "buyer", description: "Confirm utilities and municipal accounts have been transferred.", daysUntilDue: 14 },
+    
+{
+ title: "Hand over keys to buyer", assignedRole: "seller", lane: "seller", description: "Physically hand over the keys and security access codes to the buyer on occupation date.", daysUntilDue: 1 
+}
+,
+    
+{
+ title: "Confirm occupation and handover", assignedRole: "buyer", lane: "buyer", description: "Confirm receipt of keys and that occupation is complete.", daysUntilDue: 3, dependsOnTitles: ["Hand over keys to buyer"] 
+}
+,
+    
+{
+ title: "Update utilities and municipal accounts (final)", assignedRole: "buyer", lane: "buyer", description: "Confirm utilities and municipal accounts have been transferred.", daysUntilDue: 14 
+}
+,
   ],
-};
+}
+;
 
-export async function createStageTasks(caseId: string, nextStage: string) {
-  const templates = STAGE_TASKS[nextStage] ?? [];
-  if (templates.length === 0) return 0;
 
-  // Use raw SQL to include target_days (not in Drizzle schema).
+export async function createStageTasks(caseId: string, nextStage: string) 
+{
+
+  const templates = STAGE_TASKS[nextStage] ?? []
+;
+
+  if (templates.length === 0) return 0
+;
+
+
   // ON CONFLICT (case_id, title) DO NOTHING guards against duplicate inserts when
   // two concurrent progress-stage calls arrive at the same time (e.g. double-click
   // or race between admin and a party). The unique index on (case_id, title) is
   // created by ensure-tables.ts at startup.
-  const insertedIds: { id: string; title: string; lane: TaskLane }[] = [];
-  for (const t of templates) {
-    const id = crypto.randomUUID();
-    const dueDate = t.daysUntilDue ? new Date(Date.now() + t.daysUntilDue * 86400000).toISOString() : null;
-    const result = await db.execute(sql`
-      INSERT INTO case_tasks (id, case_id, title, assigned_role, assigned_user_id, lane, description, status, depends_on, due_date, target_days)
-      VALUES (${id}, ${caseId}, ${t.title}, ${t.assignedRole}, (
-          SELECT user_id FROM case_parties
-          WHERE case_id = ${caseId} AND role = ${t.lane} AND status != 'removed'
-          ORDER BY created_at DESC LIMIT 1
-        ), ${t.lane}, ${t.description},
-        'pending', '{}', ${dueDate}::timestamptz, ${t.daysUntilDue ?? null})
-      ON CONFLICT (case_id, title) WHERE status != 'cancelled' DO NOTHING
-      RETURNING id
-    `);
-    // Only track this task if it was actually inserted; skip if a concurrent call
+  const insertedIds: 
+{
+ id: string
+;
+ title: string
+;
+ lane: TaskLane 
+}
+[] = []
+;
+
+  for (const t of templates) 
+{
+
+    const id = crypto.randomUUID()
+;
+
+    const dueDate = t.daysUntilDue ? new Date(Date.now() + t.daysUntilDue * 86400000) : null
+;
+
+    const [assignedParty] = t.lane === "admin"
+      ? []
+      : await db
+        .select(
+{
+ userId: casePartiesTable.userId 
+}
+)
+        .from(casePartiesTable)
+        .where(and(
+          eq(casePartiesTable.caseId, caseId),
+          eq(casePartiesTable.role, t.lane),
+          ne(casePartiesTable.status, "removed"),
+        ))
+        .orderBy(desc(casePartiesTable.createdAt))
+        .limit(1)
+;
+
+    const result = await db
+      .insert(caseTasksTable)
+      .values(
+{
+
+        id,
+        caseId,
+        title: t.title,
+        assignedRole: t.assignedRole,
+        assignedUserId: assignedParty?.userId ?? null,
+        lane: t.lane,
+        description: t.description,
+        status: "pending",
+        dependsOn: [],
+        dueDate,
+        targetDays: t.daysUntilDue ?? null,
+      
+}
+)
+      .onConflictDoNothing(
+{
+
+        target: [caseTasksTable.caseId, caseTasksTable.title],
+        where: ne(caseTasksTable.status, "cancelled"),
+      
+}
+)
+      .returning(
+{
+ id: caseTasksTable.id 
+}
+)
+;
+
+    // Only track this task if it was actually inserted
+;
+ skip if a concurrent call
     // already inserted the same (case_id, title) and the conflict was swallowed.
-    if (qrows(result).length > 0) {
-      insertedIds.push({ id, title: t.title, lane: t.lane });
-    }
-  }
+    if (result.length > 0) 
+{
+
+      insertedIds.push(
+{
+ id, title: t.title, lane: t.lane 
+}
+)
+;
+
+    
+}
+
+  
+}
+
 
   // If every task was already inserted by a concurrent call, bail out early —
   // no dependsOn wiring or notifications to send.
-  if (insertedIds.length === 0) return 0;
+  if (insertedIds.length === 0) return 0
+;
+
 
   // Second pass: wire dependsOn only for rows inserted by this call, but resolve
   // dependency IDs from the full DB state so cross-call splits are handled correctly.
-  // (Under concurrent execution, call A may insert task X and call B may insert task Y;
+  // (Under concurrent execution, call A may insert task X and call B may insert task Y
+;
+
   // task Y may depend on task X, so call B needs X's DB id to wire correctly.)
   const insertedTitleSet = new Set(insertedIds.map(t => t.title));
   // Map title → id for rows inserted by THIS call (used as the UPDATE target so we
@@ -797,30 +2028,42 @@ export async function createStageTasks(caseId: string, nextStage: string) {
   // and not to the old cancelled ones that share the same title.
   // This also covers rows inserted by a concurrent call (cross-call split scenario).
   const activeStageTitleRows = await db
-    .select({ id: caseTasksTable.id, title: caseTasksTable.title })
+    .select(
+{
+ id: caseTasksTable.id, title: caseTasksTable.title 
+}
+)
     .from(caseTasksTable)
     .where(and(
       eq(caseTasksTable.caseId, caseId),
       inArray(caseTasksTable.title, templates.map(t => t.title)),
       ne(caseTasksTable.status, "cancelled"),
-    ));
+    ))
+;
+
   const activeTitleToId: Record<string, string> = Object.fromEntries(
     activeStageTitleRows.map(r => [r.title, r.id]),
-  );
+  )
+;
 
-  for (const t of templates) {
-    if (!insertedTitleSet.has(t.title)) continue; // not inserted by this call
-    const rowId = insertedTitleToId[t.title]; // always this call's newly-inserted row
+
+  for (const t of templates) 
+{
+
+    if (!insertedTitleSet.has(t.title)) continue
+;
+ // not inserted by this call
+    const rowId = insertedTitleToId[t.title]
+;
+ // always this call's newly-inserted row
     const deps = (t.dependsOnTitles ?? [])
       .map(title => activeTitleToId[title]) // use active rows, never cancelled ones
       .filter(Boolean);
     if (deps.length === 0) continue;
-    // Build a PostgreSQL text array literal e.g. {uuid1,uuid2}
-    const pgArrayLiteral = `{${deps.join(",")}}`;
-    await db.execute(sql`
-      UPDATE case_tasks SET depends_on = ${pgArrayLiteral}::text[]
-      WHERE id = ${rowId}
-    `);
+    await db
+      .update(caseTasksTable)
+      .set({ dependsOn: deps })
+      .where(eq(caseTasksTable.id, rowId));
   }
 
   // Third pass: send task_assigned notifications to filled party slots
@@ -903,7 +2146,10 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
   if (nextStage === "signed") {
     // Set suspensive deadline: 14 days from today
     const suspDeadline = new Date(Date.now() + 14 * 86400000).toISOString().split("T")[0];
-    await db.execute(sql`UPDATE cases SET suspensive_deadline = ${suspDeadline}::date WHERE id = ${caseId}`);
+    await db
+      .update(casesTable)
+      .set({ suspensiveDeadline: suspDeadline })
+      .where(eq(casesTable.id, caseId));
   }
 
   if (nextStage === "compliance_clearances") {
@@ -938,14 +2184,17 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
         }).where(eq(clearanceRequestsTable.id, ratesReqId));
         // Create attorney review task
         const reviewTaskId = crypto.randomUUID();
-        await db.execute(sql`
-          INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, target_days)
-          VALUES (${reviewTaskId}, ${caseId}, 'Review rates clearance figures from municipality',
-            'transfer_attorney', 'transfer_attorney',
-            ${`Rates figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received. Review and confirm payment.`},
-            'pending', '{}', 3)
-          ON CONFLICT DO NOTHING
-        `);
+        await db.insert(caseTasksTable).values({
+          id: reviewTaskId,
+          caseId,
+          title: "Review rates clearance figures from municipality",
+          assignedRole: "transfer_attorney",
+          lane: "transfer_attorney",
+          description: `Rates figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received. Review and confirm payment.`,
+          status: "pending",
+          dependsOn: [],
+          targetDays: 3,
+        }).onConflictDoNothing();
         // Notify transfer attorney
         const [taParty] = await db.select()
           .from(casePartiesTable)
@@ -1149,7 +2398,11 @@ router.post("/cases/:caseId/lapse", requireAuth, async (req: AuthRequest, res): 
   // Guard: case must be active
   if (txCase.status !== "active") {
     res.status(409).json({
-      error: `Case cannot be lapsed because its status is '${txCase.status}'.`,
+      error: `Case cannot be lapsed because its status is '$
+{
+txCase.status
+}
+'.`,
       allowedStatuses: ["active"],
     });
     return;
@@ -1158,7 +2411,11 @@ router.post("/cases/:caseId/lapse", requireAuth, async (req: AuthRequest, res): 
   // Guard: stage must be within the suspensive-condition failure window
   if (!LAPSE_ELIGIBLE_STAGES.has(txCase.stage)) {
     res.status(409).json({
-      error: `Case cannot be lapsed at stage '${txCase.stage}'. Lapse is only permitted during the suspensive condition window (signed, suspensive_conditions, bond_application).`,
+      error: `Case cannot be lapsed at stage '$
+{
+txCase.stage
+}
+'. Lapse is only permitted during the suspensive condition window (signed, suspensive_conditions, bond_application).`,
       eligibleStages: [...LAPSE_ELIGIBLE_STAGES],
       currentStage: txCase.stage,
     });
@@ -1167,427 +2424,1167 @@ router.post("/cases/:caseId/lapse", requireAuth, async (req: AuthRequest, res): 
 
   const lapseResult = await db.transaction(async tx => {
     // Lock the listing first, matching offer creation's lock order.
-    await tx.execute(sql`SELECT id FROM listings WHERE id = ${txCase.listingId} FOR UPDATE`);
-    await tx.execute(sql`SELECT id FROM cases WHERE id = ${caseId} FOR UPDATE`);
-    const [lockedCase] = await tx.select().from(casesTable).where(eq(casesTable.id, caseId));
-    if (!lockedCase) return { error: "not_found" as const };
-    if (lockedCase.status === "cancelled") return { alreadyCancelled: true as const };
-    if (lockedCase.status !== "active") return { error: "not_active" as const, status: lockedCase.status };
-    if (!LAPSE_ELIGIBLE_STAGES.has(lockedCase.stage)) {
-      return { error: "ineligible_stage" as const, stage: lockedCase.stage };
-    }
+    await tx.execute(sql`SELECT id FROM listings WHERE id = ${txCase.listingId} FOR UPDATE`)
+;
 
-    await tx.update(casesTable).set({
+    await tx.execute(sql`SELECT id FROM cases WHERE id = ${caseId} FOR UPDATE`)
+;
+
+    const [lockedCase] = await tx.select().from(casesTable).where(eq(casesTable.id, caseId))
+;
+
+    if (!lockedCase) return 
+{
+ error: "not_found" as const 
+}
+;
+
+    if (lockedCase.status === "cancelled") return 
+{
+ alreadyCancelled: true as const 
+}
+;
+
+    if (lockedCase.status !== "active") return 
+{
+ error: "not_active" as const, status: lockedCase.status 
+}
+;
+
+    if (!LAPSE_ELIGIBLE_STAGES.has(lockedCase.stage)) 
+{
+
+      return 
+{
+ error: "ineligible_stage" as const, stage: lockedCase.stage 
+}
+;
+
+    
+}
+
+
+    await tx.update(casesTable).set(
+{
+
       status: "cancelled", healthStatus: "stalled", updatedAt: new Date(),
-    }).where(eq(casesTable.id, caseId));
-    await tx.update(listingsTable).set({ status: "live" as any }).where(eq(listingsTable.id, lockedCase.listingId));
-    await tx.insert(caseTasksTable).values({
+    
+}
+).where(eq(casesTable.id, caseId))
+;
+
+    await tx.update(listingsTable).set(
+{
+ status: "live" as any 
+}
+).where(eq(listingsTable.id, lockedCase.listingId))
+;
+
+    await tx.insert(caseTasksTable).values(
+{
+
       id: crypto.randomUUID(), caseId, title: "Process deposit refund to buyer",
       assignedRole: "seller", lane: "seller",
       description: "The OTP has lapsed due to suspensive condition failure. Arrange refund of buyer deposit held in trust.",
       status: "pending", dependsOn: [], targetDays: 7,
-    });
-    await tx.insert(auditEventsTable).values({
+    
+}
+)
+;
+
+    await tx.insert(auditEventsTable).values(
+{
+
       caseId, eventType: "case_lapsed",
       description: "Case lapsed: suspensive condition not met. OTP cancelled. Listing returned to live market.",
       milestone: true, stage: lockedCase.stage, createdBy: req.userId!,
-    });
-    const parties = await tx.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
-    const toNotify = parties.filter(p => p.userId);
-    if (toNotify.length > 0) {
-      await tx.insert(notificationsTable).values(toNotify.map(p => ({
+    
+}
+)
+;
+
+    const parties = await tx.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId))
+;
+
+    const toNotify = parties.filter(p => p.userId)
+;
+
+    if (toNotify.length > 0) 
+{
+
+      await tx.insert(notificationsTable).values(toNotify.map(p => (
+{
+
         userId: p.userId!, type: "milestone" as const, title: "Transaction lapsed",
         message: "The Offer to Purchase has lapsed. The suspensive condition was not met. The deposit will be refunded and the listing returns to the live market.",
         caseId, actionUrl: `/cases/${caseId}`,
-      })));
-    }
-    return { alreadyCancelled: false as const };
-  });
+      
+}
+)))
+;
 
-  if ("error" in lapseResult) {
-    if (lapseResult.error === "not_found") res.status(404).json({ error: "Case not found" });
-    else if (lapseResult.error === "not_active") res.status(409).json({ error: `Case cannot be lapsed because its status is '${lapseResult.status}'.`, allowedStatuses: ["active"] });
-    else res.status(409).json({
+    
+}
+
+    return 
+{
+ alreadyCancelled: false as const 
+}
+;
+
+  
+}
+)
+;
+
+
+  if ("error" in lapseResult) 
+{
+
+    if (lapseResult.error === "not_found") res.status(404).json(
+{
+ error: "Case not found" 
+}
+)
+;
+
+    else if (lapseResult.error === "not_active") res.status(409).json(
+{
+ error: `Case cannot be lapsed because its status is '${lapseResult.status}'.`, allowedStatuses: ["active"] 
+}
+)
+;
+
+    else res.status(409).json(
+{
+
       error: `Case cannot be lapsed at stage '${lapseResult.stage}'. Lapse is only permitted during the suspensive condition window (signed, suspensive_conditions, bond_application).`,
       eligibleStages: [...LAPSE_ELIGIBLE_STAGES], currentStage: lapseResult.stage,
-    });
-    return;
-  }
-  if (lapseResult.alreadyCancelled) {
-    res.json({ caseId, status: "cancelled", message: "Case was already lapsed.", alreadyCancelled: true });
-    return;
-  }
+    
+}
+)
+;
 
-  res.json({
+    return
+;
+
+  
+}
+
+  if (lapseResult.alreadyCancelled) 
+{
+
+    res.json(
+{
+ caseId, status: "cancelled", message: "Case was already lapsed.", alreadyCancelled: true 
+}
+)
+;
+
+    return
+;
+
+  
+}
+
+
+  res.json(
+{
+
     caseId, status: "cancelled",
     message: "Case lapsed. Listing returned to market. Deposit refund task created.",
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/issues ────────────────────────────────────────────────
 
-router.get("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.get("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const issues = await db.select({
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const issues = await db.select(
+{
+
     issue: caseIssuesTable,
     raisedByFirstName: usersTable.firstName,
     raisedByLastName: usersTable.lastName,
-  })
+  
+}
+)
     .from(caseIssuesTable)
     .leftJoin(usersTable, eq(caseIssuesTable.raisedByUserId, usersTable.id))
     .where(eq(caseIssuesTable.caseId, caseId))
-    .orderBy(desc(caseIssuesTable.createdAt));
+    .orderBy(desc(caseIssuesTable.createdAt))
+;
 
-  res.json(issues.map(({ issue, raisedByFirstName, raisedByLastName }) => ({
+
+  res.json(issues.map((
+{
+ issue, raisedByFirstName, raisedByLastName 
+}
+) => (
+{
+
     ...issue,
     raisedByName: raisedByFirstName ? `${raisedByFirstName} ${raisedByLastName}` : null,
-  })));
-});
+  
+}
+)))
+;
+
+}
+)
+;
+
 
 // ─── POST /cases/:caseId/issues ───────────────────────────────────────────────
 
-router.post("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.post("/cases/:caseId/issues", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const { title, description } = req.body;
-  if (!title?.trim()) { res.status(400).json({ error: "title is required" }); return; }
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
 
-  const issueId = `issue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  await db.insert(caseIssuesTable).values({
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const 
+{
+ title, description 
+}
+ = req.body
+;
+
+  if (!title?.trim()) 
+{
+ res.status(400).json(
+{
+ error: "title is required" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const issueId = `issue-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+;
+
+  await db.insert(caseIssuesTable).values(
+{
+
     id: issueId,
     caseId,
     raisedByUserId: req.userId!,
     title: title.trim(),
     description: description ?? null,
     status: "open",
-  });
+  
+}
+)
+;
 
-  await db.insert(auditEventsTable).values({
+
+  await db.insert(auditEventsTable).values(
+{
+
     caseId, eventType: "issue_raised",
     description: `Issue raised: ${title.trim()}`,
     milestone: false, createdBy: req.userId!,
-  });
+  
+}
+)
+;
+
 
   // Notify all other parties
-  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
-  const toNotify = parties.filter(p => p.userId && p.userId !== req.userId);
-  if (toNotify.length > 0) {
+  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId))
+;
+
+  const toNotify = parties.filter(p => p.userId && p.userId !== req.userId)
+;
+
+  if (toNotify.length > 0) 
+{
+
     await db.insert(notificationsTable).values(
-      toNotify.map(p => ({
+      toNotify.map(p => (
+{
+
         userId: p.userId!,
         type: "milestone" as const,
         title: `Issue raised: ${title.trim()}`,
         message: description ?? "A new issue has been flagged on this transaction. Please review.",
         caseId,
         actionUrl: `/cases/${caseId}`,
-      }))
-    );
-  }
+      
+}
+))
+    )
+;
 
-  res.status(201).json({
+  
+}
+
+
+  res.status(201).json(
+{
+
     id: issueId, caseId, title: title.trim(),
     description: description ?? null, status: "open",
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── PATCH /cases/:caseId/bond-application — track bond status ────────────────
 
-const BOND_APP_STATUSES = ["not_started", "submitted", "assessed", "granted_in_principle", "final_grant", "bond_attorney_instructed"];
+const BOND_APP_STATUSES = ["not_started", "submitted", "assessed", "granted_in_principle", "final_grant", "bond_attorney_instructed"]
+;
 
-router.patch("/cases/:caseId/bond-application", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId));
-  if (!txCase) { res.status(404).json({ error: "Case not found" }); return; }
 
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.patch("/cases/:caseId/bond-application", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId))
+;
+
+  if (!txCase) 
+{
+ res.status(404).json(
+{
+ error: "Case not found" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   // Only buyer or bond_originator may update bond status
-  const myRole = party?.role ?? req.userRole ?? "";
-  if (!["buyer", "bond_originator", "admin"].includes(myRole)) {
-    res.status(403).json({ error: "Only the buyer or bond originator can update bond application status" }); return;
-  }
+  const myRole = party?.role ?? req.userRole ?? ""
+;
 
-  const { status, note } = req.body;
-  if (!status || !BOND_APP_STATUSES.includes(status)) {
-    res.status(400).json({
+  if (!["buyer", "bond_originator", "admin"].includes(myRole)) 
+{
+
+    res.status(403).json(
+{
+ error: "Only the buyer or bond originator can update bond application status" 
+}
+)
+;
+ return
+;
+
+  
+}
+
+
+  const 
+{
+ status, note 
+}
+ = req.body
+;
+
+  if (!status || !BOND_APP_STATUSES.includes(status)) 
+{
+
+    res.status(400).json(
+{
+
       error: `status is required. Must be one of: ${BOND_APP_STATUSES.join(", ")}`,
-    });
-    return;
-  }
+    
+}
+)
+;
+
+    return
+;
+
+  
+}
+
 
   // Admin access bypasses party-role checks, but never the cancelled-case
   // invariant: bond tooling must not re-open a lapsed transaction.
-  if (txCase.status === "cancelled") {
-    res.status(409).json({ error: "Cannot update bond application status on a cancelled case" });
-    return;
-  }
+  if (txCase.status === "cancelled") 
+{
 
-  // Update bond status using raw SQL since the column was added via migration
-  await db.execute(sql`UPDATE cases SET bond_application_status = ${status} WHERE id = ${caseId}`);
+    res.status(409).json(
+{
+ error: "Cannot update bond application status on a cancelled case" 
+}
+)
+;
 
-  await db.insert(auditEventsTable).values({
+    return
+;
+
+  
+}
+
+
+  await db
+    .update(casesTable)
+    .set(
+{
+ bondApplicationStatus: status 
+}
+)
+    .where(eq(casesTable.id, caseId))
+;
+
+
+  await db.insert(auditEventsTable).values(
+{
+
     caseId, eventType: "bond_status_updated",
-    description: `Bond application status updated to: ${status.replace(/_/g, " ")}${note ? `. Note: ${note}` : ""}`,
+    description: `Bond application status updated to: ${status.replace(/_/g, " ")}${note ? `. Note: $
+{
+note
+}
+` : ""}`,
     milestone: ["granted_in_principle", "final_grant", "bond_attorney_instructed"].includes(status),
     stage: txCase.stage, createdBy: req.userId!,
-    metadata: { bondStatus: status, note: note ?? null },
-  });
+    metadata: 
+{
+ bondStatus: status, note: note ?? null 
+}
+,
+  
+}
+)
+;
+
 
   // Notify relevant parties
-  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
-  const toNotify = parties.filter(p => p.userId && p.userId !== req.userId);
-  if (toNotify.length > 0) {
+  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId))
+;
+
+  const toNotify = parties.filter(p => p.userId && p.userId !== req.userId)
+;
+
+  if (toNotify.length > 0) 
+{
+
     await db.insert(notificationsTable).values(
-      toNotify.map(p => ({
+      toNotify.map(p => (
+{
+
         userId: p.userId!,
         type: "milestone" as const,
         title: "Bond application update",
         message: `Bond application status: ${status.replace(/_/g, " ").replace(/\b\w/g, (c: string) => c.toUpperCase())}`,
         caseId,
         actionUrl: `/cases/${caseId}`,
-      }))
-    );
-  }
+      
+}
+))
+    )
+;
 
-  res.json({
+  
+}
+
+
+  res.json(
+{
+
     caseId,
     bondApplicationStatus: status,
     validStatuses: BOND_APP_STATUSES,
     message: `Bond application status updated to: ${status.replace(/_/g, " ")}`,
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/check-deadlines ──────────────────────────────────────
 
-router.get("/cases/:caseId/check-deadlines", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
-  const result = await checkAndChaseDeadlines(caseId);
-  res.json(result);
-});
+router.get("/cases/:caseId/check-deadlines", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+  const result = await checkAndChaseDeadlines(caseId)
+;
+
+  res.json(result)
+;
+
+}
+)
+;
+
 
 // ─── GET /cases/:caseId/clearances ────────────────────────────────────────────
 
-router.get("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.get("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   const rows = await db.select().from(clearanceRequestsTable)
     .where(eq(clearanceRequestsTable.caseId, caseId))
-    .orderBy(clearanceRequestsTable.createdAt);
-  res.json(rows.map(r => ({
+    .orderBy(clearanceRequestsTable.createdAt)
+;
+
+  res.json(rows.map(r => (
+{
+
     id: r.id, caseId: r.caseId, clearanceType: r.clearanceType,
     status: r.status, figuresAmount: r.figuresAmount,
     figuresReceivedAt: r.figuresReceivedAt, paymentConfirmedAt: r.paymentConfirmedAt,
     certificateUrl: r.certificateUrl, certificateFileKey: r.certificateFileKey,
     municipalityReference: r.municipalityReference,
     notes: r.notes, createdAt: r.createdAt, updatedAt: r.updatedAt,
-  })));
-});
+  
+}
+)))
+;
+
+}
+)
+;
+
 
 // ─── POST /cases/:caseId/clearances ───────────────────────────────────────────
 
-router.post("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+router.post("/cases/:caseId/clearances", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const { clearanceType, propertyAddress, municipality } = req.body;
-  if (!clearanceType || !["rates", "levy"].includes(clearanceType)) {
-    res.status(400).json({ error: "clearanceType must be 'rates' or 'levy'" }); return;
-  }
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
+
+  const 
+{
+ clearanceType, propertyAddress, municipality 
+}
+ = req.body
+;
+
+  if (!clearanceType || !["rates", "levy"].includes(clearanceType)) 
+{
+
+    res.status(400).json(
+{
+ error: "clearanceType must be 'rates' or 'levy'" 
+}
+)
+;
+ return
+;
+
+  
+}
+
 
   // Check not already requested
-  const [existingReq] = await db.select({ id: clearanceRequestsTable.id })
+  const [existingReq] = await db.select(
+{
+ id: clearanceRequestsTable.id 
+}
+)
     .from(clearanceRequestsTable)
     .where(and(
       eq(clearanceRequestsTable.caseId, caseId),
       eq(clearanceRequestsTable.clearanceType, clearanceType),
       ne(clearanceRequestsTable.status, "cancelled"),
-    ));
-  if (existingReq) {
-    res.status(409).json({ error: `A ${clearanceType} clearance request already exists`, requestId: existingReq.id }); return;
-  }
+    ))
+;
+
+  if (existingReq) 
+{
+
+    res.status(409).json(
+{
+ error: `A ${clearanceType} clearance request already exists`, requestId: existingReq.id 
+}
+)
+;
+ return
+;
+
+  
+}
+
 
   // Get listing info for municipality provider
-  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId));
-  const [listing] = txCase ? await db.select().from(listingsTable).where(eq(listingsTable.id, txCase.listingId)) : [];
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!));
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId))
+;
+
+  const [listing] = txCase ? await db.select().from(listingsTable).where(eq(listingsTable.id, txCase.listingId)) : []
+;
+
+  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!))
+;
+
 
   // Call municipality provider
-  const providerResponse = await municipalityProvider.requestFigures({
+  const providerResponse = await municipalityProvider.requestFigures(
+{
+
     caseId,
     clearanceType: clearanceType as "rates" | "levy",
     propertyAddress: propertyAddress ?? listing?.streetAddress ?? "Property",
     municipality: municipality ?? listing?.city ?? "Municipality",
     ownerName: user ? `${user.firstName} ${user.lastName}` : "Owner",
-  });
+  
+}
+)
+;
 
-  const requestId = `cr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  await db.insert(clearanceRequestsTable).values({
+
+  const requestId = `cr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+;
+
+  await db.insert(clearanceRequestsTable).values(
+{
+
     id: requestId,
     caseId,
     clearanceType,
     status: "requested",
     municipalityReference: providerResponse.reference,
     notes: providerResponse.message,
-  });
+  
+}
+)
+;
+
 
   // Write audit event
-  await db.insert(auditEventsTable).values({
+  await db.insert(auditEventsTable).values(
+{
+
     caseId, eventType: "clearance_requested",
     description: `${clearanceType.charAt(0).toUpperCase() + clearanceType.slice(1)} clearance figures requested. Reference: ${providerResponse.reference}`,
     milestone: false, stage: txCase?.stage ?? "compliance_clearances", createdBy: req.userId!,
-  });
+  
+}
+)
+;
+
 
   // Simulate async municipality response — figures arrive after a delay
-  const delayMs = providerResponse.responseDelayMs;
-  setTimeout(async () => {
-    try {
-      const figures = providerResponse.estimatedFigures ?? 5000_00;
-      await db.update(clearanceRequestsTable).set({
+  const delayMs = providerResponse.responseDelayMs
+;
+
+  setTimeout(async () => 
+{
+
+    try 
+{
+
+      const figures = providerResponse.estimatedFigures ?? 5000_00
+;
+
+      await db.update(clearanceRequestsTable).set(
+{
+
         status: "figures_received",
         figuresAmount: figures,
         figuresReceivedAt: new Date(),
         updatedAt: new Date(),
-      }).where(eq(clearanceRequestsTable.id, requestId));
+      
+}
+).where(eq(clearanceRequestsTable.id, requestId))
+;
+
       // Notify seller
-      if (party.userId) {
-        await db.insert(notificationsTable).values({
+      if (party.userId) 
+{
+
+        await db.insert(notificationsTable).values(
+{
+
           userId: party.userId!,
           type: "milestone",
           title: `${clearanceType.charAt(0).toUpperCase() + clearanceType.slice(1)} clearance figures received`,
           message: `Clearance figures of R ${Math.round(figures / 100).toLocaleString("en-ZA")} received from the municipality. Please confirm payment.`,
           caseId, actionUrl: `/cases/${caseId}`,
-        });
-      }
-    } catch (e) { console.error("Clearance figures simulation error:", e); }
-  }, delayMs);
+        
+}
+)
+;
 
-  res.status(201).json({
+      
+}
+
+    
+}
+ catch (e) 
+{
+ console.error("Clearance figures simulation error:", e)
+;
+ 
+}
+
+  
+}
+, delayMs)
+;
+
+
+  res.status(201).json(
+{
+
     requestId, clearanceType, status: "requested",
     municipalityReference: providerResponse.reference,
     message: providerResponse.message,
     estimatedFigures: providerResponse.estimatedFigures,
     dueByDate: providerResponse.dueByDate,
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── PATCH /cases/:caseId/clearances/:requestId ───────────────────────────────
 
-router.patch("/cases/:caseId/clearances/:requestId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const requestId = Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId;
+router.patch("/cases/:caseId/clearances/:requestId", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
 
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const requestId = Array.isArray(req.params.requestId) ? req.params.requestId[0] : req.params.requestId
+;
+
+
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   const [existing] = await db.select().from(clearanceRequestsTable)
-    .where(and(eq(clearanceRequestsTable.id, requestId), eq(clearanceRequestsTable.caseId, caseId)));
-  if (!existing) { res.status(404).json({ error: "Clearance request not found" }); return; }
+    .where(and(eq(clearanceRequestsTable.id, requestId), eq(clearanceRequestsTable.caseId, caseId)))
+;
 
-  const { action, certificateUrl, certificateFileKey, figuresAmount, notes } = req.body;
+  if (!existing) 
+{
+ res.status(404).json(
+{
+ error: "Clearance request not found" 
+}
+)
+;
+ return
+;
+ 
+}
 
-  if (action === "confirm_payment") {
-    await db.update(clearanceRequestsTable).set({
+
+  const 
+{
+ action, certificateUrl, certificateFileKey, figuresAmount, notes 
+}
+ = req.body
+;
+
+
+  if (action === "confirm_payment") 
+{
+
+    await db.update(clearanceRequestsTable).set(
+{
+
       status: "payment_confirmed",
       paymentConfirmedAt: new Date(),
       updatedAt: new Date(),
-    }).where(eq(clearanceRequestsTable.id, requestId));
-  } else if (action === "upload_certificate") {
-    // certificateUrl is optional here — a stub marks intent; a real upload flow can provide it
-    const urlToStore = certificateUrl ?? `/clearances/${requestId}/certificate-pending`;
-    await db.update(clearanceRequestsTable).set({
+    
+}
+).where(eq(clearanceRequestsTable.id, requestId))
+;
+
+  
+}
+ else if (action === "upload_certificate") 
+{
+
+    // certificateUrl is optional here — a stub marks intent
+;
+ a real upload flow can provide it
+    const urlToStore = certificateUrl ?? `/clearances/${requestId}/certificate-pending`
+;
+
+    await db.update(clearanceRequestsTable).set(
+{
+
       status: "certificate_uploaded",
       certificateUrl: urlToStore,
       certificateFileKey: certificateFileKey ?? null,
       updatedAt: new Date(),
-    }).where(eq(clearanceRequestsTable.id, requestId));
-  } else if (action === "update_figures") {
-    await db.update(clearanceRequestsTable).set({
+    
+}
+).where(eq(clearanceRequestsTable.id, requestId))
+;
+
+  
+}
+ else if (action === "update_figures") 
+{
+
+    await db.update(clearanceRequestsTable).set(
+{
+
       figuresAmount: Number(figuresAmount),
       notes: notes ?? existing.notes,
       figuresReceivedAt: new Date(),
       status: "figures_received",
       updatedAt: new Date(),
-    }).where(eq(clearanceRequestsTable.id, requestId));
-  } else {
-    res.status(400).json({ error: "action must be 'confirm_payment', 'upload_certificate', or 'update_figures'" });
-    return;
-  }
+    
+}
+).where(eq(clearanceRequestsTable.id, requestId))
+;
+
+  
+}
+ else 
+{
+
+    res.status(400).json(
+{
+ error: "action must be 'confirm_payment', 'upload_certificate', or 'update_figures'" 
+}
+)
+;
+
+    return
+;
+
+  
+}
+
 
   const [updated] = await db.select().from(clearanceRequestsTable)
-    .where(eq(clearanceRequestsTable.id, requestId));
+    .where(eq(clearanceRequestsTable.id, requestId))
+;
 
-  await db.insert(auditEventsTable).values({
+
+  await db.insert(auditEventsTable).values(
+{
+
     caseId, eventType: "clearance_updated",
     description: `${existing.clearanceType} clearance: ${action.replace(/_/g, " ")}`,
     milestone: action === "upload_certificate", stage: "compliance_clearances", createdBy: req.userId!,
-  });
+  
+}
+)
+;
 
-  res.json({
+
+  res.json(
+{
+
     id: updated.id, caseId: updated.caseId, clearanceType: updated.clearanceType,
     status: updated.status, figuresAmount: updated.figuresAmount,
     figuresReceivedAt: updated.figuresReceivedAt, paymentConfirmedAt: updated.paymentConfirmedAt,
     certificateUrl: updated.certificateUrl, certificateFileKey: updated.certificateFileKey,
     municipalityReference: updated.municipalityReference,
     notes: updated.notes, createdAt: updated.createdAt, updatedAt: updated.updatedAt,
-  });
-});
+  
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── POST /cases/:caseId/archive ──────────────────────────────────────────────
 
-router.post("/cases/:caseId/archive", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
-  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId));
-  if (!txCase) { res.status(404).json({ error: "Case not found" }); return; }
+router.post("/cases/:caseId/archive", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
+  const [txCase] = await db.select().from(casesTable).where(eq(casesTable.id, caseId))
+;
+
+  if (!txCase) 
+{
+ res.status(404).json(
+{
+ error: "Case not found" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   // Verify access
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   // Only cancelled cases can be archived
-  if (txCase.status !== "cancelled") {
-    res.status(400).json({ error: "Only cancelled/lapsed cases can be archived" });
-    return;
-  }
+  if (txCase.status !== "cancelled") 
+{
 
-  const archiveId = crypto.randomUUID();
-  try {
+    res.status(400).json(
+{
+ error: "Only cancelled/lapsed cases can be archived" 
+}
+)
+;
+
+    return
+;
+
+  
+}
+
+
+  const archiveId = crypto.randomUUID()
+;
+
+  try 
+{
+
     await db.execute(sql`
       INSERT INTO case_archives (id, case_id, user_id)
       VALUES (${archiveId}, ${caseId}, ${req.userId!})
       ON CONFLICT (case_id, user_id) DO NOTHING
-    `);
-  } catch {
-    res.status(500).json({ error: "Failed to archive case" }); return;
-  }
+    `)
+;
 
-  res.json({ caseId, archived: true });
-});
+  
+}
+ catch 
+{
+
+    res.status(500).json(
+{
+ error: "Failed to archive case" 
+}
+)
+;
+ return
+;
+
+  
+}
+
+
+  res.json(
+{
+ caseId, archived: true 
+}
+)
+;
+
+}
+)
+;
+
 
 // ─── DELETE /cases/:caseId/archive ────────────────────────────────────────────
 
-router.delete("/cases/:caseId/archive", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
+router.delete("/cases/:caseId/archive", requireAuth, async (req: AuthRequest, res): Promise<void> => 
+{
+
+  const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
+;
+
 
   // Verify access
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Access denied" }); return; }
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
+;
+
+  if (!party && req.userRole !== "admin") 
+{
+ res.status(403).json(
+{
+ error: "Access denied" 
+}
+)
+;
+ return
+;
+ 
+}
+
 
   await db.execute(sql`
     DELETE FROM case_archives WHERE case_id = ${caseId} AND user_id = ${req.userId!}
-  `);
+  `)
+;
 
-  res.json({ caseId, archived: false });
-});
 
-export default router;
+  res.json(
+{
+ caseId, archived: false 
+}
+)
+;
+
+}
+)
+;
+
+
+export default router
+;
