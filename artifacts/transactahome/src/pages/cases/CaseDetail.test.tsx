@@ -152,4 +152,61 @@ describe("TasksTab", () => {
     expect(markup).not.toMatch(/<button[^>]*>Complete<\/button>/)
     expect(markup).not.toMatch(/<button[^>]*>[\s\S]*Complete/)
   })
+
+  it("shows current, removed, and unassigned task owners clearly", () => {
+    tasksQuery.mockReturnValue({
+      data: [
+        {
+          id: "current-owner",
+          title: "Current owner task",
+          assignedRole: "transfer_attorney",
+          assignedUserId: "active-user",
+          status: "pending",
+          lane: "transfer_attorney",
+          isBlocked: false,
+          dependsOn: [],
+          blockedBy: [],
+        },
+        {
+          id: "removed-owner",
+          title: "Removed owner task",
+          assignedRole: "transfer_attorney",
+          assignedUserId: "removed-user",
+          status: "pending",
+          lane: "transfer_attorney",
+          isBlocked: false,
+          dependsOn: [],
+          blockedBy: [],
+        },
+        {
+          id: "unassigned",
+          title: "Unassigned task",
+          assignedRole: "bond_attorney",
+          assignedUserId: null,
+          status: "pending",
+          lane: "bond_attorney",
+          isBlocked: false,
+          dependsOn: [],
+          blockedBy: [],
+        },
+      ],
+      isLoading: false,
+      refetch: vi.fn(),
+    })
+
+    const markup = renderToStaticMarkup(
+      <TasksTab
+        caseId="case-1"
+        myRole="admin"
+        parties={[
+          { role: "transfer_attorney", userId: "active-user", name: "New Attorney", status: "active" },
+          { role: "transfer_attorney", userId: "removed-user", name: "Previous Attorney", status: "removed" },
+        ]}
+      />,
+    )
+
+    expect(markup).toContain("New Attorney")
+    expect(markup).toMatch(/Previous Attorney[\s\S]*Removed/)
+    expect(markup).toContain("Unassigned")
+  })
 })

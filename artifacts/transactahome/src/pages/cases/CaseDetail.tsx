@@ -7,7 +7,7 @@ import {
   useUpdateCaseTask, useAcceptOffer, useDeclineOffer, useCounterOffer, useRemoveSuspensiveConditions,
   useArchiveCase, useUnarchiveCase,
 } from "@workspace/api-client-react"
-import type { CaseTaskBlockedByItem } from "@workspace/api-client-react"
+import type { CaseParty, CaseTask, CaseTaskBlockedByItem } from "@workspace/api-client-react"
 import { useQueryClient } from "@tanstack/react-query"
 import { uploadFile } from "@/lib/upload-utils"
 import { Button } from "@/components/ui/button"
@@ -606,7 +606,7 @@ function OfferPanel({ txCase, myRole, onRefresh }: { txCase: any; myRole: string
 // ─── Task lane ────────────────────────────────────────────────────────────────
 
 /** Topological sort: tasks with no pending dependencies come first within each lane. */
-function sortTasksByDependency(tasks: any[]): any[] {
+function sortTasksByDependency(tasks: CaseTask[]): CaseTask[] {
   const byId = new Map(tasks.map(t => [t.id, t]))
   const visited = new Set<string>()
   const result: any[] = []
@@ -626,7 +626,48 @@ function sortTasksByDependency(tasks: any[]): any[] {
   return result
 }
 
-export function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRole: string; cancelled?: boolean }) {
+function TaskAssignee({ task, parties }: { task: CaseTask; parties: CaseParty[] }) {
+  if (!task.assignedUserId) {
+    return <span className="text-xs font-medium text-muted-foreground">Unassigned</span>
+  }
+
+  const assignee = parties.find(party => party.userId === task.assignedUserId)
+  if (!assignee) {
+    return (
+      <span className="text-xs font-medium text-muted-foreground flex items-center gap-1">
+        <User2 className="h-3 w-3" />
+        Former professional
+      </span>
+    )
+  }
+
+  const isRemoved = assignee.status === "removed"
+  return (
+    <span className={cn(
+      "text-xs font-medium flex items-center gap-1.5",
+      isRemoved ? "text-muted-foreground line-through" : "text-foreground",
+    )}>
+      <User2 className="h-3 w-3" />
+      {assignee.name}
+      {isRemoved && (
+        <Badge variant="outline" className="h-5 px-1.5 text-[10px] font-medium no-underline border-red-200 bg-red-50 text-red-700">
+          Removed
+        </Badge>
+      )}
+    </span>
+  )
+}
+export function TasksTab({
+  caseId,
+  myRole,
+  parties = [],
+  cancelled = false,
+}: {
+  caseId: string
+  myRole: string
+  parties?: CaseParty[]
+  cancelled?: boolean
+}) {
   const { data: tasks = [], isLoading, refetch } = useGetCaseTasks(caseId, { query: { enabled: !!caseId } as any })
   const updateTask = useUpdateCaseTask()
   const { toast } = useToast()
@@ -650,7 +691,8 @@ export function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string
   if (isLoading) return <div className="py-8 flex justify-center"><Loader2 className="h-5 w-5 animate-spin text-primary" /></div>
 
   const myTasks = tasks.filter(t => t.assignedRole === myRole || t.assignedRole === "both")
-  const displayed = sortTasksByDependency(showAll ? tasks : myTasks)
+  const showingAllTasks = myRole === "admin" || showAll
+  const displayed = sortTasksByDependency(showingAllTasks ? tasks : myTasks)
 
   const statusIcon = (t: any) => {
     if (t.status === "completed") return <CheckCircle2 className="h-5 w-5 text-primary shrink-0" />
@@ -668,7 +710,7 @@ export function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string
           </div>
         )}
         <div className="flex items-center justify-between">
-          {cancelled ? (
+          {cancelled || myRole === "admin" ? (
             <p className="text-sm text-muted-foreground">{tasks.length} task{tasks.length !== 1 ? "s" : ""} recorded</p>
           ) : (
             <p className="text-sm text-muted-foreground">
@@ -680,9 +722,11 @@ export function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string
               )}
             </p>
           )}
-          <Button size="sm" variant="ghost" onClick={() => setShowAll(v => !v)}>
-            {showAll ? "My tasks only" : `Show all ${tasks.length}`}
-          </Button>
+          {myRole !== "admin" && (
+            <Button size="sm" variant="ghost" onClick={() => setShowAll(v => !v)}>
+              {showAll ? "My tasks only" : `Show all ${tasks.length}`}
+            </Button>
+          )}
         </div>
 
         {displayed.length === 0 ? (
@@ -717,6 +761,7 @@ export function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string
                     {(t as any).notes && <p className="text-xs mt-1 bg-muted/60 px-2 py-1 rounded text-foreground italic">{(t as any).notes}</p>}
                     <div className="flex flex-wrap items-center gap-3 mt-1.5">
                       <span className="text-xs text-muted-foreground capitalize">{t.assignedRole?.replace(/_/g, " ")}</span>
+                      <TaskAssignee task={t} parties={parties} />
                       {t.dueDate && (
                         <span className="text-xs text-muted-foreground">
                           Due {new Date(t.dueDate).toLocaleDateString("en-ZA")}
@@ -1635,7 +1680,9 @@ function CaseDetailContent() {
             <TabsContent value="tasks">
               <Card>
                 <CardHeader><CardTitle className="text-base">Tasks</CardTitle></CardHeader>
-                <CardContent><TasksTab caseId={caseId!} myRole={myRole} cancelled={isCancelled} /></CardContent>
+                <CardContent>
+                  <TasksTab caseId={caseId!} myRole={myRole} parties={txCase.parties} cancelled={isCancelled} />
+                </CardContent>
               </Card>
             </TabsContent>
 
