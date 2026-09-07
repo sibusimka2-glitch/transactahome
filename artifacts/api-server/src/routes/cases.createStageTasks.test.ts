@@ -10,19 +10,23 @@
  * Each test creates its own isolated case and cleans up afterwards.
  */
 
-import { describe, it, expect, afterEach, beforeAll } from "vitest";
+import { describe, it, expect, afterEach, beforeAll, vi } from "vitest";
+import supertest from "supertest";
 import {
   db,
   usersTable,
+  sessionsTable,
   listingsTable,
   offersTable,
   casesTable,
   casePartiesTable,
   caseTasksTable,
   notificationsTable,
+  auditEventsTable,
 } from "@workspace/db";
 import { eq, and, inArray, ne, sql } from "drizzle-orm";
 import { assignPendingTasksToParty, createStageTasks } from "./cases";
+import app from "../app";
 
 // ─── One-time setup ───────────────────────────────────────────────────────────
 
@@ -159,6 +163,8 @@ function trackCase(ids: { caseId: string; listingId: string; offerId: string }) 
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+
   // Delete in reverse FK order.  ON DELETE CASCADE handles tasks, parties,
   // notifications and clearance_requests that reference cases.
   if (createdIds.caseIds.length) {
@@ -197,16 +203,19 @@ describe("createStageTasks", () => {
    *   – buyer / bond_attorney tasks → 0 notifications
    */
   it("sends task_assigned notifications for each task in a filled party lane", async () => {
-    const sellerId = trackUser(await seedUser({ email: `sel-${Date.now()}@test.invalid`, role: "seller" }));
-    const buyerId  = trackUser(await seedUser({ email: `buy-${Date.now()}@test.invalid`, role: "buyer" }));
-    const taId     = trackUser(await seedUser({ email: `ta-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
+    const sellerId = trackUser(await seedUser({ email: `sel4-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4-${Date.now()}@test.invalid`, role: "buyer" }));
+    const taId     = trackUser(await seedUser({ email: `ta4-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
 
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
 
-    // Filled: seller, transfer_attorney. Unfilled: buyer and bond_attorney.
-    await addParty(caseId, "seller",             sellerId, "Seller User");
-    await addParty(caseId, "transfer_attorney",  taId,     "TA User");
-    await addParty(caseId, "buyer",              null);      // unfilled
+    const token = crypto.randomUUID();
+
+    // All professional slots left unfilled (userId = null)
+    await addParty(caseId, "seller",            null);
+    await addParty(caseId, "buyer",             null);
+    await addParty(caseId, "transfer_attorney", null);
+    await addParty(caseId, "bond_attorney",     null);
 
     const count = await createStageTasks(caseId, "attorneys_appointed");
 
@@ -265,10 +274,12 @@ describe("createStageTasks", () => {
    * createStageTasks creates the tasks but sends zero notifications.
    */
   it("sends no notifications when all party slots are unfilled", async () => {
-    const sellerId = trackUser(await seedUser({ email: `sel2-${Date.now()}@test.invalid`, role: "seller" }));
-    const buyerId  = trackUser(await seedUser({ email: `buy2-${Date.now()}@test.invalid`, role: "buyer" }));
+    const sellerId = trackUser(await seedUser({ email: `sel4-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4-${Date.now()}@test.invalid`, role: "buyer" }));
 
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    const token = crypto.randomUUID();
 
     // All professional slots left unfilled (userId = null)
     await addParty(caseId, "seller",            null);
@@ -310,11 +321,13 @@ describe("createStageTasks", () => {
    * count (one set per stage entry), i.e. there is no third copy.
    */
   it("does not duplicate notifications when a stage is re-entered after regression", async () => {
-    const sellerId = trackUser(await seedUser({ email: `sel3-${Date.now()}@test.invalid`, role: "seller" }));
-    const buyerId  = trackUser(await seedUser({ email: `buy3-${Date.now()}@test.invalid`, role: "buyer" }));
-    const taId     = trackUser(await seedUser({ email: `ta3-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
+    const sellerId = trackUser(await seedUser({ email: `sel4-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4-${Date.now()}@test.invalid`, role: "buyer" }));
+    const taId     = trackUser(await seedUser({ email: `ta4-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
 
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    const token = crypto.randomUUID();
 
     await addParty(caseId, "seller",            sellerId, "Seller");
     await addParty(caseId, "transfer_attorney", taId,     "TA");
@@ -374,11 +387,13 @@ describe("createStageTasks", () => {
    *      not [old cancelled "Lodge..." id].
    */
   it("wires depends_on to new active rows, not old cancelled duplicates, after stage re-entry", async () => {
-    const sellerId = trackUser(await seedUser({ email: `sel4b-${Date.now()}@test.invalid`, role: "seller" }));
-    const buyerId  = trackUser(await seedUser({ email: `buy4b-${Date.now()}@test.invalid`, role: "buyer" }));
-    const taId     = trackUser(await seedUser({ email: `ta4b-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
+    const sellerId = trackUser(await seedUser({ email: `sel4-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4-${Date.now()}@test.invalid`, role: "buyer" }));
+    const taId     = trackUser(await seedUser({ email: `ta4-${Date.now()}@test.invalid`,  role: "transfer_attorney" }));
 
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    const token = crypto.randomUUID();
     await addParty(caseId, "seller",            sellerId, "Seller");
     await addParty(caseId, "transfer_attorney", taId,     "TA");
 
@@ -436,11 +451,17 @@ describe("createStageTasks", () => {
 
   it("reassigns an outstanding bond_originator task and notifies the replacement", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
-    const sellerId = trackUser(await seedUser({ email: `sel-replace-${stamp}@test.invalid`, role: "seller" }));
-    const buyerId = trackUser(await seedUser({ email: `buy-replace-${stamp}@test.invalid`, role: "buyer" }));
-    const originalId = trackUser(await seedUser({ email: `bo-original-${stamp}@test.invalid`, role: "bond_originator" }));
-    const replacementId = trackUser(await seedUser({ email: `bo-replacement-${stamp}@test.invalid`, role: "bond_originator" }));
+
+    const adminId = trackUser(await seedUser({ email: `admin-swap-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `sel4-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4-${Date.now()}@test.invalid`, role: "buyer" }));
+    const originalId = trackUser(await seedUser({ email: `ta-original-${stamp}@test.invalid`, role: "transfer_attorney" }));
+
+    const replacementEmail = `ta-replacement-${stamp}@test.invalid`;
+    const replacementId = trackUser(await seedUser({ email: replacementEmail, role: "transfer_attorney" }));
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    const token = crypto.randomUUID();
 
     await addParty(caseId, "bond_originator", originalId, "Original Bond Originator");
     await db.insert(caseTasksTable).values({
@@ -481,12 +502,16 @@ describe("createStageTasks", () => {
     expect(replacementNotifications[0].title).toContain("Review escalated bond application");
   });
 
-  it("does not notify a re-invited professional twice for the same outstanding task", async () => {
+  it("rolls back a professional replacement when its task notification fails", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
-    const sellerId = trackUser(await seedUser({ email: `sel-reinvite-${stamp}@test.invalid`, role: "seller" }));
-    const buyerId = trackUser(await seedUser({ email: `buy-reinvite-${stamp}@test.invalid`, role: "buyer" }));
+
+    const adminId = trackUser(await seedUser({ email: `admin-swap-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `sel4-${Date.now()}@test.invalid`, role: "seller" }));
+    const buyerId  = trackUser(await seedUser({ email: `buy4-${Date.now()}@test.invalid`, role: "buyer" }));
     const attorneyId = trackUser(await seedUser({ email: `ba-reinvite-${stamp}@test.invalid`, role: "bond_attorney" }));
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    const token = crypto.randomUUID();
 
     await db.insert(caseTasksTable).values({
       caseId,
@@ -530,6 +555,8 @@ describe("createStageTasks", () => {
 
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
 
+    const token = crypto.randomUUID();
+
     await addParty(caseId, "seller",            sellerId, "Seller");
     await addParty(caseId, "transfer_attorney", taId,     "TA");
 
@@ -564,3 +591,31 @@ describe("createStageTasks", () => {
     expect(allNotifs.length).toBe(2);
   });
 });
+
+        const interruptedTx = new Proxy(tx as object, {
+          get(target, property, receiver) {
+            if (property === "insert") {
+              return (table: unknown) => {
+                if (table === auditEventsTable) {
+                  throw new Error("injected replacement audit failure");
+                }
+                return (tx as any).insert(table);
+              };
+            }
+            return Reflect.get(target, property, receiver);
+          },
+        });
+
+    const [unchangedTask] = await db.select().from(caseTasksTable).where(eq(caseTasksTable.id, task.id));
+
+    const [task] = await db.insert(caseTasksTable).values({
+      caseId,
+      title: "Prepare replacement transfer documents",
+      assignedRole: "transfer_attorney",
+      assignedUserId: originalId,
+      lane: "transfer_attorney",
+      description: "Prepare the transfer documents.",
+      status: "pending",
+    }).returning({ id: caseTasksTable.id });
+
+    const originalTransaction = db.transaction.bind(db);

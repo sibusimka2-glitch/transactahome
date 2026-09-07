@@ -139,10 +139,13 @@ const VALID_TASK_STATUSES = new Set(["pending", "in_progress", "waiting", "compl
 ;
 
 
-export async function assignPendingTasksToParty(caseId: string, role: string, userId: string) 
+type TaskAssignmentDb = Pick<typeof db, "select" | "update" | "insert">
+;
+
+async function assignPendingTasksToPartyWithDb(assignmentDb: TaskAssignmentDb, caseId: string, role: string, userId: string)
 {
 
-  const pendingLaneTasks = await db.select().from(caseTasksTable).where(
+  const pendingLaneTasks = await assignmentDb.select().from(caseTasksTable).where(
     and(
       eq(caseTasksTable.caseId, caseId),
       eq(caseTasksTable.lane, role as any),
@@ -155,7 +158,7 @@ export async function assignPendingTasksToParty(caseId: string, role: string, us
   if (pendingLaneTasks.length > 0) 
 {
 
-    await db.update(caseTasksTable)
+    await assignmentDb.update(caseTasksTable)
       .set(
 {
  assignedUserId: userId 
@@ -169,7 +172,7 @@ export async function assignPendingTasksToParty(caseId: string, role: string, us
 
 
   const existingTaskNotifications = pendingLaneTasks.length > 0
-    ? await db.select(
+    ? await assignmentDb.select(
 {
  title: notificationsTable.title 
 }
@@ -201,7 +204,7 @@ export async function assignPendingTasksToParty(caseId: string, role: string, us
 ;
 
 
-    await db.insert(notificationsTable).values(
+    await assignmentDb.insert(notificationsTable).values(
 {
 
       userId,
@@ -225,6 +228,12 @@ export async function assignPendingTasksToParty(caseId: string, role: string, us
   return pendingLaneTasks.length
 ;
 
+}
+
+export async function assignPendingTasksToParty(caseId: string, role: string, userId: string)
+{
+  return assignPendingTasksToPartyWithDb(db, caseId, role, userId)
+;
 }
 
 
@@ -1450,31 +1459,28 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
   const [invitedUser] = await db.select().from(usersTable).where(eq(usersTable.email, email.toLowerCase().trim()))
 ;
 
+  if (invitedUser && invitedUser.role !== role)
+  {
+    res.status(400).json(
+{
+ error: `User found but their role is ${invitedUser.role}, not ${role}`
+}
+)
+;
+ return
+;
+  }
 
+  const newParty = await db.transaction(async tx =>
+  {
   let newParty
 ;
 
   if (invitedUser) 
 {
 
-    // User exists — verify they have the right role
-    if (invitedUser.role !== role) 
-{
-
-      res.status(400).json(
-{
- error: `User found but their role is ${invitedUser.role}, not ${role}` 
-}
-)
-;
- return
-;
-
-    
-}
-
     // Add them as an active party
-    const [p] = await db.insert(casePartiesTable).values(
+    const [p] = await tx.insert(casePartiesTable).values(
 {
 
       caseId, role: role as any,
@@ -1492,7 +1498,7 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
 
 
     // Notify the invited user
-    await db.insert(notificationsTable).values(
+    await tx.insert(notificationsTable).values(
 {
 
       userId: invitedUser.id,
@@ -1508,7 +1514,7 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
 
 
     // Assign and notify about any tasks already waiting in their lane.
-    await assignPendingTasksToParty(caseId, role, invitedUser.id)
+    await assignPendingTasksToPartyWithDb(tx, caseId, role, invitedUser.id)
 ;
 
   
@@ -1517,7 +1523,7 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
 {
 
     // User not found — create pending invite record
-    const [p] = await db.insert(casePartiesTable).values(
+    const [p] = await tx.insert(casePartiesTable).values(
 {
 
       caseId, role: role as any,
@@ -1543,7 +1549,7 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
     const escalationStatus = newParty.userId ? "assigned" : "requested"
 ;
 
-    await db.execute(sql`
+    await tx.execute(sql`
       UPDATE bond_applications SET
         origination_mode = 'human_assisted',
         escalation_status = ${escalationStatus},
@@ -1556,7 +1562,7 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
     `)
 ;
 
-    await db.insert(auditEventsTable).values(
+    await tx.insert(auditEventsTable).values(
 {
 
       caseId,
@@ -1583,7 +1589,7 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
       const title = "Review escalated bond application"
 ;
 
-      await db.insert(caseTasksTable).values(
+      await tx.insert(caseTasksTable).values(
 {
 
         caseId,
@@ -1606,7 +1612,7 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
 }
 
 
-  await db.insert(auditEventsTable).values(
+  await tx.insert(auditEventsTable).values(
 {
 
     caseId, eventType: "party_invited",
@@ -1617,6 +1623,10 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
 )
 ;
 
+  return newParty
+  ;
+  })
+  ;
 
   res.status(201).json(
 {
