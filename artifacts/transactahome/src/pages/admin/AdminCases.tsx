@@ -49,6 +49,8 @@ interface AdminCase {
 
   healthStatus: "on_track" | "at_risk" | "stalled"
 
+  healthResetGraceUntil: string | null
+
   pendingTaskCount: number
 
   overdueTasks: OverdueTask[]
@@ -153,6 +155,24 @@ function HealthBadge({ status }: { status: string }) {
   return (
     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800">
       <CheckCircle2 className="h-3 w-3" /> On Track
+    </span>
+  )
+}
+
+function EscalationGraceBadge({ graceUntil, caseId }: { graceUntil: string | null; caseId: string }) {
+  if (!graceUntil) return null
+
+  const expiry = new Date(graceUntil)
+  if (Number.isNaN(expiry.getTime()) || expiry.getTime() <= Date.now()) return null
+
+  return (
+    <span
+      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-sky-100 text-sky-800"
+      data-testid={`status-escalation-grace-${caseId}`}
+      title={`Automatic escalation resumes ${expiry.toLocaleString("en-ZA")}`}
+    >
+      <LockKeyhole className="h-3 w-3" />
+      Protected until {expiry.toLocaleString("en-ZA", { dateStyle: "medium", timeStyle: "short" })}
     </span>
   )
 }
@@ -462,6 +482,7 @@ function CaseGroup({
                     <span className="font-semibold text-sm">{c.listingSuburb}</span>
                     <StageBadge stage={c.stage} />
                     <HealthBadge status={c.healthStatus} />
+                    <EscalationGraceBadge graceUntil={c.healthResetGraceUntil} caseId={c.id} />
                     <span className={cn(
                       "px-2 py-0.5 rounded-full text-xs font-semibold",
                       c.bondOrigination.originationMode === "app_led"

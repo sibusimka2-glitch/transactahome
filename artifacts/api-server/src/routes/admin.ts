@@ -30,7 +30,9 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
     // Fetch all active + at_risk + stalled cases
     const allCases = qrows(await db.execute(sql`
       SELECT c.id, c.listing_id, c.offer_id, c.status, c.stage,
-             c.health_status, c.created_at, c.updated_at,
+             c.health_status,
+             c.health_reset_grace_until AS "healthResetGraceUntil",
+             c.created_at, c.updated_at,
              l.suburb, l.cover_photo_url,
              o.offer_price
       FROM cases c
@@ -129,6 +131,13 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       email: string | null;
       invitedAt: string | null;
     }>> = {};
+
+      const invite = {
+        role: party.role,
+        name: party.name ?? null,
+        email: party.email ?? null,
+        invitedAt: party.created_at ?? null,
+      };
   const result = await db.execute(sql`
     UPDATE audit_events
     SET created_at = NOW() - (${hoursAgo} * INTERVAL '1 hour')
@@ -324,6 +333,11 @@ export default router;
       invitedAt: string | null;
     }>> = {};
 
-    const ran = await runGlobalEscalationChaser();
+      const invite = {
+        role: party.role,
+        name: party.name ?? null,
+        email: party.email ?? null,
+        invitedAt: party.created_at ?? null,
+      };
 
-        const existingInvite = pendingInvitesByCase[p.case_id].get(p.role);
+      const existing = pendingInvitesByCase[party.case_id].get(party.role);
