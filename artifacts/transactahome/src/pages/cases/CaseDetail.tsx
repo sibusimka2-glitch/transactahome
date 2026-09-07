@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { Link, useParams, useLocation } from "wouter"
 import { useAuth } from "@/hooks/use-auth"
 import { PrivateRoute } from "@/components/auth/PrivateRoute"
@@ -918,6 +918,7 @@ function DocumentsTab({ caseId }: { caseId: string }) {
 function ProgressStageButton({ caseId, stage, myRole, onDone }: { caseId: string; stage: string; myRole: string; onDone: () => void }) {
   const { toast } = useToast()
   const [loading, setLoading] = useState(false)
+  const requestInFlight = useRef(false)
   const currentIdx = STAGE_IDX[stage] ?? 0
   const isLast = currentIdx >= STAGES.length - 1
 
@@ -929,6 +930,8 @@ function ProgressStageButton({ caseId, stage, myRole, onDone }: { caseId: string
   const canAdvance = permittedRoles.includes(myRole) || myRole === "admin"
 
   async function advance() {
+    if (requestInFlight.current) return
+    requestInFlight.current = true
     setLoading(true)
     try {
       const token = localStorage.getItem("transactahome_token")
@@ -936,6 +939,11 @@ function ProgressStageButton({ caseId, stage, myRole, onDone }: { caseId: string
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       })
+      if (res.status === 409) {
+        toast({ title: "Stage was already updated — refreshing…" })
+        onDone()
+        return
+      }
       if (!res.ok) {
         const err = await res.json()
         throw new Error(err.error ?? "Failed")
@@ -944,7 +952,10 @@ function ProgressStageButton({ caseId, stage, myRole, onDone }: { caseId: string
       onDone()
     } catch (err: any) {
       toast({ variant: "destructive", title: "Cannot advance stage", description: err.message })
-    } finally { setLoading(false) }
+    } finally {
+      requestInFlight.current = false
+      setLoading(false)
+    }
   }
 
   if (!canAdvance) {
