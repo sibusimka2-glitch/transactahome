@@ -21,6 +21,7 @@ import {
   listingsTable,
   offersTable,
   casesTable,
+  caseArchivesTable,
   casePartiesTable,
   caseTasksTable,
 } from "@workspace/db";
@@ -300,6 +301,53 @@ describe("GET /api/cases — badge columns round-trip", () => {
 
     const listedCase = res.body.find((item: any) => item.id === caseId);
     expect(listedCase).toBeDefined();
+    expect(listedCase.bondApplicationStatus).toBe("granted");
+    expect(listedCase.healthStatus).toBe("delayed");
+  });
+
+  it("reflects direct SQL badge updates when archived cases are included", async () => {
+    const { userId: sellerId, token } = await seedAdmin("archived-case-list-sql-badges");
+
+    const [buyer] = await db
+      .insert(usersTable)
+      .values({
+        email: `buyer-archived-list-sql-${Date.now()}@test.invalid`,
+        passwordHash: "x",
+        firstName: "Buyer",
+        lastName: "Archived SQL",
+        role: "buyer" as any,
+      })
+      .returning({ id: usersTable.id });
+    created.userIds.push(buyer.id);
+
+    const { caseId } = await seedListingOfferCase(sellerId, buyer.id);
+
+    await db.insert(casePartiesTable).values({
+      caseId,
+      role: "seller",
+      userId: sellerId,
+      name: "Admin Test",
+      email: `admin-archived-case-party-sql-${caseId}@test.invalid`,
+      status: "active",
+    });
+    await db.insert(caseArchivesTable).values({ caseId, userId: sellerId });
+
+    await db.execute(sql`
+      UPDATE cases
+      SET bond_application_status = 'granted',
+          health_status = 'delayed'
+      WHERE id = ${caseId}
+    `);
+
+    const res = await supertest(app)
+      .get("/api/cases")
+      .query({ includeArchived: "true" })
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const listedCase = res.body.find((item: any) => item.id === caseId);
+    expect(listedCase).toBeDefined();
+    expect(listedCase.isArchived).toBe(true);
     expect(listedCase.bondApplicationStatus).toBe("granted");
     expect(listedCase.healthStatus).toBe("delayed");
   });
