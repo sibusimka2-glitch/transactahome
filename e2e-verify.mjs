@@ -2083,6 +2083,19 @@ async function runSuite() {
     if (e2eSignal.aborted) throw e2eSignal.reason;
     check("tsc --noEmit api-server", false, e.stdout ?? e.message);
   }
+  currentStep = "running API integration tests";
+  try {
+    await execFileAsync("pnpm", [
+      "--filter", "@workspace/api-server", "exec", "vitest", "run",
+      "src/routes/cases.createStageTasks.test.ts",
+    ], {
+      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+    });
+    check("vitest createStageTasks integration", true);
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    check("vitest createStageTasks integration", false, e.stdout ?? e.stderr ?? e.message);
+  }
   currentStep = "typechecking the web app";
   try {
     await execFileAsync("pnpm", ["--filter", "@workspace/transactahome", "run", "typecheck"], {
