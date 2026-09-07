@@ -103,17 +103,23 @@ export async function checkAndChaseDeadlines(caseId: string): Promise<{ warned: 
 
     if (recentNotif.length > 0) continue;
 
-    await db.insert(notificationsTable).values({
-      userId: responsibleParty.userId,
-      type: "milestone",
-      title: `Deadline ${isPast ? "passed" : "approaching"}: ${task.title}`,
-      message: isPast
-        ? `The task "${task.title}" was due ${Math.abs(daysRemaining)} day(s) ago and is still incomplete. Please action this urgently.`
-        : `The task "${task.title}" is due in ${daysRemaining} day(s). Please complete it on time to avoid delays.`,
-      caseId,
-      actionUrl: `/cases/${caseId}`,
-    });
-    notified++;
+    const inserted = qrows(await db.execute(sql`
+      INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
+      SELECT gen_random_uuid()::text, ${responsibleParty.userId}, 'milestone',
+        ${`Deadline ${isPast ? "passed" : "approaching"}: ${task.title}`},
+        ${isPast
+          ? `The task "${task.title}" was due ${Math.abs(daysRemaining)} day(s) ago and is still incomplete. Please action this urgently.`
+          : `The task "${task.title}" is due in ${daysRemaining} day(s). Please complete it on time to avoid delays.`},
+        ${caseId}, ${`/cases/${caseId}`}
+      WHERE EXISTS (
+        SELECT 1 FROM case_tasks
+        WHERE id = ${task.id}
+          AND case_id = ${caseId}
+          AND status IN ('pending', 'in_progress')
+      )
+      RETURNING id
+    `));
+    notified += inserted.length;
   }
 
   return { warned, notified };
