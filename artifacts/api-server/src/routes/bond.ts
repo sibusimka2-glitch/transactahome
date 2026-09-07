@@ -548,7 +548,7 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       .select()
       .from(bondApplicationsTable)
       .where(eq(bondApplicationsTable.caseId, caseId))
-      .orderBy(desc(bondApplicationsTable.createdAt))
+      .orderBy(desc(bondApplicationsTable.createdAt), desc(bondApplicationsTable.id))
       .limit(1);
 
     if (existing && existing.status !== "declined") {
@@ -570,7 +570,7 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       ...(documentAssessment.missing.length ? ["missing_documents"] : []),
       ...(documentAssessment.exceptional.length ? ["exceptional_documents"] : []),
     ];
-    await tx.insert(bondApplicationsTable).values({
+    const [createdApplication] = await tx.insert(bondApplicationsTable).values({
       id: applicationId,
       caseId,
       buyerId: req.userId!,
@@ -589,11 +589,12 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       documentAssessment,
       escalationInitiatedBy: automaticReasons.length ? req.userId! : null,
       escalatedAt: automaticReasons.length ? new Date() : null,
-    });
+    }).returning();
 
-    return null;
+    return { createdApplication };
   });
 
+  const { createdApplication } = existingApplication;
   const assessment = await recheckBondApplicationDocuments(caseId, req.userId!);
   const automaticReasons = createdApplication?.complexityReasons ?? [];
   if (automaticReasons.length > 0) {

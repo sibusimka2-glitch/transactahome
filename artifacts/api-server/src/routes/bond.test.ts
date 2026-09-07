@@ -462,10 +462,11 @@ describe("POST /api/bond/apply submission lock", () => {
     expect(conflict.body.applicationId).toBe(accepted.body.applicationId);
     expect(accepted.body.applicationId).not.toBe(declinedApplicationId);
 
-    const applications = await db
-      .select()
-      .from(bondApplicationsTable)
+    const applications = await db.select().from(bondApplicationsTable)
       .where(eq(bondApplicationsTable.caseId, caseId));
+
+    const offers = await db.select().from(lenderOffersTable)
+      .where(eq(lenderOffersTable.caseId, caseId));
     expect(applications).toHaveLength(1);
     expect(applications[0]).toMatchObject({
       id: response.body.applicationId,
@@ -572,10 +573,11 @@ describe("POST /api/bond/apply submission lock", () => {
     expect(conflict.body.applicationId).toBe(accepted.body.applicationId);
     expect(accepted.body.applicationId).not.toBe(declinedApplicationId);
 
-    const applications = await db
-      .select()
-      .from(bondApplicationsTable)
+    const applications = await db.select().from(bondApplicationsTable)
       .where(eq(bondApplicationsTable.caseId, caseId));
+
+    const offers = await db.select().from(lenderOffersTable)
+      .where(eq(lenderOffersTable.caseId, caseId));
     expect(applications).toHaveLength(2);
     expect(applications).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -597,6 +599,8 @@ describe("POST /api/bond/apply submission lock", () => {
       .select()
       .from(lenderOffersTable)
       .where(eq(lenderOffersTable.applicationId, declinedApplicationId));
+
+    const { buyerId, caseId, token } = await seedCaseWithoutBondApplication();
 
     const {
       caseId,
@@ -792,3 +796,28 @@ describe("POST /api/bond/apply submission lock", () => {
         eq(auditEventsTable.caseId, caseId),
         eq(auditEventsTable.eventType, "bond_origination_resolved"),
       ));
+
+    const seededOffers = await db.insert(lenderOffersTable).values([
+      {
+        applicationId: olderApplicationId,
+        caseId,
+        lenderCode: "OLDER_DECLINE",
+        lenderName: "Older Decline",
+        status: "declined",
+      },
+      {
+        applicationId: newerApplicationId,
+        caseId,
+        lenderCode: "NEWER_PENDING",
+        lenderName: "Newer Pending",
+        status: "pending",
+      },
+    ]).returning({ id: lenderOffersTable.id });
+
+    const newerCreatedAt = new Date("2026-09-02T08:00:00.000Z");
+
+    const olderCreatedAt = new Date("2026-09-01T08:00:00.000Z");
+
+    const olderApplicationId = `bond-history-older-${crypto.randomUUID()}`;
+
+    const newerApplicationId = `bond-history-newer-${crypto.randomUUID()}`;
