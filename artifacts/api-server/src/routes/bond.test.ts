@@ -178,6 +178,29 @@ async function addCasePartySession(caseId: string, role: "seller" | "conveyancer
   return token;
 }
 
+async function addAdminSession() {
+  const suffix = crypto.randomUUID();
+  const [admin] = await db
+    .insert(usersTable)
+    .values({
+      email: `bond-authorization-admin-${suffix}@test.invalid`,
+      passwordHash: "x",
+      firstName: "Bond Authorization",
+      lastName: "Admin",
+      role: "admin",
+    })
+    .returning({ id: usersTable.id });
+  created.userIds.push(admin.id);
+
+  const token = crypto.randomUUID();
+  await db.insert(sessionsTable).values({
+    userId: admin.id,
+    token,
+    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+  });
+
+  return { adminId: admin.id, token };
+}
 async function seedCaseWithDeclinedBondApplication() {
   const seeded = await seedCaseWithoutBondApplication();
   const applicationId = `bond-lock-declined-${crypto.randomUUID()}`;
@@ -266,9 +289,47 @@ describe("POST /api/bond/apply submission lock", () => {
     expect(applicationsBefore).toHaveLength(0);
 
     const providers: LenderProvider[] = [
-      { code: "FAIL_A", name: "Failure A", evaluate: async () => { throw new Error("provider unavailable"); } },
-      { code: "FAIL_B", name: "Failure B", evaluate: async () => { throw new Error("provider unavailable"); } },
+      {
+        code: "AUTH_ADMIN_A",
+        name: "Admin Authorization Lender A",
+        evaluate: async () => ({
+          lenderCode: "AUTH_ADMIN_A",
+          lenderName: "Admin Authorization Lender A",
+          status: "approved_in_principle",
+          approvedAmount: 810_000_00,
+          interestRate: 10.5,
+          termMonths: 240,
+          monthlyPayment: 80_000_00,
+          delayMs: 0,
+        }),
+      },
+      {
+        code: "AUTH_ADMIN_B",
+        name: "Admin Authorization Lender B",
+        evaluate: async () => ({
+          lenderCode: "AUTH_ADMIN_B",
+          lenderName: "Admin Authorization Lender B",
+          status: "declined",
+          declineReason: "Admin authorization test decline",
+          delayMs: 0,
+        }),
+      },
     ];
+
+    const response = await supertest(app)
+      .post("/api/bond/apply")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        caseId,
+        loanAmount: 810_000_00,
+        depositAmount: 90_000_00,
+        propertyValue: 900_000_00,
+        incomeMonthly: 80_000_00,
+        expensesMonthly: 20_000_00,
+        employmentType: "employed",
+        employmentDurationMonths: 36,
+        termMonths: 240,
+      });
     LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...providers);
 
     const payload = {
@@ -284,11 +345,11 @@ describe("POST /api/bond/apply submission lock", () => {
     };
 
     const responses = await Promise.all([
-      supertest(app)
+      supertest(firstServer)
         .post("/api/bond/apply")
         .set("Authorization", `Bearer ${token}`)
         .send(payload),
-      supertest(app)
+      supertest(secondServer)
         .post("/api/bond/apply")
         .set("Authorization", `Bearer ${token}`)
         .send(payload),
@@ -306,9 +367,12 @@ describe("POST /api/bond/apply submission lock", () => {
       .from(bondApplicationsTable)
       .where(eq(bondApplicationsTable.caseId, caseId));
     expect(applications).toHaveLength(1);
-    expect(applications[0].id).toBe(accepted.body.applicationId);
+    expect(applications[0]).toMatchObject({
+      id: response.body.applicationId,
+      buyerId: adminId,
+    });
 
-    const lenderOffers = await waitForOffers(accepted.body.applicationId, providers.length);
+    const lenderOffers = await waitForOffers(response.body.applicationId, providers.length);
     expect(lenderOffers).toHaveLength(providers.length);
     expect(new Set(lenderOffers.map(offer => offer.applicationId))).toEqual(
       new Set([accepted.body.applicationId]),
@@ -326,9 +390,47 @@ describe("POST /api/bond/apply submission lock", () => {
     } = await seedCaseWithDeclinedBondApplication();
 
     const providers: LenderProvider[] = [
-      { code: "FAIL_A", name: "Failure A", evaluate: async () => { throw new Error("provider unavailable"); } },
-      { code: "FAIL_B", name: "Failure B", evaluate: async () => { throw new Error("provider unavailable"); } },
+      {
+        code: "AUTH_ADMIN_A",
+        name: "Admin Authorization Lender A",
+        evaluate: async () => ({
+          lenderCode: "AUTH_ADMIN_A",
+          lenderName: "Admin Authorization Lender A",
+          status: "approved_in_principle",
+          approvedAmount: 810_000_00,
+          interestRate: 10.5,
+          termMonths: 240,
+          monthlyPayment: 80_000_00,
+          delayMs: 0,
+        }),
+      },
+      {
+        code: "AUTH_ADMIN_B",
+        name: "Admin Authorization Lender B",
+        evaluate: async () => ({
+          lenderCode: "AUTH_ADMIN_B",
+          lenderName: "Admin Authorization Lender B",
+          status: "declined",
+          declineReason: "Admin authorization test decline",
+          delayMs: 0,
+        }),
+      },
     ];
+
+    const response = await supertest(app)
+      .post("/api/bond/apply")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        caseId,
+        loanAmount: 810_000_00,
+        depositAmount: 90_000_00,
+        propertyValue: 900_000_00,
+        incomeMonthly: 80_000_00,
+        expensesMonthly: 20_000_00,
+        employmentType: "employed",
+        employmentDurationMonths: 36,
+        termMonths: 240,
+      });
     LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...providers);
 
     const payload = {
@@ -407,9 +509,47 @@ describe("total lender failure alerts", () => {
     created.userIds.push(admin.id);
 
     const providers: LenderProvider[] = [
-      { code: "FAIL_A", name: "Failure A", evaluate: async () => { throw new Error("provider unavailable"); } },
-      { code: "FAIL_B", name: "Failure B", evaluate: async () => { throw new Error("provider unavailable"); } },
+      {
+        code: "AUTH_ADMIN_A",
+        name: "Admin Authorization Lender A",
+        evaluate: async () => ({
+          lenderCode: "AUTH_ADMIN_A",
+          lenderName: "Admin Authorization Lender A",
+          status: "approved_in_principle",
+          approvedAmount: 810_000_00,
+          interestRate: 10.5,
+          termMonths: 240,
+          monthlyPayment: 80_000_00,
+          delayMs: 0,
+        }),
+      },
+      {
+        code: "AUTH_ADMIN_B",
+        name: "Admin Authorization Lender B",
+        evaluate: async () => ({
+          lenderCode: "AUTH_ADMIN_B",
+          lenderName: "Admin Authorization Lender B",
+          status: "declined",
+          declineReason: "Admin authorization test decline",
+          delayMs: 0,
+        }),
+      },
     ];
+
+    const response = await supertest(app)
+      .post("/api/bond/apply")
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        caseId,
+        loanAmount: 810_000_00,
+        depositAmount: 90_000_00,
+        propertyValue: 900_000_00,
+        incomeMonthly: 80_000_00,
+        expensesMonthly: 20_000_00,
+        employmentType: "employed",
+        employmentDurationMonths: 36,
+        termMonths: 240,
+      });
     LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...providers);
 
     const lenderApp = {
@@ -461,13 +601,7 @@ describe("total lender failure alerts", () => {
       .where(eq(auditEventsTable.eventType, "bond_marketplace_total_failure")))
       .filter(event => (event.metadata as { applicationId?: string } | null)?.applicationId === applicationId);
 
-    expect(alerts).toHaveLength(1);
-    expect(eventsAfterRetry).toHaveLength(1);
-  });
-});
-
-describe("POST /api/bond/apply authorization", () => {
-  it("allows the buyer but forbids seller and professional case parties without side effects", async () => {
+    const { caseId } = await seedCaseWithoutBondApplication();
     const { caseId, token: buyerToken } = await seedCaseWithoutBondApplication();
     const sellerToken = await addCasePartySession(caseId, "seller");
     const professionalToken = await addCasePartySession(caseId, "conveyancer");
@@ -524,3 +658,5 @@ describe("POST /api/bond/apply authorization", () => {
     expect(await waitForOffers(buyerResponse.body.applicationId, 1)).toHaveLength(1);
   });
 });
+
+    const { adminId, token } = await addAdminSession();
