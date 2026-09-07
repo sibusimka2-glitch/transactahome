@@ -80,7 +80,7 @@ async function isCaseCancelled(caseId: string) {
 }
 
 // Fan-out to all lenders — runs as fire-and-forget after response is sent
-async function fanOutToLenders(applicationId: string, caseId: string, app: LenderApplication) {
+export async function fanOutToLenders(applicationId: string, caseId: string, app: LenderApplication) {
   const promises = LENDER_PROVIDERS.map(async provider => {
     try {
       const result = await provider.evaluate(app);
@@ -112,14 +112,22 @@ async function fanOutToLenders(applicationId: string, caseId: string, app: Lende
   const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every(o => o.status === "declined");
   const finalStatus = allDeclined ? "declined" : "responses_received";
 
-  // A case may be cancelled while lender responses are still in flight. Do not
-  // let the asynchronous result write make its bond application active again.
-  if (await isCaseCancelled(caseId)) return;
-
-  await db
+  // Make the case-status check and application update one database statement.
+  // This prevents cancellation from slipping between a separate check and write.
+  const updatedApplications = await db
     .update(bondApplicationsTable)
     .set({ status: finalStatus, updatedAt: new Date() })
-    .where(eq(bondApplicationsTable.id, applicationId));
+    .where(sql`
+      ${bondApplicationsTable.id} = ${applicationId}
+      AND EXISTS (
+        SELECT 1 FROM ${casesTable}
+        WHERE ${casesTable.id} = ${caseId}
+          AND ${casesTable.status} != 'cancelled'
+      )
+    `)
+    .returning({ id: bondApplicationsTable.id });
+
+  if (updatedApplications.length === 0) return;
 
   // Notify buyer
   const [appRow] = await db

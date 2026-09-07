@@ -1,0 +1,196 @@
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  bondApplicationsTable,
+  casesTable,
+  db,
+  listingsTable,
+  notificationsTable,
+  offersTable,
+  usersTable,
+} from "@workspace/db";
+import { and, eq, inArray } from "drizzle-orm";
+import { LENDER_PROVIDERS, type LenderOfferResult, type LenderProvider } from "../services/bond-marketplace";
+import { fanOutToLenders } from "./bond";
+
+const created = {
+  userIds: [] as string[],
+  listingIds: [] as string[],
+  offerIds: [] as string[],
+  caseIds: [] as string[],
+};
+
+const originalProviders = [...LENDER_PROVIDERS];
+
+afterEach(async () => {
+  LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...originalProviders);
+
+  if (created.caseIds.length) {
+    await db.delete(casesTable).where(inArray(casesTable.id, created.caseIds));
+  }
+  if (created.offerIds.length) {
+    await db.delete(offersTable).where(inArray(offersTable.id, created.offerIds));
+  }
+  if (created.listingIds.length) {
+    await db.delete(listingsTable).where(inArray(listingsTable.id, created.listingIds));
+  }
+  if (created.userIds.length) {
+    await db.delete(usersTable).where(inArray(usersTable.id, created.userIds));
+  }
+
+  created.userIds.length = 0;
+  created.listingIds.length = 0;
+  created.offerIds.length = 0;
+  created.caseIds.length = 0;
+});
+
+async function seedActiveBondApplication() {
+  const [seller, buyer] = await db
+    .insert(usersTable)
+    .values([
+      {
+        email: `bond-cancel-seller-${crypto.randomUUID()}@test.invalid`,
+        passwordHash: "x",
+        firstName: "Seller",
+        lastName: "Test",
+        role: "seller",
+      },
+      {
+        email: `bond-cancel-buyer-${crypto.randomUUID()}@test.invalid`,
+        passwordHash: "x",
+        firstName: "Buyer",
+        lastName: "Test",
+        role: "buyer",
+      },
+    ])
+    .returning({ id: usersTable.id });
+  created.userIds.push(seller.id, buyer.id);
+
+  const [listing] = await db
+    .insert(listingsTable)
+    .values({
+      sellerId: seller.id,
+      suburb: "Bond Cancellation Test",
+      city: "Johannesburg",
+      province: "Gauteng",
+      propertyType: "freehold",
+      erfSize: 300,
+      beds: 3,
+      baths: 2,
+      garages: 1,
+      askingPrice: 1_000_000_00,
+      status: "under_offer",
+    })
+    .returning({ id: listingsTable.id });
+  created.listingIds.push(listing.id);
+
+  const [offer] = await db
+    .insert(offersTable)
+    .values({
+      listingId: listing.id,
+      buyerId: buyer.id,
+      sellerId: seller.id,
+      offerPrice: 900_000_00,
+      depositAmount: 90_000_00,
+      financeType: "bond",
+      occupationDate: "2026-10-01",
+      status: "accepted",
+    })
+    .returning({ id: offersTable.id });
+  created.offerIds.push(offer.id);
+
+  const [txCase] = await db
+    .insert(casesTable)
+    .values({
+      listingId: listing.id,
+      offerId: offer.id,
+      stage: "bond_application",
+      status: "active",
+    })
+    .returning({ id: casesTable.id });
+  created.caseIds.push(txCase.id);
+
+  const applicationId = `bond-cancel-${crypto.randomUUID()}`;
+  await db.insert(bondApplicationsTable).values({
+    id: applicationId,
+    caseId: txCase.id,
+    buyerId: buyer.id,
+    loanAmount: 810_000_00,
+    depositAmount: 90_000_00,
+    propertyValue: 900_000_00,
+    incomeMonthly: 80_000_00,
+    expensesMonthly: 20_000_00,
+    employmentType: "employed",
+    employmentDurationMonths: 36,
+    termMonths: 240,
+    status: "submitted",
+  });
+
+  return { applicationId, buyerId: buyer.id, caseId: txCase.id };
+}
+
+describe("bond lender processing cancellation", () => {
+  it("does not revive the application or notify the buyer when the case is cancelled mid-processing", async () => {
+    const { applicationId, caseId } = await seedActiveBondApplication();
+
+    let resolveLender!: (result: LenderOfferResult) => void;
+    let signalEvaluationStarted!: () => void;
+    const evaluationStarted = new Promise<void>(resolve => {
+      signalEvaluationStarted = resolve;
+    });
+    const lenderResult = new Promise<LenderOfferResult>(resolve => {
+      resolveLender = resolve;
+    });
+    const deferredProvider: LenderProvider = {
+      code: "DEFERRED",
+      name: "Deferred Test Lender",
+      evaluate: async () => {
+        signalEvaluationStarted();
+        return lenderResult;
+      },
+    };
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, deferredProvider);
+
+    const processing = fanOutToLenders(applicationId, caseId, {
+      applicationId,
+      caseId,
+      loanAmount: 810_000_00,
+      depositAmount: 90_000_00,
+      propertyValue: 900_000_00,
+      incomeMonthly: 80_000_00,
+      expensesMonthly: 20_000_00,
+      termMonths: 240,
+      employmentType: "employed",
+      employmentDurationMonths: 36,
+    });
+
+    await evaluationStarted;
+    await db.update(casesTable).set({ status: "cancelled" }).where(eq(casesTable.id, caseId));
+
+    resolveLender({
+      lenderCode: "DEFERRED",
+      lenderName: "Deferred Test Lender",
+      status: "approved_in_principle",
+      approvedAmount: 810_000_00,
+      interestRate: 11.25,
+      termMonths: 240,
+      monthlyPayment: 85_000_00,
+      delayMs: 0,
+    });
+    await processing;
+
+    const [application] = await db
+      .select({ status: bondApplicationsTable.status })
+      .from(bondApplicationsTable)
+      .where(eq(bondApplicationsTable.id, applicationId));
+    expect(application.status).toBe("submitted");
+
+    const notifications = await db
+      .select({ id: notificationsTable.id })
+      .from(notificationsTable)
+      .where(and(
+        eq(notificationsTable.caseId, caseId),
+        eq(notificationsTable.title, "Bond application results ready"),
+      ));
+    expect(notifications).toHaveLength(0);
+  });
+});
