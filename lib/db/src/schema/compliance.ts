@@ -42,8 +42,8 @@ export const verificationRecordsTable = pgTable("verification_records", {
   sessionId: text("session_id"),
   documentType: text("document_type"),
   documentNumber: text("document_number"),
-  idFileKey: text("id_file_key"), // encrypted storage key
-  selfieFileKey: text("selfie_file_key"),
+  idFileKey: text("id_file_key"), // encrypted storage key; sensitive cleanup must overwrite before unlink
+  selfieFileKey: text("selfie_file_key"), // biometric identity file; always use sensitive cleanup
   proofDocumentType: text("proof_document_type"),
   proofFileKey: text("proof_file_key"),
   message: text("message"),

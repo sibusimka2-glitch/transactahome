@@ -96,14 +96,64 @@ describe("legacy orphaned user references", () => {
       "UPDATE offers SET proposed_by = NULL",
     );
 
-    await removeOrphanedUserReference({
+    const execute = vi.fn()
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [{ id: "record-1" }] });
+    database.transaction.mockImplementationOnce(async callback => callback({ execute }));
+    const receipt = await removeOrphanedUserReference({
       target: "verification-record",
       recordId: "record-1",
       orphanedUserId: "missing-1",
-    });
-    expect(queryText(database.execute.mock.calls[1][0])).toContain(
+    }, { deleteFile: vi.fn() });
+    expect(queryText(execute.mock.calls[1][0])).toContain(
       "DELETE FROM verification_records",
     );
+    expect(receipt.databaseObjectsRemoved).toEqual(["verification_records:record-1"]);
+  });
+
+  it("securely removes every verification file and its FICA aliases", async () => {
+    database.execute.mockResolvedValueOnce({
+      rows: [{ id_file_key: "enc_id.pdf", selfie_file_key: "enc_selfie.jpg", proof_file_key: null }],
+    });
+    const execute = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ id: "fica-copy" }] })
+      .mockResolvedValueOnce({ rows: [{ id: "verification-1" }] });
+    database.transaction.mockImplementationOnce(async callback => callback({ execute }));
+    const deleteFile = vi.fn().mockResolvedValue("deleted");
+
+    const receipt = await removeOrphanedUserReference({
+      target: "verification-record",
+      recordId: "verification-1",
+      orphanedUserId: "missing-1",
+    }, { deleteFile });
+
+    expect(deleteFile).toHaveBeenCalledTimes(2);
+    expect(deleteFile).toHaveBeenCalledWith("enc_id.pdf", { sensitive: true });
+    expect(deleteFile).toHaveBeenCalledWith("enc_selfie.jpg", { sensitive: true });
+    expect(queryText(execute.mock.calls[0][0])).toContain("DELETE FROM case_documents");
+    expect(receipt.databaseObjectsRemoved).toEqual([
+      "case_documents:fica-copy",
+      "verification_records:verification-1",
+    ]);
+  });
+
+  it("preserves the database record and reports a retry-safe storage failure", async () => {
+    database.execute.mockResolvedValueOnce({
+      rows: [{ storage_key: "document.pdf" }],
+    });
+    const deleteFile = vi.fn().mockRejectedValue(new Error("permission denied"));
+
+    await expect(removeOrphanedUserReference({
+      target: "case-document",
+      recordId: "document-1",
+      orphanedUserId: "missing-1",
+    }, { deleteFile })).rejects.toMatchObject({
+      details: {
+        failedStorageKey: "document.pdf",
+        databaseRecordPreserved: true,
+      },
+    });
+    expect(database.transaction).not.toHaveBeenCalled();
   });
 
   it("refuses constraint validation while any orphan remains", async () => {

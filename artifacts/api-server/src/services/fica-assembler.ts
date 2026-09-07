@@ -55,9 +55,11 @@ export async function assembleAndDeliverFicaPacks(caseId: string, triggeredBy: s
 
       // Create a document vault entry pointing at the verification record.
       // Use the first available file key from the verification record columns.
-      const fileKey = rec.tier === "2"
-        ? (rec.proofFileKey ?? `fica-auto-${party.userId}-tier2`)
-        : (rec.idFileKey ?? `fica-auto-${party.userId}-tier1`);
+      const fileKey = rec.tier === "2" ? rec.proofFileKey : rec.idFileKey;
+      if (!fileKey) {
+        skipped.push(`${party.name} (${party.role}) — verification record ${rec.id} has no stored file`);
+        continue;
+      }
 
       try {
         await db.execute(sql`
@@ -69,7 +71,9 @@ export async function assembleAndDeliverFicaPacks(caseId: string, triggeredBy: s
           ON CONFLICT DO NOTHING
         `);
         documentsAssembled++;
-      } catch { /* document column mismatch — continue */ }
+      } catch (error) {
+        skipped.push(`${party.name} (${party.role}) — could not deliver verification record ${rec.id}: ${error instanceof Error ? error.message : "unknown error"}`);
+      }
     }
   }
 

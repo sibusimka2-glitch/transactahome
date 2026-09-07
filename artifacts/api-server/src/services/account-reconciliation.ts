@@ -1,5 +1,6 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
+import { deleteUploadedFile } from "../lib/upload-storage";
 
 export type AccountReferencePolicy =
   | "reassigned"
@@ -53,13 +54,13 @@ function rows(result: any): any[] {
 export const USER_REFERENCE_TARGETS = [
   { key: "case-party", table: "case_parties", column: "user_id", constraint: "case_parties_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair to the party's real account, or delete the party assignment if it is no longer valid." },
   { key: "case-task", table: "case_tasks", column: "assigned_user_id", constraint: "case_tasks_assigned_user_id_users_id_fk", removal: "clear_reference", cleanupRule: "Repair to the assignee's real account, or clear the optional assignment so the task can be reassigned." },
-  { key: "case-document", table: "case_documents", column: "uploaded_by", constraint: "case_documents_uploaded_by_users_id_fk", removal: "delete_record", cleanupRule: "Repair uploader attribution to a verified account, or delete the document record and separately remove its stored object." },
+  { key: "case-document", table: "case_documents", column: "uploaded_by", constraint: "case_documents_uploaded_by_users_id_fk", removal: "delete_record", cleanupRule: "Repair uploader attribution to a verified account, or use the coordinated removal operation to delete the record and its stored object." },
   { key: "audit-event", table: "audit_events", column: "created_by", constraint: "audit_events_created_by_users_id_fk", removal: "delete_record", cleanupRule: "Repair actor attribution from authoritative logs, or deliberately delete the unverifiable audit event." },
   { key: "offer", table: "offers", column: "proposed_by", constraint: "offers_proposed_by_users_id_fk", removal: "clear_reference", cleanupRule: "Repair proposer attribution to the correct party, or clear the optional legacy attribution without deleting the offer." },
   { key: "bond-application", table: "bond_applications", column: "buyer_id", constraint: "bond_applications_buyer_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair ownership to the verified buyer, or delete the invalid application; lender responses cascade." },
   { key: "case-issue", table: "case_issues", column: "raised_by_user_id", constraint: "case_issues_raised_by_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair the reporter from case records, or delete the issue if its provenance cannot be established." },
   { key: "case-archive", table: "case_archives", column: "user_id", constraint: "case_archives_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair to the user who archived the case, or delete the invalid per-user archive preference." },
-  { key: "verification-record", table: "verification_records", column: "user_id", constraint: "verification_records_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair only after confirming identity ownership, or delete the record and separately purge its sensitive stored files." },
+  { key: "verification-record", table: "verification_records", column: "user_id", constraint: "verification_records_user_id_users_id_fk", removal: "delete_record", cleanupRule: "Repair only after confirming identity ownership, or use the coordinated sensitive-data removal operation to securely purge its files and record." },
 ] as const;
 
 export type UserReferenceTargetKey = (typeof USER_REFERENCE_TARGETS)[number]["key"];
@@ -150,22 +151,92 @@ export async function repairOrphanedUserReference(input: {
   });
 }
 
+export interface OrphanRemovalReceipt {
+  target: UserReferenceTargetKey;
+  recordId: string;
+  databaseObjectsRemoved: string[];
+  storageObjects: Array<{ key: string; result: "deleted" | "already_missing"; sensitive: boolean }>;
+}
 export async function removeOrphanedUserReference(input: {
   target: UserReferenceTargetKey;
   recordId: string;
   orphanedUserId: string;
-}): Promise<void> {
+}, dependencies: {
+  database?: typeof db;
+  deleteFile?: typeof deleteUploadedFile;
+} = {}): Promise<OrphanRemovalReceipt> {
+  const database = dependencies.database ?? db;
+  const deleteFile = dependencies.deleteFile ?? deleteUploadedFile;
   const target = targetFor(input.target);
+  if (input.target === "case-document" || input.target === "verification-record") {
+    const columns = input.target === "case-document"
+      ? "storage_key"
+      : "id_file_key, selfie_file_key, proof_file_key";
+    const records = rows(await database.execute(sql.raw(`
+      SELECT ${columns}
+      FROM ${target.table}
+      WHERE id = ${quoteLiteral(input.recordId)}
+        AND ${target.column} = ${quoteLiteral(input.orphanedUserId)}
+    `)));
+    if (records.length !== 1) throw new Error("The orphan record was not found or has changed");
+
+    const keys = [...new Set(Object.values(records[0]).filter((value): value is string => typeof value === "string" && value.length > 0))];
+    const sensitive = input.target === "verification-record";
+    const storageObjects: OrphanRemovalReceipt["storageObjects"] = [];
+    for (const key of keys) {
+      try {
+        storageObjects.push({ key, result: await deleteFile(key, { sensitive }), sensitive });
+      } catch (cause) {
+        throw new OrphanStorageCleanupError({
+          target: input.target,
+          recordId: input.recordId,
+          failedStorageKey: key,
+          storageObjectsRemoved: storageObjects.filter(item => item.result === "deleted").map(item => item.key),
+          databaseRecordPreserved: true,
+        }, cause);
+      }
+    }
+
+    const databaseObjectsRemoved = await database.transaction(async tx => {
+      const removed: string[] = [];
+      if (input.target === "verification-record" && keys.length) {
+        const keyList = keys.map(quoteLiteral).join(", ");
+        const aliases = rows(await tx.execute(sql.raw(`
+          DELETE FROM case_documents
+          WHERE storage_key IN (${keyList})
+          RETURNING id
+        `)));
+        removed.push(...aliases.map(alias => `case_documents:${alias.id}`));
+      }
+      const result = await tx.execute(sql.raw(`
+        DELETE FROM ${target.table}
+        WHERE id = ${quoteLiteral(input.recordId)}
+          AND ${target.column} = ${quoteLiteral(input.orphanedUserId)}
+        RETURNING id
+      `));
+      if (rows(result).length !== 1) throw new Error("The orphan record was not found or has changed");
+      removed.push(`${target.table}:${input.recordId}`);
+      return removed;
+    });
+    return { target: input.target, recordId: input.recordId, databaseObjectsRemoved, storageObjects };
+  }
+
   const action = target.removal === "clear_reference"
     ? `UPDATE ${target.table} SET ${target.column} = NULL`
     : `DELETE FROM ${target.table}`;
-  const result = await db.execute(sql.raw(`
+  const result = await database.execute(sql.raw(`
     ${action}
     WHERE id = ${quoteLiteral(input.recordId)}
       AND ${target.column} = ${quoteLiteral(input.orphanedUserId)}
     RETURNING id
   `));
   if (rows(result).length !== 1) throw new Error("The orphan record was not found or has changed");
+  return {
+    target: input.target,
+    recordId: input.recordId,
+    databaseObjectsRemoved: [`${target.table}:${input.recordId}`],
+    storageObjects: [],
+  };
 }
 
 export async function validateUserReferenceConstraints(): Promise<void> {
@@ -405,4 +476,20 @@ export async function reconcileCanonicalEmailAccounts(input: {
       removedUserId: input.duplicateId,
     };
   });
+}
+
+export class OrphanStorageCleanupError extends Error {
+  constructor(
+    public readonly details: {
+      target: UserReferenceTargetKey;
+      recordId: string;
+      failedStorageKey: string;
+      storageObjectsRemoved: string[];
+      databaseRecordPreserved: true;
+    },
+    cause: unknown,
+  ) {
+    super(`Storage cleanup failed for ${details.failedStorageKey}; database record ${details.recordId} was preserved for retry`, { cause });
+    this.name = "OrphanStorageCleanupError";
+  }
 }

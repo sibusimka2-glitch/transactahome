@@ -1,5 +1,6 @@
 import {
   AccountReconciliationConflictError,
+  OrphanStorageCleanupError,
   listCanonicalEmailCollisions,
   listOrphanedUserReferences,
   removeOrphanedUserReference,
@@ -38,8 +39,8 @@ async function main(): Promise<void> {
     if (!target || !recordId || !orphanedUserId || !process.argv.includes("--confirm-remove")) {
       throw new Error("Usage: pnpm reconcile-accounts --remove-orphan --target <target> --record <id> --orphaned-user <id> --confirm-remove");
     }
-    await removeOrphanedUserReference({ target, recordId, orphanedUserId });
-    console.log(`Removed orphan from ${target} record ${recordId}.`);
+    const receipt = await removeOrphanedUserReference({ target, recordId, orphanedUserId });
+    console.log(JSON.stringify({ operation: "remove_orphan", status: "completed", ...receipt }, null, 2));
     return;
   }
   if (process.argv.includes("--validate-user-links")) {
@@ -84,6 +85,13 @@ async function main(): Promise<void> {
 main().catch(error => {
   if (error instanceof AccountReconciliationConflictError) {
     console.error(JSON.stringify({ error: error.message, conflicts: error.conflicts }, null, 2));
+  } else if (error instanceof OrphanStorageCleanupError) {
+    console.error(JSON.stringify({
+      operation: "remove_orphan",
+      status: "failed",
+      error: error.message,
+      ...error.details,
+    }, null, 2));
   } else {
     console.error(error instanceof Error ? error.message : error);
   }
