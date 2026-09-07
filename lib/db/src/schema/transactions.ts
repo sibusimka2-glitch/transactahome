@@ -82,6 +82,7 @@ export const caseTasksTable = pgTable("case_tasks", {
   title: text("title").notNull(),
   description: text("description"),
   assignedRole: text("assigned_role").notNull(),
+  assignedUserId: text("assigned_user_id"),
   status: text("status", {
     enum: ["pending", "in_progress", "waiting", "completed", "blocked", "cancelled"],
   }).notNull().default("pending"),

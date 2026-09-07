@@ -36,6 +36,9 @@ export async function ensureTables(): Promise<void> {
   await db.execute(sql`
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS target_days INTEGER
   `);
+  await db.execute(sql`
+    ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS assigned_user_id TEXT
+  `);
 
   // Remove any duplicate active case_tasks rows (same case_id + title, non-cancelled)
   // that may have been left by previous test runs before the unique index existed.

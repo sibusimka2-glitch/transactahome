@@ -49,6 +49,35 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
 
 const VALID_TASK_STATUSES = new Set(["pending", "in_progress", "waiting", "completed", "blocked", "cancelled", "rejected"]);
 
+export async function assignPendingTasksToParty(caseId: string, role: string, userId: string) {
+  const pendingLaneTasks = await db.select().from(caseTasksTable).where(
+    and(
+      eq(caseTasksTable.caseId, caseId),
+      eq(caseTasksTable.lane, role as any),
+      inArray(caseTasksTable.status, ["pending", "in_progress"]),
+    )
+  );
+
+  if (pendingLaneTasks.length > 0) {
+    await db.update(caseTasksTable)
+      .set({ assignedUserId: userId })
+      .where(inArray(caseTasksTable.id, pendingLaneTasks.map(task => task.id)));
+  }
+
+  for (const task of pendingLaneTasks) {
+    await db.insert(notificationsTable).values({
+      userId,
+      type: "task_assigned" as const,
+      title: `Action required: ${task.title}`,
+      message: task.description ?? "You have a task assigned to you on this case.",
+      caseId,
+      actionUrl: `/cases/${caseId}`,
+    });
+  }
+
+  return pendingLaneTasks.length;
+}
+
 // ─── GET /cases ───────────────────────────────────────────────────────────────
 
 router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> => {
@@ -440,7 +469,11 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
   }
 
   // Check if this role is already filled
-  const existing = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.role, role as any)));
+  const existing = await db.select().from(casePartiesTable).where(and(
+    eq(casePartiesTable.caseId, caseId),
+    eq(casePartiesTable.role, role as any),
+    ne(casePartiesTable.status, "removed"),
+  ));
   if (existing.length > 0) {
     res.status(409).json({ error: `A ${role.replace(/_/g, " ")} has already been added to this case` }); return;
   }
@@ -474,24 +507,8 @@ router.post("/cases/:caseId/parties", requireAuth, async (req: AuthRequest, res)
       actionUrl: `/cases/${caseId}`,
     });
 
-    // Notify about any tasks already waiting in their lane
-    const pendingLaneTasks = await db.select().from(caseTasksTable).where(
-      and(
-        eq(caseTasksTable.caseId, caseId),
-        eq(caseTasksTable.lane, role as any),
-        inArray(caseTasksTable.status, ["pending", "in_progress"]),
-      )
-    );
-    for (const task of pendingLaneTasks) {
-      await db.insert(notificationsTable).values({
-        userId: invitedUser.id,
-        type: "task_assigned" as const,
-        title: `Action required: ${task.title}`,
-        message: task.description ?? `You have a task assigned to you on this case.`,
-        caseId,
-        actionUrl: `/cases/${caseId}`,
-      });
-    }
+    // Assign and notify about any tasks already waiting in their lane.
+    await assignPendingTasksToParty(caseId, role, invitedUser.id);
   } else {
     // User not found — create pending invite record
     const [p] = await db.insert(casePartiesTable).values({
@@ -619,8 +636,12 @@ export async function createStageTasks(caseId: string, nextStage: string) {
     const id = crypto.randomUUID();
     const dueDate = t.daysUntilDue ? new Date(Date.now() + t.daysUntilDue * 86400000).toISOString() : null;
     const result = await db.execute(sql`
-      INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, due_date, target_days)
-      VALUES (${id}, ${caseId}, ${t.title}, ${t.assignedRole}, ${t.lane}, ${t.description},
+      INSERT INTO case_tasks (id, case_id, title, assigned_role, assigned_user_id, lane, description, status, depends_on, due_date, target_days)
+      VALUES (${id}, ${caseId}, ${t.title}, ${t.assignedRole}, (
+          SELECT user_id FROM case_parties
+          WHERE case_id = ${caseId} AND role = ${t.lane} AND status != 'removed'
+          ORDER BY created_at DESC LIMIT 1
+        ), ${t.lane}, ${t.description},
         'pending', '{}', ${dueDate}::timestamptz, ${t.daysUntilDue ?? null})
       ON CONFLICT (case_id, title) WHERE status != 'cancelled' DO NOTHING
       RETURNING id

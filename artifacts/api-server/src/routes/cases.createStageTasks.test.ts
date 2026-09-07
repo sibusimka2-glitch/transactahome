@@ -24,7 +24,7 @@ import {
   notificationsTable,
 } from "@workspace/db";
 import { eq, and, inArray, ne, sql } from "drizzle-orm";
-import { createStageTasks } from "./cases";
+import { assignPendingTasksToParty, createStageTasks } from "./cases";
 import authRouter from "./auth";
 
 const authApp = express();
@@ -45,6 +45,10 @@ authApp.use("/api", authRouter);
 // may already violate the unique constraint.  We deduplicate (keeping the
 // oldest row per case_id+title pair) before attempting to create the index.
 beforeAll(async () => {
+  await db.execute(sql`
+    ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS assigned_user_id TEXT
+  `);
+
   // Remove duplicate non-cancelled rows, keeping only the one with the
   // smallest ctid (i.e. the physically oldest row).
   await db.execute(sql`
@@ -578,6 +582,45 @@ describe("createStageTasks", () => {
       "Action required: Issue guarantee instructions to bond attorney",
     );
     expect(taskNotifications[0].actionUrl).toBe(`/cases/${caseId}`);
+  });
+
+  it("reassigns an outstanding bond_originator task and notifies the replacement", async () => {
+    const stamp = `${Date.now()}-${Math.random()}`;
+    const sellerId = trackUser(await seedUser({ email: `sel-replace-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-replace-${stamp}@test.invalid`, role: "buyer" }));
+    const originalId = trackUser(await seedUser({ email: `bo-original-${stamp}@test.invalid`, role: "bond_originator" }));
+    const replacementId = trackUser(await seedUser({ email: `bo-replacement-${stamp}@test.invalid`, role: "bond_originator" }));
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    await addParty(caseId, "bond_originator", originalId, "Original Bond Originator");
+    await createStageTasks(caseId, "attorneys_appointed");
+
+    const [createdTask] = await db.select().from(caseTasksTable).where(and(
+      eq(caseTasksTable.caseId, caseId),
+      eq(caseTasksTable.title, "Issue guarantee instructions to bond attorney"),
+    ));
+    expect(createdTask.assignedUserId).toBe(originalId);
+
+    await db.update(casePartiesTable)
+      .set({ status: "removed" })
+      .where(and(
+        eq(casePartiesTable.caseId, caseId),
+        eq(casePartiesTable.userId, originalId),
+      ));
+    await addParty(caseId, "bond_originator", replacementId, "Replacement Bond Originator");
+    await assignPendingTasksToParty(caseId, "bond_originator", replacementId);
+
+    const [reassignedTask] = await db.select().from(caseTasksTable)
+      .where(eq(caseTasksTable.id, createdTask.id));
+    expect(reassignedTask.assignedUserId).toBe(replacementId);
+
+    const replacementNotifications = await db.select().from(notificationsTable).where(and(
+      eq(notificationsTable.userId, replacementId),
+      eq(notificationsTable.caseId, caseId),
+      eq(notificationsTable.type, "task_assigned"),
+    ));
+    expect(replacementNotifications).toHaveLength(1);
+    expect(replacementNotifications[0].title).toContain("Issue guarantee instructions");
   });
 
   /**
