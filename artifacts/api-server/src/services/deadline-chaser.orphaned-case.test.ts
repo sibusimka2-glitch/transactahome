@@ -247,9 +247,10 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
 });
 
 describe("runGlobalEscalationChaser — missing responsible role", () => {
-  it("alerts admins once across repeated runs without escalating to an unrelated party", async () => {
+  it("alerts every admin once across repeated runs without escalating to an unrelated party", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
-    const adminId = trackUser(await seedUser({ email: `admin-missing-role-${stamp}@test.invalid`, role: "admin" }));
+    const firstAdminId = trackUser(await seedUser({ email: `admin-one-missing-role-${stamp}@test.invalid`, role: "admin" }));
+    const secondAdminId = trackUser(await seedUser({ email: `admin-two-missing-role-${stamp}@test.invalid`, role: "admin" }));
     const sellerId = trackUser(await seedUser({ email: `sel-missing-role-${stamp}@test.invalid`, role: "seller" }));
     const buyerId = trackUser(await seedUser({ email: `buy-missing-role-${stamp}@test.invalid`, role: "buyer" }));
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
@@ -283,12 +284,23 @@ describe("runGlobalEscalationChaser — missing responsible role", () => {
       .from(notificationsTable)
       .where(
         and(
-          eq(notificationsTable.userId, adminId),
+          inArray(notificationsTable.userId, [firstAdminId, secondAdminId]),
           eq(notificationsTable.caseId, caseId),
           eq(notificationsTable.title, "Missing responsible party: transfer_attorney"),
         ),
       );
-    expect(adminAlerts).toHaveLength(1);
-    expect(adminAlerts[0]?.message).toContain("transfer_attorney");
+    expect(adminAlerts).toHaveLength(2);
+    expect(adminAlerts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          userId: firstAdminId,
+          message: expect.stringContaining("transfer_attorney"),
+        }),
+        expect.objectContaining({
+          userId: secondAdminId,
+          message: expect.stringContaining("transfer_attorney"),
+        }),
+      ]),
+    );
   });
 });
