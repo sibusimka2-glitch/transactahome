@@ -1650,10 +1650,11 @@ async function runPathI() {
   console.log("\n═══════════════════════════════════════");
   console.log("PATH I — Unassigned-Pro Cases Disappear After Invite");
   console.log("═══════════════════════════════════════");
-  console.log("Verifies: GET /admin/cases shows unassignedPros=true before attorneys are invited,");
-  console.log("          then unassignedPros=false once both transfer_attorney and bond_attorney are added.");
+  console.log("Verifies: inviting unknown attorney emails creates status=invited placeholders,");
+  console.log("          duplicate role invites return 409, and the unassigned row disappears once both roles are invited.");
 
   const ADMIN_TOKEN = "dev-admin-session-token";
+  const unknownInviteSuffix = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
   // ── 1. Build a case that reaches 'signed' with no professionals ──────────────
   console.log("\n📋 Step 1: Create case with no professionals (signed stage)…");
@@ -1736,13 +1737,26 @@ async function runPathI() {
     `got ${nonadminRes.status}`);
 
   // ── 4. Invite transfer attorney ───────────────────────────────────────────────
-  console.log("\n📋 Step 4: Invite transfer attorney (Advocate Mokoena)…");
+  console.log("\n📋 Step 4: Invite an unregistered transfer attorney…");
+  const unknownTransferAttorneyEmail = `unknown.transfer.${unknownInviteSuffix}@test.invalid`;
   const inviteTA = await api("POST", `/api/cases/${caseId}/parties`, {
-    email: "advocate.mokoena@transactahome.dev",
+    email: unknownTransferAttorneyEmail,
     role: "transfer_attorney",
   }, SELLER_TOKEN);
-  check("Invite transfer_attorney 201/409 (I)", [201, 409].includes(inviteTA.status),
+  check("Unknown transfer_attorney invite returns 201", inviteTA.status === 201,
+    `got ${inviteTA.status}: ${JSON.stringify(inviteTA.data)}`);
+  check("Unknown transfer_attorney creates invited placeholder",
+    inviteTA.data?.status === "invited" &&
+      inviteTA.data?.userId === null &&
+      inviteTA.data?.email === unknownTransferAttorneyEmail,
     JSON.stringify(inviteTA.data));
+
+  const duplicateTA = await api("POST", `/api/cases/${caseId}/parties`, {
+    email: `other.transfer.${unknownInviteSuffix}@test.invalid`,
+    role: "transfer_attorney",
+  }, SELLER_TOKEN);
+  check("Second transfer_attorney invite for same case returns 409", duplicateTA.status === 409,
+    `got ${duplicateTA.status}: ${JSON.stringify(duplicateTA.data)}`);
 
   // After only one professional, still unassigned (bond_attorney missing)
   const adminMid = await api("GET", "/api/admin/cases", null, ADMIN_TOKEN);
@@ -1755,16 +1769,19 @@ async function runPathI() {
     `missingRoles=${JSON.stringify(caseMid?.missingRoles)}`);
 
   // ── 5. Invite bond attorney ───────────────────────────────────────────────────
-  // The invite endpoint creates a case_parties row regardless of whether the user
-  // already exists (status "active") or not (status "invited"), so it always returns 201.
-  console.log("\n📋 Step 5: Invite bond attorney…");
+  console.log("\n📋 Step 5: Invite an unregistered bond attorney…");
+  const unknownBondAttorneyEmail = `unknown.bond.${unknownInviteSuffix}@test.invalid`;
   const inviteBA = await api("POST", `/api/cases/${caseId}/parties`, {
-    email: "bond.attorney.i@transactahome.dev",
+    email: unknownBondAttorneyEmail,
     role: "bond_attorney",
   }, SELLER_TOKEN);
-  // 201 = created (user may or may not already exist), 409 = already invited
-  check("Invite bond_attorney 201/409 (I)", [201, 409].includes(inviteBA.status),
+  check("Unknown bond_attorney invite returns 201", inviteBA.status === 201,
     `got ${inviteBA.status}: ${JSON.stringify(inviteBA.data)}`);
+  check("Unknown bond_attorney creates invited placeholder",
+    inviteBA.data?.status === "invited" &&
+      inviteBA.data?.userId === null &&
+      inviteBA.data?.email === unknownBondAttorneyEmail,
+    JSON.stringify(inviteBA.data));
 
   // ── 6. Re-fetch admin/cases — case should have unassignedPros=false ───────────
   console.log("\n📋 Step 6: Re-fetch admin/cases — unassignedPros should now be false…");
