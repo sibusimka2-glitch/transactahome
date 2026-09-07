@@ -9,7 +9,6 @@ function databaseIdentity(connectionString: string): string {
   return [
     url.hostname.toLowerCase(),
     url.port || "5432",
-    decodeURIComponent(url.username),
     decodeURIComponent(url.pathname),
   ].join("|");
 }

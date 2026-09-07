@@ -7,12 +7,13 @@
     "dev": "export NODE_ENV=development && pnpm run build && pnpm run start",
     "build": "node ./build.mjs",
     "start": "node --enable-source-maps ./dist/index.mjs",
-    "typecheck": "tsc --build ../../lib/db ../../lib/api-zod && tsc -p tsconfig.json --noEmit",
+    "typecheck": "pnpm run verify:test-database-isolation && tsc --build ../../lib/db ../../lib/api-zod && tsc -p tsconfig.json --noEmit",
     "seed": "tsx src/seed.ts",
     "seed:production": "tsx src/seed.ts --confirm-production-data-destruction",
     "reconcile-accounts": "tsx src/reconcile-accounts.ts",
     "pretest": "DRIZZLE_DATABASE_TARGET=test pnpm --dir ../../lib/db exec drizzle-kit push --force --config ./drizzle.config.ts || (echo 'Test database schema preparation failed. Check TEST_DATABASE_URL and apply any schema changes required by lib/db/src/schema.' >&2; exit 1)",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify:test-database-isolation": "node scripts/verify-test-database-isolation.mjs"
   },
   "dependencies": {
     "@workspace/api-zod": "workspace:*",
