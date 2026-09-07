@@ -1023,8 +1023,8 @@ async function runPathF() {
     JSON.stringify(declinedOffers));
 
   // ── Core of Path F: Revise & Resubmit ─────────────────────────────────────
-  console.log("\n📋 Revise & Resubmit — POST second /bond/apply (should be 202, not 409)…");
-  const bond2Res = await api("POST", "/api/bond/apply", {
+  console.log("\n📋 Revise & Resubmit — fire two concurrent /bond/apply requests…");
+  const resubmitBody = {
     caseId,
     loanAmount: Math.round(listing.askingPrice * 0.9),
     depositAmount: Math.round(listing.askingPrice * 0.1),
@@ -1034,10 +1034,17 @@ async function runPathF() {
     employmentType: "employed",
     employmentDurationMonths: 60,
     termMonths: 240,
-  }, buyer.token);
-  check("POST /bond/apply second attempt 202 (F) — not 409",
-    bond2Res.status === 202,
-    `got ${bond2Res.status}: ${JSON.stringify(bond2Res.data)}`);
+  };
+  const concurrentResubmits = await Promise.all([
+    api("POST", "/api/bond/apply", resubmitBody, buyer.token),
+    api("POST", "/api/bond/apply", resubmitBody, buyer.token),
+  ]);
+  const resubmitStatuses = concurrentResubmits.map(result => result.status).sort();
+  check("Concurrent resubmits return exactly one 202 and one 409 (F)",
+    resubmitStatuses[0] === 202 && resubmitStatuses[1] === 409,
+    `got ${JSON.stringify(concurrentResubmits)}`);
+  const bond2Res = concurrentResubmits.find(result => result.status === 202)
+    ?? concurrentResubmits[0];
   const secondApplicationId = bond2Res.data?.applicationId;
   check("New applicationId returned (F)", !!secondApplicationId, JSON.stringify(bond2Res.data));
   check("New applicationId differs from first (F)",
@@ -1046,6 +1053,16 @@ async function runPathF() {
   check("lenderCount > 0 on resubmission (F)",
     (bond2Res.data?.lenderCount ?? 0) > 0,
     `lenderCount=${bond2Res.data?.lenderCount}`);
+
+  const bondImmediatelyAfterResubmit = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+  const applicationsAfterResubmit = [
+    bondImmediatelyAfterResubmit.data?.application,
+    ...(bondImmediatelyAfterResubmit.data?.applicationHistory ?? []).map(entry => entry.application),
+  ].filter(Boolean);
+  check("Only one new bond application row exists after concurrent resubmits (F)",
+    applicationsAfterResubmit.length === 2
+      && applicationsAfterResubmit.filter(application => application.id === secondApplicationId).length === 1,
+    `applications=${JSON.stringify(applicationsAfterResubmit.map(application => application.id))}`);
 
   // Poll until second fan-out completes
   console.log("   ⏳ Polling for second-round lender responses…");

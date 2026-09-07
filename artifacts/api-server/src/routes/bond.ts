@@ -187,40 +187,41 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
 
   // Reject if the case has been cancelled (lapsed OTP)
   const [txCase] = await db.select({ status: casesTable.status }).from(casesTable).where(eq(casesTable.id, caseId));
-  if (!txCase) {
-    res.status(404).json({ error: "Case not found" });
-    return;
-  }
-  if (txCase.status === "cancelled") {
-    res.status(409).json({ error: "Cannot submit a bond application on a cancelled case" });
-    return;
-  }
-
-  // Check for existing active application
-  const existing = await getApplication(caseId);
-  if (existing && existing.status !== "declined") {
-    res.status(409).json({ error: "A bond application already exists for this case", applicationId: existing.id });
-    return;
-  }
-
   const applicationId = `ba-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
-  await db.insert(bondApplicationsTable).values({
-    id: applicationId,
-    caseId,
-    buyerId: req.userId!,
-    loanAmount: Number(loanAmount),
-    depositAmount: Number(depositAmount ?? 0),
-    propertyValue: Number(propertyValue),
-    incomeMonthly: Number(incomeMonthly),
-    expensesMonthly: Number(expensesMonthly ?? 0),
-    employmentType: employmentType ?? "employed",
-    employmentDurationMonths: Number(employmentDurationMonths ?? 12),
-    termMonths: Number(termMonths ?? 240),
-    status: "submitted",
-  });
+  const existingApplication = await db.transaction(async tx => {
+    // Serialize submissions per case so concurrent resubmits cannot both observe
+    // the same declined application and insert a new active application.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${caseId}, 0))`);
 
-  // Fire-and-forget fan-out to lenders
+    const [existing] = await tx
+      .select()
+      .from(bondApplicationsTable)
+      .where(eq(bondApplicationsTable.caseId, caseId))
+      .orderBy(desc(bondApplicationsTable.createdAt))
+      .limit(1);
+
+    if (existing && existing.status !== "declined") {
+      return existing;
+    }
+
+    await tx.insert(bondApplicationsTable).values({
+      id: applicationId,
+      caseId,
+      buyerId: req.userId!,
+      loanAmount: Number(loanAmount),
+      depositAmount: Number(depositAmount ?? 0),
+      propertyValue: Number(propertyValue),
+      incomeMonthly: Number(incomeMonthly),
+      expensesMonthly: Number(expensesMonthly ?? 0),
+      employmentType: employmentType ?? "employed",
+      employmentDurationMonths: Number(employmentDurationMonths ?? 12),
+      termMonths: Number(termMonths ?? 240),
+      status: "submitted",
+    });
+
+    return null;
+  });
   const lenderApp: LenderApplication = {
     applicationId, caseId,
     loanAmount: Number(loanAmount), depositAmount: Number(depositAmount ?? 0),
