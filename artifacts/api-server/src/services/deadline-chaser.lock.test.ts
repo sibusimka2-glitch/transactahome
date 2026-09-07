@@ -40,7 +40,10 @@ vi.mock("@workspace/db", () => ({
   notificationsTable: {},
 }));
 
-import { runGlobalEscalationChaser } from "./deadline-chaser";
+import {
+  createScheduledChaserContentionTracker,
+  runGlobalEscalationChaser,
+} from "./deadline-chaser";
 
 describe("global escalation chaser advisory lock", () => {
   beforeEach(() => {
@@ -78,5 +81,32 @@ describe("global escalation chaser advisory lock", () => {
     await expect(runGlobalEscalationChaser()).resolves.toBe(true);
     expect(mocks.execute).toHaveBeenCalledTimes(2);
     expect(mocks.connect).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("scheduled escalation chaser contention tracking", () => {
+  it("reports consecutive database-lock skips with timing context", () => {
+    const tracker = createScheduledChaserContentionTracker(300_000);
+
+    expect(tracker.record(false, new Date("2026-09-07T10:00:00.000Z"))).toEqual({
+      consecutiveSkips: 1,
+      firstSkippedAt: "2026-09-07T10:00:00.000Z",
+      skippedAt: "2026-09-07T10:00:00.000Z",
+      scheduleIntervalMs: 300_000,
+    });
+    expect(tracker.record(false, new Date("2026-09-07T10:05:00.000Z"))).toEqual({
+      consecutiveSkips: 2,
+      firstSkippedAt: "2026-09-07T10:00:00.000Z",
+      skippedAt: "2026-09-07T10:05:00.000Z",
+      scheduleIntervalMs: 300_000,
+    });
+  });
+
+  it("resets the skip streak after a successful database-lock acquisition", () => {
+    const tracker = createScheduledChaserContentionTracker();
+
+    expect(tracker.record(false)?.consecutiveSkips).toBe(1);
+    expect(tracker.record(true)).toBeNull();
+    expect(tracker.record(false)?.consecutiveSkips).toBe(1);
   });
 });

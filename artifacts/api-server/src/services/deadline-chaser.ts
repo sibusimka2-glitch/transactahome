@@ -120,6 +120,8 @@ export async function checkAndChaseDeadlines(caseId: string): Promise<{ warned: 
 }
 
 const ESCALATION_CHASER_LOCK_ID = 1_435_001;
+export const ESCALATION_CHASER_SCHEDULE_INTERVAL_MS = 5 * 60 * 1000;
+export const ESCALATION_CHASER_REPEATED_SKIP_THRESHOLD = 3;
 
 // ─── Global SLA escalation chaser ─────────────────────────────────────────────
 
@@ -128,6 +130,46 @@ let escalationChaserRunning = false;
 export type EscalationChaserRunResult<T> =
   | { ran: false }
   | { ran: true; result: T };
+
+export interface ScheduledChaserLockContention {
+  consecutiveSkips: number;
+  firstSkippedAt: string;
+  skippedAt: string;
+  scheduleIntervalMs: number;
+}
+
+/**
+ * Tracks database-lock misses for one scheduler process. A successful lock
+ * acquisition resets the streak; normal runs do not produce an event.
+ */
+export function createScheduledChaserContentionTracker(
+  scheduleIntervalMs = ESCALATION_CHASER_SCHEDULE_INTERVAL_MS,
+): {
+  record(databaseLockAcquired: boolean, now?: Date): ScheduledChaserLockContention | null;
+} {
+  let consecutiveSkips = 0;
+  let firstSkippedAt: string | null = null;
+
+  return {
+    record(databaseLockAcquired: boolean, now = new Date()) {
+      if (databaseLockAcquired) {
+        consecutiveSkips = 0;
+        firstSkippedAt = null;
+        return null;
+      }
+
+      const skippedAt = now.toISOString();
+      consecutiveSkips++;
+      firstSkippedAt ??= skippedAt;
+      return {
+        consecutiveSkips,
+        firstSkippedAt,
+        skippedAt,
+        scheduleIntervalMs,
+      };
+    },
+  };
+}
 
 /**
  * Runs an operation while holding the process-level escalation chaser lock.
@@ -146,7 +188,7 @@ export async function runWithEscalationChaserLock<T>(
   }
 }
 
-export function runGlobalEscalationChaserIfIdle(): Promise<EscalationChaserRunResult<void>> {
+export function runGlobalEscalationChaserIfIdle(): Promise<EscalationChaserRunResult<boolean>> {
   return runWithEscalationChaserLock(runGlobalEscalationChaser);
 }
 

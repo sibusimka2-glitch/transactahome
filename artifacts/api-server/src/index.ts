@@ -2,7 +2,10 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { ensureTables } from "./lib/ensure-tables";
 import {
+  ESCALATION_CHASER_REPEATED_SKIP_THRESHOLD,
+  ESCALATION_CHASER_SCHEDULE_INTERVAL_MS,
   INVALID_CHASER_TIMING_ENVIRONMENT_VARIABLES,
+  createScheduledChaserContentionTracker,
   runGlobalEscalationChaserIfIdle,
 } from "./services/deadline-chaser";
 import {
@@ -50,14 +53,43 @@ ensureTables()
         .then(recovered => logger.info({ recovered }, "Interrupted lender retries recovered"))
         .catch(err => logger.warn({ err }, "Interrupted lender retry recovery error"));
 
-      // Run global SLA escalation chaser every 5 minutes
+      const scheduledChaserContention = createScheduledChaserContentionTracker();
+      const runScheduledChaser = () => runGlobalEscalationChaserIfIdle()
+        .then(run => {
+          if (!run.ran) {
+            logger.info(
+              { reason: "process_lock_active" },
+              "Scheduled escalation chaser skipped because another local run is active",
+            );
+            return;
+          }
+
+          const contention = scheduledChaserContention.record(run.result);
+          if (!contention) return;
+
+          const logContext = {
+            ...contention,
+            reason: "database_advisory_lock_active",
+            repeatedSkipThreshold: ESCALATION_CHASER_REPEATED_SKIP_THRESHOLD,
+          };
+          if (contention.consecutiveSkips >= ESCALATION_CHASER_REPEATED_SKIP_THRESHOLD) {
+            logger.warn(
+              logContext,
+              "Scheduled escalation chaser repeatedly skipped because another instance holds the database lock",
+            );
+          } else {
+            logger.info(
+              logContext,
+              "Scheduled escalation chaser skipped because another instance holds the database lock",
+            );
+          }
+        })
+        .catch(err => logger.warn({ err }, "Escalation chaser error"));
+
+      // Run global SLA escalation chaser every 5 minutes.
       setInterval(
-        () => runGlobalEscalationChaserIfIdle()
-          .then(result => {
-            if (!result.ran) logger.info("Escalation chaser skipped because another run is active");
-          })
-          .catch(err => logger.warn({ err }, "Escalation chaser error")),
-        5 * 60 * 1000,
+        () => void runScheduledChaser(),
+        ESCALATION_CHASER_SCHEDULE_INTERVAL_MS,
       );
 
       const runArchiveCleanup = () => cleanupExpiredCaseArchives()
