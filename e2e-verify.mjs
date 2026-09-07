@@ -913,15 +913,32 @@ async function runPathD() {
   check("declineReason recorded", declineRes.data?.declineReason === "Offer price too low — not accepted.",
     `got ${declineRes.data?.declineReason}`);
 
-  // Step 3: Verify buyer cannot accept a declined offer
-  console.log("\n📋 Step 3: Verify buyer cannot accept a declined offer…");
+  // Step 3: Verify the listing is immediately live and searchable again
+  console.log("\n📋 Step 3: Verify declined listing is live in buyer search…");
+  const newBuyer = await registerFreshBuyer("d2");
+  const listingAfterDecline = await api("GET", `/api/listings/${listingId}`, null, newBuyer.token);
+  check("Listing status returns to live after decline (D)", listingAfterDecline.data?.status === "live",
+    `got ${listingAfterDecline.data?.status}`);
+  const searchAfterDecline = await api(
+    "GET",
+    `/api/listings?suburb=${encodeURIComponent(listing.suburb)}&limit=50`,
+    null,
+    newBuyer.token,
+  );
+  check("Declined listing reappears in live search (D)",
+    searchAfterDecline.status === 200 &&
+      searchAfterDecline.data?.listings?.some(l => l.id === listingId),
+    JSON.stringify(searchAfterDecline.data));
+
+  // Step 4: Verify buyer cannot accept a declined offer
+  console.log("\n📋 Step 4: Verify buyer cannot accept a declined offer…");
   const reacceptRes = await api("POST", `/api/offers/${offerId}/accept`, {}, buyer.token);
   check("Accept declined offer rejected 400 (D)", reacceptRes.status === 400,
     `got ${reacceptRes.status}: ${JSON.stringify(reacceptRes.data)}`);
 
-  // Step 4: Verify audit trail contains offer_declined event
+  // Step 5: Verify audit trail contains offer_declined event
   if (caseId) {
-    console.log("\n📋 Step 4: Verify offer_declined audit event…");
+    console.log("\n📋 Step 5: Verify offer_declined audit event…");
     const timeline = await api("GET", `/api/cases/${caseId}/timeline`, null, buyer.token);
     check("GET timeline (D) 200", timeline.status === 200);
     const declineEvent = timeline.data?.find(e => e.eventType === "offer_declined");
@@ -929,10 +946,8 @@ async function runPathD() {
       `events: ${timeline.data?.map(e => e.eventType).join(",")}`);
   }
 
-  // Step 5: Verify a new offer can be submitted on the listing
-  // (listing should return to live or remain accessible for a fresh offer)
-  console.log("\n📋 Step 5: Submit a fresh offer after decline…");
-  const newBuyer = await registerFreshBuyer("d2");
+  // Step 6: Verify a new buyer can submit an offer on the relisted property
+  console.log("\n📋 Step 6: Submit a fresh offer after decline…");
   if (newBuyer.token) {
     const newOfferRes = await api("POST", `/api/listings/${listingId}/offers`, {
       offerPrice: listing.askingPrice,

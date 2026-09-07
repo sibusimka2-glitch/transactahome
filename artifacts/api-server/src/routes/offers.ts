@@ -232,25 +232,66 @@ router.post("/offers/:offerId/accept", requireAuth, async (req: AuthRequest, res
 // POST /offers/:offerId/decline
 router.post("/offers/:offerId/decline", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const offerId = Array.isArray(req.params.offerId) ? req.params.offerId[0] : req.params.offerId;
-  const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, offerId));
-  if (!offer) { res.status(404).json({ error: "Not found" }); return; }
-  if (offer.sellerId !== req.userId && offer.buyerId !== req.userId) { res.status(403).json({ error: "Forbidden" }); return; }
-
   const { reason } = req.body;
-  const [updated] = await db.update(offersTable).set({ status: "declined", declineReason: reason ?? null })
-    .where(eq(offersTable.id, offerId)).returning();
+  const result = await db.transaction(async tx => {
+    const offerRows = await tx.execute(sql`
+      SELECT listing_id
+      FROM offers
+      WHERE id = ${offerId}
+    `);
+    const foundOffer = offerRows.rows?.[0] as { listing_id?: string } | undefined;
+    if (!foundOffer?.listing_id) return { error: "not_found" as const };
 
-  if (offer.caseId) {
-    await db.insert(auditEventsTable).values({
-      caseId: offer.caseId,
-      eventType: "offer_declined",
-      description: `Offer declined. Reason: ${reason ?? "No reason provided"}`,
-      milestone: false,
-      createdBy: req.userId!,
-    });
+    await tx.execute(sql`SELECT id FROM listings WHERE id = ${foundOffer.listing_id} FOR UPDATE`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${foundOffer.listing_id}, 0))`);
+    await tx.execute(sql`SELECT id FROM offers WHERE id = ${offerId} FOR UPDATE`);
+
+    const [offer] = await tx.select().from(offersTable).where(eq(offersTable.id, offerId));
+    if (!offer) return { error: "not_found" as const };
+    if (offer.sellerId !== req.userId && offer.buyerId !== req.userId) {
+      return { error: "forbidden" as const };
+    }
+
+    const [updated] = await tx.update(offersTable)
+      .set({ status: "declined", declineReason: reason ?? null })
+      .where(eq(offersTable.id, offerId))
+      .returning();
+
+    if (offer.caseId) {
+      await tx.update(casesTable)
+        .set({ status: "cancelled" })
+        .where(eq(casesTable.id, offer.caseId));
+      await tx.insert(auditEventsTable).values({
+        caseId: offer.caseId,
+        eventType: "offer_declined",
+        description: `Offer declined. Reason: ${reason ?? "No reason provided"}`,
+        milestone: false,
+        createdBy: req.userId!,
+      });
+    }
+
+    await tx.execute(sql`
+      UPDATE listings
+      SET status = 'live', updated_at = NOW()
+      WHERE id = ${offer.listingId}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM offers
+          WHERE listing_id = ${offer.listingId}
+            AND status <> 'declined'
+        )
+    `);
+
+    return { updated };
+  });
+
+  if ("error" in result) {
+    if (result.error === "not_found") res.status(404).json({ error: "Not found" });
+    else res.status(403).json({ error: "Forbidden" });
+    return;
   }
 
-  res.json(formatOffer(updated));
+  res.json(formatOffer(result.updated));
 });
 
 // POST /offers/:offerId/counter
