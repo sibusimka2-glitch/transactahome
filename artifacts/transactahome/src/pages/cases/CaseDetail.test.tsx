@@ -69,4 +69,43 @@ describe("TasksTab", () => {
     expect(readyTask).toMatch(/<button[^>]*>Complete<\/button>/)
     expect(readyTask).not.toContain('disabled=""')
   })
+
+  it("keeps blocked and unblocked pending tasks read-only when the case is cancelled", () => {
+    tasksQuery.mockReturnValue({
+      data: [
+        {
+          id: "prerequisite",
+          title: "Upload proof of funds",
+          assignedRole: "buyer",
+          status: "pending",
+          isBlocked: false,
+          dependsOn: [],
+          blockedBy: [],
+        },
+        {
+          id: "blocked",
+          title: "Submit bond application",
+          assignedRole: "buyer",
+          status: "pending",
+          isBlocked: true,
+          dependsOn: ["prerequisite"],
+          blockedBy: [{ id: "prerequisite", title: "Upload proof of funds" }],
+        },
+      ],
+      isLoading: false,
+      refetch: vi.fn(),
+    })
+
+    const markup = renderToStaticMarkup(
+      <TasksTab caseId="case-1" myRole="buyer" cancelled />,
+    )
+
+    expect(markup).toContain(
+      "This case was cancelled. Tasks are shown for reference only and can no longer be actioned.",
+    )
+    expect(markup).toContain("Upload proof of funds")
+    expect(markup).toContain("Submit bond application")
+    expect(markup).not.toMatch(/<button[^>]*>Complete<\/button>/)
+    expect(markup).not.toMatch(/<button[^>]*>[\s\S]*Complete/)
+  })
 })
