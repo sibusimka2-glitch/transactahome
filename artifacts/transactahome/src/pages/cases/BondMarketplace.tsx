@@ -9,7 +9,7 @@
  *   5. Buyer accepts one offer → bond status → granted → attorney instructed
  */
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useId } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -264,22 +264,46 @@ export function BondRoundHistory({ history, initiallyOpen = false }: {
   initiallyOpen?: boolean
 }) {
   const [historyOpen, setHistoryOpen] = useState(initiallyOpen)
+  const historyPanelId = useId()
 
   if (history.length === 0) return null
 
   return (
+    <BondRoundHistoryDisclosure
+      history={history}
+      open={historyOpen}
+      panelId={historyPanelId}
+      onOpenChange={setHistoryOpen}
+    />
+  )
+}
+
+export function BondRoundHistoryDisclosure({ history, open, panelId, onOpenChange }: {
+  history: BondData["applicationHistory"]
+  open: boolean
+  panelId: string
+  onOpenChange: (open: boolean) => void
+}) {
+  return (
     <div className="rounded-lg border bg-muted/20">
-      <button type="button" className="flex w-full items-center justify-between p-3 text-left text-sm font-medium" onClick={() => setHistoryOpen(open => !open)}>
+      <button
+        type="button"
+        className="flex w-full items-center justify-between p-3 text-left text-sm font-medium"
+        aria-expanded={open}
+        aria-controls={panelId}
+        data-testid="button-toggle-bond-round-history"
+        onClick={() => onOpenChange(!open)}
+      >
         <span>
           Earlier application rounds
           <span className="ml-1.5 text-xs font-normal text-muted-foreground">
             ({history.length})
           </span>
         </span>
-        <ChevronDown className={cn("h-4 w-4 transition-transform", historyOpen && "rotate-180")} />
+        <ChevronDown aria-hidden="true" className={cn("h-4 w-4 transition-transform", open && "rotate-180")} />
       </button>
-      {historyOpen && (
-        <div className="space-y-3 border-t p-3">
+      {open && (
+        <div id={panelId} className="space-y-3 border-t p-3">
           <p className="text-xs text-muted-foreground">
             Compare previous lender feedback with the current round. Earlier decisions are read-only.
           </p>

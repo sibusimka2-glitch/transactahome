@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 
-import BondMarketplace, { type BondData } from "./BondMarketplace"
+import BondMarketplace, { BondRoundHistoryDisclosure, type BondData } from "./BondMarketplace"
 
 vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: vi.fn() }),
@@ -44,6 +44,50 @@ const offer = (
 })
 
 describe("bond application rounds", () => {
+  it("opens and closes earlier lender rounds while exposing disclosure state", () => {
+    const history: BondData["applicationHistory"] = [{
+      application: application("previous", "2026-08-20T10:00:00.000Z"),
+      offers: [offer("older-bank", "Earlier Bank", "declined", "Affordability threshold not met")],
+    }]
+    let open = false
+    const renderDisclosure = () => BondRoundHistoryDisclosure({
+      history,
+      open,
+      panelId: "earlier-lender-rounds",
+      onOpenChange: nextOpen => { open = nextOpen },
+    })
+    const disclosureButton = () => {
+      const disclosure = renderDisclosure()
+      const button = Array.isArray(disclosure.props.children)
+        ? disclosure.props.children[0]
+        : disclosure.props.children
+      return button
+    }
+
+    expect(disclosureButton().props["aria-expanded"]).toBe(false)
+    expect(disclosureButton().props["aria-controls"]).toBe("earlier-lender-rounds")
+    expect(renderToStaticMarkup(renderDisclosure())).not.toContain("Earlier Bank")
+
+    disclosureButton().props.onClick()
+
+    expect(disclosureButton().props["aria-expanded"]).toBe(true)
+    const expandedMarkup = renderToStaticMarkup(renderDisclosure())
+    expect(expandedMarkup).toContain('id="earlier-lender-rounds"')
+    expect(expandedMarkup).toContain("Earlier Bank")
+    expect(expandedMarkup).toContain("Affordability threshold not met")
+    expect(expandedMarkup).not.toContain("Accept Earlier Bank")
+
+    disclosureButton().props.onClick()
+
+    expect(disclosureButton().props["aria-expanded"]).toBe(false)
+    expect(renderToStaticMarkup(renderDisclosure())).not.toContain("Earlier Bank")
+
+    disclosureButton().props.onClick()
+
+    expect(disclosureButton().props["aria-expanded"]).toBe(true)
+    expect(renderToStaticMarkup(renderDisclosure())).not.toContain("Accept Earlier Bank")
+  })
+
   it("keeps earlier lender feedback grouped and read-only while the current offer remains actionable", () => {
     const bondResponse: BondData = {
       application: {
