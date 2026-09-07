@@ -38,7 +38,7 @@ _Populate as you build — explicit user instructions worth remembering across s
 
 ## Gotchas
 
-_Populate as you build — sharp edges, "always run X before Y" rules._
+- Do not pass JavaScript arrays directly into Drizzle `sql` templates used by PostgreSQL `ANY()`; Drizzle serializes them as tuples/records, not PostgreSQL arrays. Prefer typed `inArray()`, or explicitly build a safe parameterized `IN` list / PostgreSQL array literal.
 
 ## Pointers
 
