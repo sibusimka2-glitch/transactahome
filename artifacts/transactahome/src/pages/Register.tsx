@@ -67,7 +67,9 @@ export default function RegisterPage() {
       toast({ title: "Welcome to TransactaHome!", description: "Your account is ready." })
       setLocation("/dashboard")
     } catch (error: any) {
-      const msg = error?.data?.error ?? error?.message ?? "An error occurred during registration."
+      const msg = error?.data?.code === "REGISTRATION_RETRYABLE"
+        ? "Your account was not created. You can safely try signing up again."
+        : error?.data?.error ?? error?.message ?? "An error occurred during registration."
       toast({ variant: "destructive", title: "Registration failed", description: msg })
     }
   }

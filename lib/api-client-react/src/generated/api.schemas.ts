@@ -10,6 +10,7 @@ export interface HealthStatus {
 }
 
 export interface ErrorResponse {
+  code?: string;
   error: string;
 }
 
@@ -1022,4 +1023,3 @@ limit?: number;
 export type GetNotificationsParams = {
 unreadOnly?: boolean;
 };
-

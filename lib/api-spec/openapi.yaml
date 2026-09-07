@@ -82,6 +82,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Registration was rolled back and can be retried
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /auth/login:
     post:
@@ -1340,6 +1346,8 @@ components:
     ErrorResponse:
       type: object
       properties:
+        code:
+          type: string
         error:
           type: string
       required:

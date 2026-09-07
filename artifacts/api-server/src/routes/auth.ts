@@ -4,7 +4,6 @@ import { db, usersTable, sessionsTable, otpCodesTable, casePartiesTable, caseTas
 import { eq, and, gt, sql, inArray } from "drizzle-orm";
 import { formatUser } from "../lib/format";
 import { type AuthRequest, requireAuth } from "../middlewares/auth";
-import { db, usersTable, sessionsTable, otpCodesTable, casePartiesTable, caseTasksTable, notificationsTable, bondApplicationsTable, auditEventsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
@@ -54,7 +53,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     res.status(400).json({ error: "A valid email address is required" });
     return;
   }
-  const normalizedEmail = canonicalEmail(email);
+  const normalizedEmail = parsedEmail.data;
   const [existing] = await db
     .select({ id: usersTable.id })
     .from(usersTable)
@@ -65,12 +64,21 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-    const token = authHeader.slice(7);
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   let registrationResult: { user: typeof usersTable.$inferSelect; linkedInvites: number };
   try {
     registrationResult = await db.transaction(async (tx) => {
-  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
+      const [user] = await tx.insert(usersTable).values({
+        email: normalizedEmail,
+        passwordHash,
+        firstName,
+        lastName,
+        phone: phone ?? null,
+        role: "individual",
+        capabilities: ["buyer"],
+        popiaConsentAt: new Date(),
+      }).returning();
 
       await tx.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
@@ -99,7 +107,18 @@ router.post("/auth/register", async (req, res): Promise<void> => {
           )
           .returning({ id: casePartiesTable.id });
 
-          const title = "Review escalated bond application";
+        if (!activatedInvite) continue;
+        linkedInvites += 1;
+
+        await tx.insert(notificationsTable).values({
+          userId: user.id,
+          type: "milestone" as const,
+          title: "You have been added to a case",
+          message: `You have been added as ${invite.role.replace(/_/g, " ")} to a property transaction case.`,
+          caseId: invite.caseId,
+          actionUrl: `/cases/${invite.caseId}`,
+        });
+
         const pendingLaneTasks = await tx
           .select()
           .from(caseTasksTable)
@@ -132,7 +151,12 @@ router.post("/auth/register", async (req, res): Promise<void> => {
       res.status(409).json({ error: "Email already registered" });
       return;
     }
-    throw error;
+    req.log.error({ err: error }, "Registration transaction failed");
+    res.status(503).json({
+      code: "REGISTRATION_RETRYABLE",
+      error: "Your account was not created. Please try signing up again.",
+    });
+    return;
   }
 
   const { user, linkedInvites } = registrationResult;
@@ -149,7 +173,10 @@ router.post("/auth/login", async (req, res): Promise<void> => {
   }
 
   const normalizedEmail = canonicalEmail(email);
-  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
+  const [user] = await db
+    .select()
+    .from(usersTable)
+    .where(sql`lower(trim(${usersTable.email})) = ${normalizedEmail}`);
   if (!user) {
     res.status(401).json({ error: "Invalid credentials" });
     return;
@@ -161,8 +188,8 @@ router.post("/auth/login", async (req, res): Promise<void> => {
     return;
   }
 
-    const token = authHeader.slice(7);
-  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
   await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
   req.log.info({ userId: user.id }, "User logged in");
@@ -181,7 +208,7 @@ router.post("/auth/logout", requireAuth, async (req: AuthRequest, res): Promise<
 
 // GET /auth/me
 router.get("/auth/me", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
+  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!));
   if (!user) { res.status(401).json({ error: "User not found" }); return; }
   res.json(formatUser(user));
 });
@@ -259,14 +286,3 @@ router.patch("/users/me", requireAuth, async (req: AuthRequest, res): Promise<vo
 });
 
 export default router;
-
-          const [task] = await tx.insert(caseTasksTable).values({
-            caseId: invite.caseId,
-            title,
-            assignedRole: "bond_originator",
-            assignedUserId: user.id,
-            lane: "bond_originator",
-            description: "Review the application history and lender feedback, then assist the buyer with the unresolved complex issues.",
-            dueDate: new Date(Date.now() + 3 * 86400000),
-            targetDays: 3,
-          }).onConflictDoNothing().returning();

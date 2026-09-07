@@ -7,5 +7,6 @@
  */
 
 export interface ErrorResponse {
+  code?: string;
   error: string;
 }

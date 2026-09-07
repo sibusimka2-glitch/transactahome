@@ -188,7 +188,12 @@ describe("POST /auth/register invite activation", () => {
       })) as typeof db.transaction);
 
     const interrupted = await registration(email);
-    expect(interrupted.status).toBe(500);
+    expect(interrupted.status).toBe(503);
+    expect(interrupted.body).toEqual({
+      code: "REGISTRATION_RETRYABLE",
+      error: "Your account was not created. Please try signing up again.",
+    });
+    expect(JSON.stringify(interrupted.body)).not.toContain("injected notification failure");
 
     expect(await db.select().from(usersTable).where(eq(usersTable.email, email))).toHaveLength(0);
     const [stillInvited] = await db.select().from(casePartiesTable).where(eq(casePartiesTable.id, partyId));
