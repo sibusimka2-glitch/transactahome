@@ -8,7 +8,7 @@ interface VirtualTourViewerProps {
   rooms: TourRoom[]
   startRoomId?: string | null
   activeRoomId?: string
-  onRoomChange?: (roomId: string) => void
+  onRoomChange?: (roomId: string, source: "room_list" | "hotspot") => void
   onPlaceHotspot?: (position: { yaw: number; pitch: number }) => void
   className?: string
 }
@@ -40,9 +40,9 @@ export function VirtualTourViewer({ rooms, startRoomId, activeRoomId, onRoomChan
   }, [activeRoomId])
   useEffect(() => { setYaw(0); setPitch(0); setLoading(true); setFailed(false) }, [room?.id])
 
-  const select = (roomId: string) => {
+  const select = (roomId: string, source: "room_list" | "hotspot") => {
     setSelectedId(roomId)
-    onRoomChange?.(roomId)
+    onRoomChange?.(roomId, source)
   }
   const pointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     drag.current = { x: event.clientX, y: event.clientY, yaw, pitch, moved: false }
@@ -99,7 +99,7 @@ export function VirtualTourViewer({ rooms, startRoomId, activeRoomId, onRoomChan
           if (!target) return null
           const placement = hotspotPlacement(hotspot, yaw, pitch)
           if (!placement.visible) return null
-          return <button key={hotspot.id} onClick={(event) => { event.stopPropagation(); select(hotspot.targetRoomId) }}
+          return <button key={hotspot.id} onClick={(event) => { event.stopPropagation(); select(hotspot.targetRoomId, "hotspot") }}
             style={{ left: placement.left, top: placement.top }}
             className="absolute -translate-x-1/2 -translate-y-1/2 h-10 w-10 rounded-full bg-primary text-primary-foreground border-2 border-white/90 shadow-lg flex items-center justify-center animate-pulse"
             aria-label={`Go to ${target?.name ?? "connected room"}`} data-testid={`button-tour-hotspot-${hotspot.id}`}>
@@ -111,7 +111,7 @@ export function VirtualTourViewer({ rooms, startRoomId, activeRoomId, onRoomChan
       </div>
       <div className="bg-background p-3 flex gap-2 overflow-x-auto" data-testid="tour-room-list">
         {rooms.slice().sort((a, b) => a.sortOrder - b.sortOrder).map(item => (
-          <button key={item.id} onClick={() => select(item.id)} data-testid={`button-tour-room-${item.id}`}
+          <button key={item.id} onClick={() => select(item.id, "room_list")} data-testid={`button-tour-room-${item.id}`}
             className={cn("relative shrink-0 w-24 rounded-md overflow-hidden border-2 text-left", item.id === room.id ? "border-primary" : "border-transparent opacity-70 hover:opacity-100")}>
             <img src={item.thumbnailUrl ?? item.panoramaUrl} alt="" className="h-14 w-full object-cover" />
             <span className="block p-1 text-[11px] truncate font-medium">{item.name}</span>

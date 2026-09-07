@@ -20,6 +20,7 @@ import {
 import { cn } from "@/lib/utils"
 import { VirtualTourViewer } from "@/components/listings/VirtualTourViewer"
 import { useVirtualTour } from "@/lib/virtual-tour"
+import { trackEvent } from "@/lib/analytics"
 
 // ── Time slot options (8 am – 6 pm, 30 min steps) ─────────────────────────────
 const TIME_SLOTS = Array.from({ length: 20 }, (_, i) => {
@@ -132,6 +133,14 @@ function ViewingDialog({
 
 function VirtualTourDialog({ listingId, open, onClose }: { listingId: string; open: boolean; onClose: () => void }) {
   const { data: tour, isLoading, isError, refetch } = useVirtualTour(listingId, open)
+  const trackRoomChange = (roomId: string, source: "room_list" | "hotspot") => {
+    trackEvent(source === "hotspot" ? "virtual_tour_hotspot_used" : "virtual_tour_room_selected", {
+      listing_id: listingId,
+      room_id: roomId,
+      room_position: Math.max(0, (tour?.rooms ?? []).findIndex(room => room.id === roomId)),
+    })
+  }
+
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
       <DialogContent className="max-w-5xl p-0 overflow-hidden">
@@ -139,7 +148,7 @@ function VirtualTourDialog({ listingId, open, onClose }: { listingId: string; op
         <div className="p-5 pt-3">
           {isLoading ? <div className="h-[50vh] flex items-center justify-center text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin mr-2" /> Loading virtual tour…</div>
             : isError ? <div className="h-56 flex flex-col items-center justify-center gap-3 text-muted-foreground">This virtual tour could not be loaded.<Button variant="outline" onClick={() => refetch()}>Try again</Button></div>
-              : <VirtualTourViewer rooms={tour?.rooms ?? []} startRoomId={tour?.startRoomId} />}
+              : <VirtualTourViewer rooms={tour?.rooms ?? []} startRoomId={tour?.startRoomId} onRoomChange={trackRoomChange} />}
         </div>
       </DialogContent>
     </Dialog>
@@ -270,6 +279,13 @@ export default function ListingDetail() {
   const isTier1 = viewerTier >= 1
   const userTier = user?.verificationTier ?? 0
   const hasTour = Boolean((listing as any).hasTour)
+  const openTour = (entryPoint: "listing_badge" | "photo_gallery") => {
+    setTourOpen(true)
+    trackEvent("virtual_tour_opened", {
+      listing_id: id!,
+      entry_point: entryPoint,
+    })
+  }
 
   return (
     <div className="container py-8">
@@ -287,7 +303,7 @@ export default function ListingDetail() {
             <span className="px-2.5 py-1 bg-primary/10 text-primary rounded text-xs font-semibold uppercase tracking-wider">
               FSBO No Commission
             </span>
-            {hasTour && <button onClick={() => setTourOpen(true)} className="px-2.5 py-1 bg-primary text-primary-foreground rounded text-xs font-semibold uppercase tracking-wider" data-testid="button-open-virtual-tour">Virtual Tour · 360°</button>}
+            {hasTour && <button onClick={() => openTour("listing_badge")} className="px-2.5 py-1 bg-primary text-primary-foreground rounded text-xs font-semibold uppercase tracking-wider" data-testid="button-open-virtual-tour">Virtual Tour · 360°</button>}
           </div>
           <h1 className="text-3xl md:text-4xl font-display font-bold">
             {isTier1 && listing.streetAddress ? listing.streetAddress : `${listing.suburb}, ${listing.city}`}
@@ -331,7 +347,7 @@ export default function ListingDetail() {
               <Home className="h-16 w-16 text-muted-foreground/30" />
             </div>
           )}
-          {hasTour && <Button size="sm" className="absolute bottom-4 left-4 shadow-lg" onClick={() => setTourOpen(true)} data-testid="button-open-tour-gallery">View 360° Virtual Tour</Button>}
+          {hasTour && <Button size="sm" className="absolute bottom-4 left-4 shadow-lg" onClick={() => openTour("photo_gallery")} data-testid="button-open-tour-gallery">View 360° Virtual Tour</Button>}
         </div>
         <div className="hidden md:grid grid-rows-2 gap-2 h-full">
           <div className="bg-muted h-full">
