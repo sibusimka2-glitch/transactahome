@@ -7,11 +7,12 @@ import {
   offersTable,
   usersTable,
 } from "@workspace/db";
-import { inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { ensureTables } from "../lib/ensure-tables";
 import {
   CASE_ARCHIVE_RETENTION_DAYS,
   cleanupExpiredCaseArchives,
+  updateArchiveRetentionSafeguard,
 } from "./archive-retention";
 
 const ids = {
@@ -107,5 +108,79 @@ describe("case archive retention cleanup", () => {
     expect(remaining.map(row => row.caseId).sort()).toEqual(
       [recent.caseId, held.caseId, retained.caseId, visible.caseId].sort(),
     );
+  });
+
+  it("keeps an archive when a safeguard update locks it before cleanup", async () => {
+    const now = new Date("2026-09-07T12:00:00.000Z");
+    const old = new Date(now.getTime() - (CASE_ARCHIVE_RETENTION_DAYS + 1) * 86_400_000);
+    const archivedCase = await createCase("cancelled");
+    const [archive] = await db.insert(caseArchivesTable).values({
+      caseId: archivedCase.caseId,
+      userId: archivedCase.userId,
+      archivedAt: old,
+    }).returning();
+
+    let releaseUpdate!: () => void;
+    const updateMayCommit = new Promise<void>(resolve => { releaseUpdate = resolve; });
+    let updateLocked!: () => void;
+    const updateHasLock = new Promise<void>(resolve => { updateLocked = resolve; });
+
+    const safeguarding = db.transaction(async tx => {
+      const updated = await updateArchiveRetentionSafeguard({
+        archiveId: archive.id,
+        legalHold: true,
+        retainUntil: null,
+        reason: "Court proceedings",
+      }, tx);
+      expect(updated?.id).toBe(archive.id);
+      updateLocked();
+      await updateMayCommit;
+    });
+
+    await updateHasLock;
+    const cleanup = cleanupExpiredCaseArchives(now);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    releaseUpdate();
+
+    await safeguarding;
+    expect(await cleanup).toBe(0);
+    const [remaining] = await db.select().from(caseArchivesTable)
+      .where(eq(caseArchivesTable.id, archive.id));
+    expect(remaining?.legalHold).toBe(true);
+  });
+
+  it("reports a missing archive when cleanup locks it before the safeguard update", async () => {
+    const now = new Date("2026-09-07T12:00:00.000Z");
+    const old = new Date(now.getTime() - (CASE_ARCHIVE_RETENTION_DAYS + 1) * 86_400_000);
+    const archivedCase = await createCase("cancelled");
+    const [archive] = await db.insert(caseArchivesTable).values({
+      caseId: archivedCase.caseId,
+      userId: archivedCase.userId,
+      archivedAt: old,
+    }).returning();
+
+    let releaseCleanup!: () => void;
+    const cleanupMayCommit = new Promise<void>(resolve => { releaseCleanup = resolve; });
+    let cleanupLocked!: () => void;
+    const cleanupHasLock = new Promise<void>(resolve => { cleanupLocked = resolve; });
+
+    const cleanup = db.transaction(async tx => {
+      await tx.execute(sql`DELETE FROM case_archives WHERE id = ${archive.id}`);
+      cleanupLocked();
+      await cleanupMayCommit;
+    });
+
+    await cleanupHasLock;
+    const safeguarding = updateArchiveRetentionSafeguard({
+      archiveId: archive.id,
+      legalHold: true,
+      retainUntil: null,
+      reason: "Court proceedings",
+    });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    releaseCleanup();
+
+    await cleanup;
+    expect(await safeguarding).toBeNull();
   });
 });

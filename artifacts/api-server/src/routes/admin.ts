@@ -7,6 +7,7 @@ import {
   runGlobalEscalationChaser,
   runWithEscalationChaserLock,
 } from "../services/deadline-chaser";
+import { updateArchiveRetentionSafeguard } from "../services/archive-retention";
 
 const router: IRouter = Router();
 function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
@@ -315,14 +316,8 @@ router.post("/admin/dev/backdate-health-reset", requireAuth, requireAdmin, async
   `);
 
   const backdatedResetCount = qrows(result).length;
-  if (backdatedResetCount === 0) {
-    res.status(404).json({ error: "Admin health reset not found" });
-    return;
-  }
 
-  res.json({ caseId, hoursAgo, backdatedResetCount });
-});
-
+  const archiveId = Array.isArray(req.params.archiveId) ? req.params.archiveId[0] : req.params.archiveId;
 export default router;
     const invitedRolesByCase: Record<string, Set<string>> = {};
 
@@ -341,3 +336,14 @@ export default router;
       };
 
       const existing = pendingInvitesByCase[party.case_id].get(party.role);
+
+  let parsedRetainUntil: Date | null = null;
+
+  const { legalHold, retainUntil, reason } = req.body ?? {};
+
+  const archive = await updateArchiveRetentionSafeguard({
+    archiveId,
+    legalHold,
+    retainUntil: parsedRetainUntil,
+    reason: reason.trim(),
+  });

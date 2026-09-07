@@ -57,4 +57,17 @@ describe("admin archive retention authorization", () => {
 
     expect(mocks.execute).not.toHaveBeenCalled();
   });
+
+  it("clearly reports when cleanup removed an archive before the safeguard update", async () => {
+    mocks.role = "admin";
+    mocks.execute.mockResolvedValue({ rows: [] });
+
+    await supertest(app)
+      .patch("/api/admin/case-archives/archive-1/retention")
+      .send({ legalHold: true, retainUntil: null, reason: "Pending legal review" })
+      .expect(404, {
+        error: "Archive not found",
+        message: "The archive was already removed before the retention safeguard could be applied.",
+      });
+  });
 });

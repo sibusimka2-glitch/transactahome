@@ -13,6 +13,36 @@ function qrows(result: any): any[] {
   return (result?.rows ?? []) as any[];
 }
 
+export interface ArchiveRetentionSafeguard {
+  id: string;
+  caseId: string;
+  legalHold: boolean;
+  retainUntil: Date | null;
+  retentionReason: string;
+}
+
+export async function updateArchiveRetentionSafeguard(input: {
+  archiveId: string;
+  legalHold: boolean;
+  retainUntil: Date | null;
+  reason: string;
+}, executor: Pick<typeof db, "execute"> = db): Promise<ArchiveRetentionSafeguard | null> {
+  const updated = await executor.execute(sql`
+    UPDATE case_archives
+    SET legal_hold = ${input.legalHold},
+        retain_until = ${input.retainUntil},
+        retention_reason = ${input.reason}
+    WHERE id = ${input.archiveId}
+    RETURNING id,
+              case_id AS "caseId",
+              legal_hold AS "legalHold",
+              retain_until AS "retainUntil",
+              retention_reason AS "retentionReason"
+  `);
+
+  return (qrows(updated)[0] as ArchiveRetentionSafeguard | undefined) ?? null;
+}
+
 export async function cleanupExpiredCaseArchives(now = new Date()): Promise<number> {
   const cutoff = new Date(now.getTime() - CASE_ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000);
   const deleted = await db.execute(sql`
