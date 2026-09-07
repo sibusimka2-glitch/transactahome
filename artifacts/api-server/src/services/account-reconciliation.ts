@@ -62,13 +62,13 @@ export async function reconcileCanonicalEmailAccounts(input: {
   survivorId: string;
   duplicateId: string;
   canonicalEmail: string;
-}): Promise<{ canonicalEmail: string; survivorId: string; removedUserId: string }> {
+}, database: typeof db = db): Promise<{ canonicalEmail: string; survivorId: string; removedUserId: string }> {
   const canonicalEmail = input.canonicalEmail.trim().toLowerCase();
   if (!canonicalEmail || input.survivorId === input.duplicateId) {
     throw new Error("A canonical email and two different user IDs are required");
   }
 
-  return db.transaction(async tx => {
+  return database.transaction(async tx => {
     // The CLI additionally requires confirmation that API instances are
     // stopped. These locks protect against accidental maintenance jobs and
     // ensure every reference set is stable for the duration of the merge.
@@ -88,39 +88,39 @@ export async function reconcileCanonicalEmailAccounts(input: {
     await tx.execute(sql`
       DO $$
       BEGIN
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_parties_user_id_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_parties_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE case_parties ADD CONSTRAINT case_parties_user_id_users_id_fk
             FOREIGN KEY (user_id) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_tasks_assigned_user_id_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_tasks_assigned_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE case_tasks ADD CONSTRAINT case_tasks_assigned_user_id_users_id_fk
             FOREIGN KEY (assigned_user_id) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'offers_proposed_by_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'offers_proposed_by_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE offers ADD CONSTRAINT offers_proposed_by_users_id_fk
             FOREIGN KEY (proposed_by) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_documents_uploaded_by_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_documents_uploaded_by_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE case_documents ADD CONSTRAINT case_documents_uploaded_by_users_id_fk
             FOREIGN KEY (uploaded_by) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'audit_events_created_by_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'audit_events_created_by_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE audit_events ADD CONSTRAINT audit_events_created_by_users_id_fk
             FOREIGN KEY (created_by) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'bond_applications_buyer_id_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'bond_applications_buyer_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE bond_applications ADD CONSTRAINT bond_applications_buyer_id_users_id_fk
             FOREIGN KEY (buyer_id) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_issues_raised_by_user_id_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_issues_raised_by_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE case_issues ADD CONSTRAINT case_issues_raised_by_user_id_users_id_fk
             FOREIGN KEY (raised_by_user_id) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_archives_user_id_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'case_archives_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE case_archives ADD CONSTRAINT case_archives_user_id_users_id_fk
             FOREIGN KEY (user_id) REFERENCES users(id) NOT VALID;
         END IF;
-        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'verification_records_user_id_users_id_fk') THEN
+        IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'verification_records_user_id_users_id_fk' AND connamespace = current_schema()::regnamespace) THEN
           ALTER TABLE verification_records ADD CONSTRAINT verification_records_user_id_users_id_fk
             FOREIGN KEY (user_id) REFERENCES users(id) NOT VALID;
         END IF;
