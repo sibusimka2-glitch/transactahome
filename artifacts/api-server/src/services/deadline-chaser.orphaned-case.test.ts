@@ -91,18 +91,18 @@ async function seedCase(sellerId: string, buyerId: string) {
  * escalation chaser will pick it up.  We use raw SQL because target_days may
  * not be modelled on the Drizzle table type.
  */
-async function seedOverdueTask(caseId: string) {
+async function seedOverdueTask(caseId: string, assignedRole = "seller") {
   await db.execute(sql`
     INSERT INTO case_tasks (id, case_id, title, assigned_role, status, due_date, target_days, lane)
     VALUES (
       gen_random_uuid()::text,
       ${caseId},
       'Overdue test task',
-      'seller',
+      ${assignedRole},
       'pending',
       NOW() - INTERVAL '10 days',
       5,
-      'seller'
+      ${assignedRole}
     )
   `);
 }
@@ -228,5 +228,51 @@ describe("runGlobalEscalationChaser — orphaned case (no parties)", () => {
         ),
       );
     expect(afterSecond).toHaveLength(1);
+  });
+});
+
+describe("runGlobalEscalationChaser — missing responsible role", () => {
+  it("alerts admins without sending an escalation to an unrelated party", async () => {
+    const stamp = `${Date.now()}-${Math.random()}`;
+    const adminId = trackUser(await seedUser({ email: `admin-missing-role-${stamp}@test.invalid`, role: "admin" }));
+    const sellerId = trackUser(await seedUser({ email: `sel-missing-role-${stamp}@test.invalid`, role: "seller" }));
+    const buyerId = trackUser(await seedUser({ email: `buy-missing-role-${stamp}@test.invalid`, role: "buyer" }));
+    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
+
+    await db.insert(casePartiesTable).values({
+      caseId,
+      userId: buyerId,
+      role: "buyer",
+      name: "Test Buyer",
+      email: `buy-party-${stamp}@test.invalid`,
+    });
+    await seedOverdueTask(caseId, "transfer_attorney");
+
+    await runGlobalEscalationChaser();
+
+    const buyerEscalations = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.userId, buyerId),
+          eq(notificationsTable.caseId, caseId),
+          eq(notificationsTable.title, "SLA reminder: Overdue test task"),
+        ),
+      );
+    expect(buyerEscalations).toHaveLength(0);
+
+    const adminAlerts = await db
+      .select()
+      .from(notificationsTable)
+      .where(
+        and(
+          eq(notificationsTable.userId, adminId),
+          eq(notificationsTable.caseId, caseId),
+          eq(notificationsTable.title, "Missing responsible party: transfer_attorney"),
+        ),
+      );
+    expect(adminAlerts).toHaveLength(1);
+    expect(adminAlerts[0]?.message).toContain("transfer_attorney");
   });
 });

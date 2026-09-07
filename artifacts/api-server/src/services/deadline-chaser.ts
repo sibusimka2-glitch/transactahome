@@ -125,8 +125,8 @@ export async function runGlobalEscalationChaser(): Promise<void> {
       )
   `));
 
-  // Track cases already warned about empty parties within this run to avoid duplicate log/notify per case.
-  const warnedEmptyPartyCases = new Set<string>();
+  // Track recipient gaps already warned about within this run to avoid duplicate admin alerts.
+  const warnedRecipientGaps = new Set<string>();
 
   for (const task of overdueTasks) {
     try {
@@ -138,16 +138,27 @@ export async function runGlobalEscalationChaser(): Promise<void> {
         SELECT * FROM case_parties WHERE case_id = ${task.case_id}
       `));
 
-      if (parties.length === 0) {
-        // Case has overdue tasks but no parties — data integrity issue; escalation cannot proceed.
-        if (!warnedEmptyPartyCases.has(task.case_id)) {
-          warnedEmptyPartyCases.add(task.case_id);
+      const responsible = parties.find((p: any) => p.role === task.assigned_role && p.user_id);
+      const hasNoParties = parties.length === 0;
+
+      if (!responsible?.user_id) {
+        // The responsible role is absent, so escalation cannot reach its intended recipient.
+        const gapKey = `${task.case_id}:${hasNoParties ? "no-parties" : task.assigned_role}`;
+        if (!warnedRecipientGaps.has(gapKey)) {
+          warnedRecipientGaps.add(gapKey);
+          const alertTitle = hasNoParties
+            ? "Orphaned case: no parties found"
+            : `Missing responsible party: ${task.assigned_role}`;
+          const alertMessage = hasNoParties
+            ? `Case ${task.case_id} has overdue tasks but no parties are registered. Escalation notifications cannot be delivered until parties are added.`
+            : `Case ${task.case_id} has an overdue task assigned to ${task.assigned_role}, but no party in that role is registered. Escalation notifications cannot be delivered until that party is added.`;
           console.warn(
-            `[escalation-chaser] Case ${task.case_id} has overdue tasks but no parties. ` +
-            `Escalation notifications cannot be sent until parties are added.`
+            hasNoParties
+              ? `[escalation-chaser] Case ${task.case_id} has overdue tasks but no parties. Escalation notifications cannot be sent until parties are added.`
+              : `[escalation-chaser] Case ${task.case_id} has an overdue task assigned to ${task.assigned_role}, but no matching responsible party. Escalation notifications cannot be sent until that party is added.`
           );
 
-          // Notify all admin users so the issue is visible in-app, deduped per 24 h.
+          // Notify all admin users so the recipient gap is visible in-app, deduped per 24 h.
           const admins = qrows(await db.execute(sql`
             SELECT id FROM users WHERE role = 'admin'
           `));
@@ -156,7 +167,7 @@ export async function runGlobalEscalationChaser(): Promise<void> {
               SELECT id FROM notifications
               WHERE user_id = ${admin.id}
                 AND case_id = ${task.case_id}
-                AND title = 'Orphaned case: no parties found'
+                 AND title = ${alertTitle}
                 AND created_at > NOW() - ${DEDUP_WINDOWS.adminOrphanAlert}::interval
               LIMIT 1
             `));
@@ -164,17 +175,15 @@ export async function runGlobalEscalationChaser(): Promise<void> {
               await db.execute(sql`
                 INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
                 VALUES (gen_random_uuid()::text, ${admin.id}, 'milestone',
-                  'Orphaned case: no parties found',
-                  ${`Case ${task.case_id} has overdue tasks but no parties are registered. Escalation notifications cannot be delivered until parties are added.`},
+                  ${alertTitle},
+                  ${alertMessage},
                   ${task.case_id}, ${'/cases/' + task.case_id})
               `);
             }
           }
         }
-        continue; // Skip escalation for this task — no recipients to notify.
+        continue; // Skip escalation for this task — its responsible recipient is missing.
       }
-
-      const responsible = parties.find((p: any) => p.role === task.assigned_role && p.user_id);
 
       // 1× targetDays: remind responsible party
       if (daysOverdue >= targetDays && responsible?.user_id) {
