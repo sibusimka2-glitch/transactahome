@@ -77,6 +77,7 @@ export const caseArchivesTable = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true }).notNull().defaultNow(),
     legalHold: boolean("legal_hold").notNull().default(false),
     retainUntil: timestamp("retain_until", { withTimezone: true }),
+    retentionReason: text("retention_reason"),
   },
   table => [
     uniqueIndex("case_archives_case_id_user_id_unique").on(table.caseId, table.userId),

@@ -17,6 +17,7 @@ import { Label } from "@/components/ui/label"
 import {
   Loader2, AlertTriangle, ShieldAlert, CheckCircle2,
   ArrowRight, Clock, RefreshCw, User, UserX, UserPlus,
+  Archive, LockKeyhole,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -71,6 +72,21 @@ interface AdminCase {
 interface AdminCasesData {
   cases: AdminCase[]
   summary: { stalled: number; at_risk: number; on_track: number }
+}
+
+interface AdminArchive {
+  id: string
+  caseId: string
+  listingSuburb: string
+  archivedFor: string
+  archivedAt: string
+  caseStatus: string
+  legalHold: boolean
+  retainUntil: string | null
+  retentionReason: string | null
+  latestChange: string | null
+  latestChangeAt: string | null
+  changedBy: string | null
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -486,6 +502,165 @@ function CaseGroup({
   )
 }
 
+function ArchiveRetentionSection() {
+  const [archives, setArchives] = useState<AdminArchive[]>([])
+  const [loading, setLoading] = useState(true)
+  const [editing, setEditing] = useState<AdminArchive | null>(null)
+  const [legalHold, setLegalHold] = useState(false)
+  const [retainUntil, setRetainUntil] = useState("")
+  const [reason, setReason] = useState("")
+  const [saving, setSaving] = useState(false)
+  const { toast } = useToast()
+
+  const loadArchives = useCallback(async () => {
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch("/api/admin/case-archives", {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) throw new Error(await res.text())
+      const body = await res.json()
+      setArchives(body.archives)
+    } catch (err: any) {
+      toast({ title: "Failed to load archived cases", description: err.message, variant: "destructive" })
+    } finally {
+      setLoading(false)
+    }
+  }, [toast])
+
+  useEffect(() => { loadArchives() }, [loadArchives])
+
+  const openEditor = (archive: AdminArchive) => {
+    setEditing(archive)
+    setLegalHold(archive.legalHold)
+    setRetainUntil(archive.retainUntil ? new Date(archive.retainUntil).toISOString().slice(0, 16) : "")
+    setReason(archive.retentionReason ?? "")
+  }
+
+  const save = async () => {
+    if (!editing || reason.trim().length < 3) return
+    setSaving(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/admin/case-archives/${editing.id}/retention`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          legalHold,
+          retainUntil: retainUntil ? new Date(retainUntil).toISOString() : null,
+          reason: reason.trim(),
+        }),
+      })
+      if (!res.ok) throw new Error(await res.text())
+      toast({ title: "Retention safeguard updated", description: "The change was recorded in the case audit trail." })
+      setEditing(null)
+      await loadArchives()
+    } catch (err: any) {
+      toast({ title: "Update failed", description: err.message, variant: "destructive" })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className="mt-10 border-t pt-8">
+      <div className="flex items-start justify-between gap-4 mb-4">
+        <div>
+          <h2 className="text-xl font-display font-bold flex items-center gap-2">
+            <Archive className="h-5 w-5" /> Archive retention
+          </h2>
+          <p className="text-sm text-muted-foreground mt-1">
+            Protect archived case records from automatic cleanup and review the latest recorded change.
+          </p>
+        </div>
+        <Button variant="outline" size="sm" onClick={loadArchives} disabled={loading}>
+          <RefreshCw className={cn("h-3.5 w-3.5 mr-1", loading && "animate-spin")} /> Refresh
+        </Button>
+      </div>
+
+      {loading ? (
+        <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
+      ) : archives.length === 0 ? (
+        <p className="text-sm text-muted-foreground rounded-lg border p-5">No archived case records.</p>
+      ) : (
+        <div className="space-y-3">
+          {archives.map(archive => (
+            <Card key={archive.id}>
+              <CardContent className="py-4 flex flex-col sm:flex-row sm:items-center gap-4">
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-semibold">{archive.listingSuburb}</p>
+                    {archive.legalHold && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-red-100 text-red-800 px-2 py-0.5 text-xs font-semibold">
+                        <LockKeyhole className="h-3 w-3" /> Legal hold
+                      </span>
+                    )}
+                    {archive.retainUntil && (
+                      <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-xs font-semibold">
+                        Retain until {new Date(archive.retainUntil).toLocaleDateString("en-ZA")}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Archived for {archive.archivedFor} on {new Date(archive.archivedAt).toLocaleDateString("en-ZA")}
+                  </p>
+                  {archive.retentionReason && <p className="text-sm mt-2">{archive.retentionReason}</p>}
+                  {archive.latestChangeAt && (
+                    <div className="mt-2 rounded-md bg-muted/60 px-3 py-2">
+                      <p className="text-xs font-medium">Latest audit entry</p>
+                      {archive.latestChange && <p className="text-xs text-muted-foreground mt-0.5">{archive.latestChange}</p>}
+                      <p className="text-[11px] text-muted-foreground mt-1">
+                        {new Date(archive.latestChangeAt).toLocaleString("en-ZA")}
+                        {archive.changedBy ? ` by ${archive.changedBy}` : ""}
+                      </p>
+                    </div>
+                  )}
+                </div>
+                <Button variant="outline" size="sm" onClick={() => openEditor(archive)}>Manage safeguards</Button>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+
+      <Dialog open={!!editing} onOpenChange={open => !open && setEditing(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Manage archive retention</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="flex items-center justify-between rounded-lg border p-3">
+              <div>
+                <Label>Legal hold</Label>
+                <p className="text-xs text-muted-foreground">Prevents automatic cleanup indefinitely.</p>
+              </div>
+              <Button variant={legalHold ? "destructive" : "outline"} size="sm" onClick={() => setLegalHold(value => !value)}>
+                {legalHold ? "Release hold" : "Place hold"}
+              </Button>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="retain-until">Retain until</Label>
+              <Input id="retain-until" type="datetime-local" value={retainUntil} onChange={event => setRetainUntil(event.target.value)} />
+              <p className="text-xs text-muted-foreground">Leave blank to clear the explicit retention date.</p>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="retention-reason">Reason for change</Label>
+              <Input id="retention-reason" value={reason} maxLength={500} onChange={event => setReason(event.target.value)} placeholder="e.g. Litigation review in progress" />
+              <p className="text-xs text-muted-foreground">Required and recorded in the case audit trail.</p>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
+            <Button onClick={save} disabled={saving || reason.trim().length < 3}>
+              {saving && <Loader2 className="h-4 w-4 animate-spin mr-2" />} Save safeguards
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
+  )
+}
+
 // ─── Main page content ─────────────────────────────────────────────────────────
 
 function AdminCasesContent() {
@@ -689,6 +864,7 @@ function AdminCasesContent() {
           />
         </>
       )}
+      <ArchiveRetentionSection />
     </div>
   )
 }

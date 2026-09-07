@@ -166,6 +166,7 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
       archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       legal_hold BOOLEAN NOT NULL DEFAULT FALSE,
       retain_until TIMESTAMPTZ,
+      retention_reason TEXT,
       UNIQUE (case_id, user_id)
     )
   `);
@@ -177,6 +178,9 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
   `);
   await executor.execute(sql`
     ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS retain_until TIMESTAMPTZ
+  `);
+  await db.execute(sql`
+    ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS retention_reason TEXT
   `);
 
   // GET /cases filters archived cases by user_id; keep that lookup fast as

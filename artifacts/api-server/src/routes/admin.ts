@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable, bondApplicationsTable } from "@workspace/db";
+import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable, bondApplicationsTable, caseArchivesTable } from "@workspace/db";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { runGlobalEscalationChaser } from "../services/deadline-chaser";
@@ -128,44 +128,19 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       }
     }
 
-    const result = allCases.map((c: any) => {
-      const activeRoles = activeRolesByCase[c.id] ?? new Set();
-      const invitedRoles = invitedRolesByCase[c.id] ?? new Set();
-      const bondApplication = bondByCase.get(c.id);
-      const needsOriginator = bondApplication?.originationMode === "human_assisted"
-        && bondApplication.escalationStatus !== "resolved";
-      const requiredRoles = [
-        ...proRoles,
-        ...(needsOriginator ? ["bond_originator"] : []),
-      ];
-      const missingRoles = requiredRoles.filter(r => !activeRoles.has(r) && !invitedRoles.has(r));
-      const pendingRoles = requiredRoles.filter(r => !activeRoles.has(r) && invitedRoles.has(r));
-      return {
-        id: c.id,
-        listingSuburb: c.suburb ?? "Property",
-        listingCoverPhotoUrl: c.cover_photo_url ?? null,
-        offerPrice: Number(c.offer_price ?? 0),
-        status: c.status,
-        stage: c.stage,
-        healthStatus: c.health_status ?? "on_track",
-        pendingTaskCount: taskCountMap[c.id] ?? 0,
-        overdueTasks: overdueByCase[c.id] ?? [],
-        unassignedPros: missingRoles.length > 0 || pendingRoles.length > 0,
-        missingRoles,
-        pendingRoles,
-        bondOrigination: bondApplication ? {
-          originationMode: bondApplication.originationMode,
-          escalationStatus: bondApplication.escalationStatus,
-          complexityReasons: bondApplication.complexityReasons,
-        } : {
-          originationMode: "app_led",
-          escalationStatus: "not_escalated",
-          complexityReasons: [],
-        },
-        createdAt: c.created_at,
-        updatedAt: c.updated_at,
-      };
-    });
+  const result = await db.execute(sql`
+    UPDATE audit_events
+    SET created_at = NOW() - (${hoursAgo} * INTERVAL '1 hour')
+    WHERE id = (
+      SELECT id
+      FROM audit_events
+      WHERE case_id = ${caseId}
+        AND event_type = 'admin_health_reset'
+      ORDER BY created_at DESC
+      LIMIT 1
+    )
+    RETURNING id
+  `);
 
     const summary = {
       stalled: result.filter((c: any) => c.healthStatus === "stalled").length,
@@ -173,18 +148,30 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
       on_track: result.filter((c: any) => c.healthStatus === "on_track").length,
     };
 
-    res.json({ cases: result, summary });
-  } catch (err) {
-    console.error("Admin cases error:", err);
-    res.status(500).json({ error: "Failed to fetch admin cases" });
-  }
-});
-
-// ─── PATCH /admin/cases/:caseId/health ────────────────────────────────────────
-// Reset (or set) a case's healthStatus. Admins use this after manually
-// intervening to unblock a stalled transaction.
-
-router.patch("/admin/cases/:caseId/health", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  const archives = qrows(await db.execute(sql`
+    SELECT ca.id, ca.case_id, ca.archived_at, ca.legal_hold, ca.retain_until,
+           ca.retention_reason, c.status, l.suburb,
+           u.first_name, u.last_name,
+           latest_event.description AS latest_change,
+           latest_event.created_at AS latest_change_at,
+           actor.first_name AS changed_by_first_name,
+           actor.last_name AS changed_by_last_name
+    FROM case_archives ca
+    JOIN cases c ON c.id = ca.case_id
+    LEFT JOIN listings l ON l.id = c.listing_id
+    LEFT JOIN users u ON u.id = ca.user_id
+    LEFT JOIN LATERAL (
+      SELECT ae.description, ae.created_at, ae.created_by
+      FROM audit_events ae
+      WHERE ae.case_id = ca.case_id
+        AND ae.event_type = 'archive_retention_changed'
+        AND ae.metadata->>'archiveId' = ca.id
+      ORDER BY ae.created_at DESC
+      LIMIT 1
+    ) latest_event ON TRUE
+    LEFT JOIN users actor ON actor.id = latest_event.created_by
+    ORDER BY ca.legal_hold DESC, ca.retain_until DESC NULLS LAST, ca.archived_at DESC
+  `));
   const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
   const { healthStatus } = req.body;
 
@@ -352,3 +339,9 @@ router.post("/admin/dev/backdate-health-reset", requireAuth, requireAdmin, async
 export default router;
 
     const invitedRolesByCase: Record<string, Set<string>> = {};
+
+  const { legalHold, retainUntil, reason } = req.body ?? {};
+
+  const archiveId = Array.isArray(req.params.archiveId) ? req.params.archiveId[0] : req.params.archiveId;
+
+  let parsedRetainUntil: Date | null | undefined;
