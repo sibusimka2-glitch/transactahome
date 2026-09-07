@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
-import { db, bondApplicationsTable, lenderOffersTable, casesTable, auditEventsTable } from "@workspace/db";
+import { db, bondApplicationsTable, lenderOffersTable, casesTable, auditEventsTable, casePartiesTable, caseTasksTable, notificationsTable } from "@workspace/db";
 import { sql } from "drizzle-orm";
-import { eq, desc, asc } from "drizzle-orm";
+import { eq, desc, asc, and } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { LENDER_PROVIDERS, rankOffers, type LenderApplication } from "../services/bond-marketplace";
 
@@ -71,6 +71,87 @@ async function getApplicationHistory(caseId: string, currentApplicationId: strin
   );
 }
 
+async function isCaseCancelled(caseId: string) {
+  const [txCase] = await db
+    .select({ status: casesTable.status })
+    .from(casesTable)
+    .where(eq(casesTable.id, caseId));
+  return txCase?.status === "cancelled";
+}
+
+const COMPLEXITY_REASONS = new Set([
+  "self_employed_income", "irregular_income", "repeated_lender_declines",
+  "missing_documents", "exceptional_documents", "lender_escalation",
+  "buyer_requested_assistance", "admin_requested_assistance",
+]);
+
+export function classifyApplicationComplexity(employmentType: string, priorDeclineCount: number): string[] {
+  return [
+    ...(employmentType === "self_employed" ? ["self_employed_income"] : []),
+    ...(employmentType === "contract" ? ["irregular_income"] : []),
+    ...(priorDeclineCount > 0 ? ["repeated_lender_declines"] : []),
+  ];
+}
+
+async function getCaseParty(caseId: string, userId: string) {
+  const [party] = await db.select().from(casePartiesTable).where(and(
+    eq(casePartiesTable.caseId, caseId),
+    eq(casePartiesTable.userId, userId),
+    eq(casePartiesTable.status, "active"),
+  ));
+  return party ?? null;
+}
+
+async function canAccessBond(caseId: string, userId: string, userRole?: string) {
+  if (userRole === "admin") return true;
+  const party = await getCaseParty(caseId, userId);
+  if (!party) return false;
+  if (party.role !== "bond_originator") return true;
+  const application = await getApplication(caseId);
+  return application?.originationMode === "human_assisted"
+    && application.escalationStatus === "assigned";
+}
+
+export async function createAttorneyHandoff(caseId: string, applicationId: string, lenderName: string) {
+  const [bondAttorney] = await db.select().from(casePartiesTable).where(and(
+    eq(casePartiesTable.caseId, caseId),
+    eq(casePartiesTable.role, "bond_attorney"),
+    eq(casePartiesTable.status, "active"),
+  ));
+  const title = "Review platform guarantee instruction";
+  const [task] = await db.insert(caseTasksTable).values({
+    caseId,
+    title,
+    assignedRole: "bond_attorney",
+    assignedUserId: bondAttorney?.userId ?? null,
+    lane: "bond_attorney",
+    description: `TransactaHome accepted the ${lenderName} outcome and issued the guarantee instruction for attorney processing.`,
+    dueDate: new Date(Date.now() + 14 * 86400000),
+    targetDays: 14,
+  }).onConflictDoNothing().returning();
+  if (task && bondAttorney?.userId) {
+    await db.insert(notificationsTable).values({
+      userId: bondAttorney.userId,
+      type: "task_assigned",
+      title: `Action required: ${title}`,
+      message: `TransactaHome has issued the guarantee instruction for the accepted ${lenderName} bond outcome.`,
+      caseId,
+      actionUrl: `/cases/${caseId}`,
+    });
+  }
+  if (task) {
+    await db.insert(auditEventsTable).values({
+      caseId,
+      eventType: "bond_attorney_handoff",
+      description: `TransactaHome issued guarantee instructions to the bond attorney for ${lenderName}.`,
+      milestone: true,
+      stage: "bond_application",
+      createdBy: (await db.select({ buyerId: bondApplicationsTable.buyerId }).from(bondApplicationsTable).where(eq(bondApplicationsTable.id, applicationId)))[0].buyerId,
+      metadata: { applicationId, lenderName, taskCreated: true },
+    });
+  }
+}
+
 // Fan-out to all lenders — runs as fire-and-forget after response is sent
 export async function fanOutToLenders(applicationId: string, caseId: string, app: LenderApplication) {
   const promises = LENDER_PROVIDERS.map(async provider => {
@@ -105,9 +186,6 @@ export async function fanOutToLenders(applicationId: string, caseId: string, app
     .from(lenderOffersTable)
     .where(eq(lenderOffersTable.applicationId, applicationId));
 
-  // Every provider may fail before producing a decision. In that case there
-  // are no results for the buyer to review, so leave the application pending
-  // and do not emit an outcome audit event or results-ready notification.
   if (offersAfterFanOut.length === 0) return;
 
   const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every(o => o.status === "declined");
@@ -187,21 +265,20 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
     return;
   }
 
-  // Verify user is the buyer for this case
-  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
-  if (!party && req.userRole !== "admin") {
+  const party = await getCaseParty(caseId, req.userId!);
+  if (party?.role !== "buyer") {
     res.status(403).json({ error: "Only the buyer for this case can submit a bond application" });
     return;
   }
 
-  // Reject if the case has been cancelled (lapsed OTP)
-  const [txCase] = await db.select({ status: casesTable.status }).from(casesTable).where(eq(casesTable.id, caseId));
   const applicationId = `ba-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   const existingApplication = await db.transaction(async tx => {
     // Serialize submissions per case so concurrent resubmits cannot both observe
     // the same declined application and insert a new active application.
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${caseId}, 0))`);
+    const caseRows = qrows(await tx.execute(sql`SELECT status FROM cases WHERE id = ${caseId} FOR UPDATE`));
+    if (!caseRows[0] || caseRows[0].status !== "active") return { blockedByCaseStatus: caseRows[0]?.status ?? "missing" };
 
     const [existing] = await tx
       .select()
@@ -214,6 +291,11 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       return existing;
     }
 
+    const priorDeclines = await tx.select({ id: bondApplicationsTable.id }).from(bondApplicationsTable).where(and(
+      eq(bondApplicationsTable.caseId, caseId),
+      eq(bondApplicationsTable.status, "declined"),
+    ));
+    const automaticReasons = classifyApplicationComplexity(employmentType ?? "employed", priorDeclines.length);
     await tx.insert(bondApplicationsTable).values({
       id: applicationId,
       caseId,
@@ -227,17 +309,43 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       employmentDurationMonths: Number(employmentDurationMonths ?? 12),
       termMonths: Number(termMonths ?? 240),
       status: "submitted",
+      originationMode: automaticReasons.length ? "human_assisted" : "app_led",
+      escalationStatus: automaticReasons.length ? "requested" : "not_escalated",
+      complexityReasons: automaticReasons,
+      escalationInitiatedBy: automaticReasons.length ? req.userId! : null,
+      escalatedAt: automaticReasons.length ? new Date() : null,
     });
 
     return null;
   });
 
   if (existingApplication) {
+    if ("blockedByCaseStatus" in existingApplication) {
+      res.status(409).json({ error: `Cannot submit a bond application on a ${existingApplication.blockedByCaseStatus} case` });
+      return;
+    }
     res.status(409).json({
       error: "A bond application already exists for this case",
       applicationId: existingApplication.id,
     });
     return;
+  }
+
+  const priorDeclineCount = (await db.select({ id: bondApplicationsTable.id }).from(bondApplicationsTable).where(and(
+    eq(bondApplicationsTable.caseId, caseId),
+    eq(bondApplicationsTable.status, "declined"),
+  ))).length;
+  const automaticReasons = classifyApplicationComplexity(employmentType ?? "employed", priorDeclineCount);
+  if (automaticReasons.length > 0) {
+    await db.insert(auditEventsTable).values({
+      caseId,
+      eventType: "bond_origination_escalated",
+      description: `Bond application classified for human assistance: ${automaticReasons.join(", ").replace(/_/g, " ")}.`,
+      milestone: false,
+      stage: "bond_application",
+      createdBy: req.userId!,
+      metadata: { applicationId, reasons: automaticReasons, trigger: "policy" },
+    });
   }
 
   const lenderApp: LenderApplication = {
@@ -264,9 +372,7 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
 router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const caseId = req.params.caseId as string;
 
-  // Verify party membership
-  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
-  if (!party && req.userRole !== "admin") {
+  if (!(await canAccessBond(caseId, req.userId!, req.userRole))) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
 
@@ -315,6 +421,11 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
       employmentDurationMonths: application.employmentDurationMonths,
       termMonths: application.termMonths,
       submittedAt: application.createdAt,
+      originationMode: application.originationMode,
+      escalationStatus: application.escalationStatus,
+      complexityReasons: application.complexityReasons,
+      escalationInitiatedBy: application.escalationInitiatedBy,
+      escalatedAt: application.escalatedAt,
     },
     offers: rawOffers.map(o => ({
       id: o.id, lenderCode: o.lenderCode, lenderName: o.lenderName,
@@ -339,75 +450,85 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
   const caseId = req.params.caseId as string;
   const offerId = req.params.offerId as string;
 
-  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
-  if (!party && req.userRole !== "admin") {
+  const party = await getCaseParty(caseId, req.userId!);
+  if (party?.role !== "buyer") {
     res.status(403).json({ error: "Only the buyer can accept a lender offer" }); return;
   }
 
-  const [offer] = await db
-    .select()
-    .from(lenderOffersTable)
-    .where(eq(lenderOffersTable.id, offerId));
-
-  if (!offer || offer.caseId !== caseId) { res.status(404).json({ error: "Offer not found" }); return; }
-  if (offer.status !== "approved_in_principle") {
-    res.status(400).json({ error: "Can only accept an approved-in-principle offer" }); return;
+  const transition = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${caseId}, 0))`);
+    const caseRows = qrows(await tx.execute(sql`SELECT status FROM cases WHERE id = ${caseId} FOR UPDATE`));
+    if (!caseRows[0] || caseRows[0].status !== "active") return { error: "cancelled" as const };
+    const [offer] = await tx.select().from(lenderOffersTable).where(eq(lenderOffersTable.id, offerId));
+    if (!offer || offer.caseId !== caseId) return { error: "not_found" as const };
+    if (offer.status !== "approved_in_principle") return { error: "invalid_offer" as const };
+    const [application] = await tx.select({ status: bondApplicationsTable.status })
+      .from(bondApplicationsTable).where(eq(bondApplicationsTable.id, offer.applicationId));
+    if (application?.status === "granted") return { error: "already_granted" as const };
+    await tx.update(lenderOffersTable).set({ buyerAccepted: false }).where(eq(lenderOffersTable.applicationId, offer.applicationId));
+    await tx.update(lenderOffersTable).set({ buyerAccepted: true }).where(eq(lenderOffersTable.id, offerId));
+    await tx.update(bondApplicationsTable).set({ status: "granted", updatedAt: new Date() }).where(eq(bondApplicationsTable.id, offer.applicationId));
+    await tx.update(casesTable).set({ bondApplicationStatus: "final_grant", updatedAt: new Date() }).where(eq(casesTable.id, caseId));
+    const [bondAttorney] = await tx.select().from(casePartiesTable).where(and(
+      eq(casePartiesTable.caseId, caseId),
+      eq(casePartiesTable.role, "bond_attorney"),
+      eq(casePartiesTable.status, "active"),
+    ));
+    const handoffTitle = "Review platform guarantee instruction";
+    const [handoffTask] = await tx.insert(caseTasksTable).values({
+      caseId,
+      title: handoffTitle,
+      assignedRole: "bond_attorney",
+      assignedUserId: bondAttorney?.userId ?? null,
+      lane: "bond_attorney",
+      description: `TransactaHome accepted the ${offer.lenderName} outcome and issued the guarantee instruction for attorney processing.`,
+      dueDate: new Date(Date.now() + 14 * 86400000),
+      targetDays: 14,
+    }).onConflictDoNothing().returning();
+    if (handoffTask) {
+      await tx.insert(auditEventsTable).values({
+        caseId, eventType: "bond_attorney_handoff",
+        description: `TransactaHome issued guarantee instructions to the bond attorney for ${offer.lenderName}.`,
+        milestone: true, stage: "bond_application", createdBy: req.userId!,
+        metadata: { applicationId: offer.applicationId, lenderName: offer.lenderName, taskCreated: true },
+      });
+      if (bondAttorney?.userId) {
+        await tx.insert(notificationsTable).values({
+          userId: bondAttorney.userId, type: "task_assigned",
+          title: `Action required: ${handoffTitle}`,
+          message: `TransactaHome has issued the guarantee instruction for the accepted ${offer.lenderName} bond outcome.`,
+          caseId, actionUrl: `/cases/${caseId}`,
+        });
+      }
+    }
+    await tx.insert(auditEventsTable).values({
+      caseId, eventType: "bond_granted",
+      description: `Bond granted by ${offer.lenderName} at ${offer.interestRate}% p.a. Instructing bond attorney.`,
+      milestone: true, stage: "bond_application", createdBy: req.userId!,
+    });
+    const parties = await tx.select().from(casePartiesTable).where(and(
+      eq(casePartiesTable.caseId, caseId),
+      eq(casePartiesTable.status, "active"),
+    ));
+    const recipients = parties.filter(p => p.userId && p.userId !== req.userId!);
+    if (recipients.length > 0) {
+      await tx.insert(notificationsTable).values(recipients.map(p => ({
+        userId: p.userId!, type: "milestone" as const, title: "Bond granted",
+        message: `Bond granted by ${offer.lenderName}. Proceeding to attorney instruction.`,
+        caseId, actionUrl: `/cases/${caseId}`,
+      })));
+    }
+    return { offer };
+  });
+  if ("error" in transition) {
+    const status = transition.error === "not_found" ? 404 : 409;
+    const message = transition.error === "cancelled" ? "Cannot accept a bond offer on a cancelled case"
+      : transition.error === "not_found" ? "Offer not found"
+      : transition.error === "already_granted" ? "A lender offer has already been accepted"
+      : "Can only accept an approved-in-principle offer";
+    res.status(status).json({ error: message }); return;
   }
-
-  // Mark this offer as accepted, clear others
-  const acceptedOffers = await db
-    .update(lenderOffersTable)
-    .set({ buyerAccepted: true })
-    .where(sql`
-      ${lenderOffersTable.id} = ${offerId}
-      AND EXISTS (
-        SELECT 1 FROM ${casesTable}
-        WHERE ${casesTable.id} = ${caseId}
-          AND ${casesTable.status} != 'cancelled'
-      )
-    `)
-    .returning({ id: lenderOffersTable.id });
-
-  if (acceptedOffers.length === 0) {
-    res.status(409).json({ error: "Cannot accept a bond offer on a cancelled case" });
-    return;
-  }
-
-  await db.execute(sql`
-    UPDATE lender_offers SET buyer_accepted = FALSE
-    WHERE application_id = ${offer.applicationId} AND id != ${offerId}
-  `);
-
-  // Update bond application status and case bond status
-  await db
-    .update(bondApplicationsTable)
-    .set({ status: "granted", updatedAt: new Date() })
-    .where(eq(bondApplicationsTable.id, offer.applicationId));
-
-  await db.execute(sql`UPDATE cases SET bond_application_status = 'final_grant', updated_at = NOW() WHERE id = ${caseId}`);
-
-  // Write audit event
-  await db.execute(sql`
-    INSERT INTO audit_events (id, case_id, event_type, description, milestone, stage, created_by)
-    VALUES (
-      gen_random_uuid()::text, ${caseId}, 'bond_granted',
-      ${'Bond granted by ' + offer.lenderName + ' at ' + offer.interestRate + '% p.a. Instructing bond attorney.'},
-      TRUE, 'bond_application', ${req.userId!}
-    )
-  `);
-
-  // Notify all parties
-  const parties = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId}`));
-
-  await Promise.all(parties.filter((p: any) => p.user_id && p.user_id !== req.userId!).map((p: any) =>
-    db.execute(sql`
-      INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
-      VALUES (gen_random_uuid()::text, ${p.user_id}, 'milestone',
-        'Bond granted',
-        ${'Bond granted by ' + offer.lenderName + '. Proceeding to attorney instruction.'},
-        ${caseId}, ${`/cases/${caseId}`})
-    `)
-  ));
+  const offer = transition.offer;
 
   res.json({
     offerId, lenderName: offer.lenderName, interestRate: Number(offer.interestRate),
@@ -416,13 +537,47 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
   });
 });
 
+router.post("/cases/:caseId/bond/escalate", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const caseId = req.params.caseId as string;
+  const party = await getCaseParty(caseId, req.userId!);
+  if (party?.role !== "buyer" && req.userRole !== "admin") {
+    res.status(403).json({ error: "Only the buyer or an admin can request human bond assistance" }); return;
+  }
+  const application = await getApplication(caseId);
+  if (!application) { res.status(404).json({ error: "Submit a bond application before requesting assistance" }); return; }
+  const requestedReasons = Array.isArray(req.body?.reasons) ? req.body.reasons : [];
+  const reasons = [...new Set(requestedReasons.filter((reason: unknown): reason is string => typeof reason === "string" && COMPLEXITY_REASONS.has(reason)))];
+  const defaultReason = req.userRole === "admin" ? "admin_requested_assistance" : "buyer_requested_assistance";
+  if (reasons.length === 0) reasons.push(defaultReason);
+  const mergedReasons = [...new Set([...(application.complexityReasons ?? []), ...reasons])];
+  const nextStatus = application.escalationStatus === "assigned" ? "assigned" : "requested";
+  const reasonsChanged = mergedReasons.length !== (application.complexityReasons ?? []).length;
+  const stateChanged = application.originationMode !== "human_assisted" || application.escalationStatus !== nextStatus;
+  await db.update(bondApplicationsTable).set({
+    originationMode: "human_assisted",
+    escalationStatus: application.escalationStatus === "assigned" ? "assigned" : "requested",
+    complexityReasons: mergedReasons,
+    escalationInitiatedBy: application.escalationInitiatedBy ?? req.userId!,
+    escalatedAt: application.escalatedAt ?? new Date(),
+    updatedAt: new Date(),
+  }).where(eq(bondApplicationsTable.id, application.id));
+  if (stateChanged || reasonsChanged) {
+    await db.insert(auditEventsTable).values({
+      caseId, eventType: "bond_origination_escalated",
+      description: `Bond application escalated for human assistance: ${mergedReasons.join(", ").replace(/_/g, " ")}.`,
+      milestone: false, stage: "bond_application", createdBy: req.userId!,
+      metadata: { applicationId: application.id, reasons: mergedReasons },
+    });
+  }
+  res.json({ applicationId: application.id, originationMode: "human_assisted", escalationStatus: nextStatus, complexityReasons: mergedReasons });
+});
+
 // ─── GET /cases/:caseId/bond/messages/:lenderCode — message thread per lender ─
 // Messages are stored as audit events with eventType = 'bond_message_<lenderCode>'
 
 router.get("/cases/:caseId/bond/messages/:lenderCode", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const { caseId, lenderCode } = req.params;
-  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Forbidden" }); return; }
+  if (!(await canAccessBond(caseId, req.userId!, req.userRole))) { res.status(403).json({ error: "Forbidden" }); return; }
 
   const messages = qrows(await db.execute(sql`
     SELECT ae.*, u.first_name, u.last_name FROM audit_events ae
@@ -445,8 +600,7 @@ router.post("/cases/:caseId/bond/messages/:lenderCode", requireAuth, async (req:
   const { message } = req.body;
   if (!message?.trim()) { res.status(400).json({ error: "message is required" }); return; }
 
-  const [party] = qrows(await db.execute(sql`SELECT * FROM case_parties WHERE case_id = ${caseId} AND user_id = ${req.userId!}`));
-  if (!party && req.userRole !== "admin") { res.status(403).json({ error: "Forbidden" }); return; }
+  if (!(await canAccessBond(caseId, req.userId!, req.userRole))) { res.status(403).json({ error: "Forbidden" }); return; }
 
   await db.execute(sql`
     INSERT INTO audit_events (id, case_id, event_type, description, milestone, created_by)

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   bondApplicationsTable,
+  auditEventsTable,
+  casePartiesTable,
+  caseTasksTable,
   casesTable,
   db,
   lenderOffersTable,
@@ -11,7 +14,7 @@ import {
 } from "@workspace/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { LENDER_PROVIDERS, type LenderOfferResult, type LenderProvider } from "../services/bond-marketplace";
-import { fanOutToLenders } from "./bond";
+import { classifyApplicationComplexity, createAttorneyHandoff, fanOutToLenders } from "./bond";
 
 const created = {
   userIds: [] as string[],
@@ -43,7 +46,6 @@ afterEach(async () => {
   created.offerIds.length = 0;
   created.caseIds.length = 0;
 });
-
 
 async function seedActiveBondApplication() {
   const [seller, buyer] = await db
@@ -134,14 +136,6 @@ describe("bond lender processing cancellation", () => {
   it("does not revive the application or notify the buyer when the case is cancelled mid-processing", async () => {
     const { applicationId, caseId } = await seedActiveBondApplication();
 
-    const failingProviders: LenderProvider[] = ["FAIL_A", "FAIL_B"].map(code => ({
-      code,
-      name: `${code} Test Lender`,
-      evaluate: async () => {
-        throw new Error(`${code} unavailable`);
-      },
-    }));
-
     let resolveLender!: (result: LenderOfferResult) => void;
     let signalEvaluationStarted!: () => void;
     const evaluationStarted = new Promise<void>(resolve => {
@@ -208,5 +202,48 @@ describe("bond lender processing cancellation", () => {
       .from(lenderOffersTable)
       .where(eq(lenderOffersTable.applicationId, applicationId));
     expect(lateOffers).toHaveLength(0);
+  });
+});
+
+describe("app-led bond origination", () => {
+  it("keeps ordinary employed applications app-led and explicitly classifies complex applications", () => {
+    expect(classifyApplicationComplexity("employed", 0)).toEqual([]);
+    expect(classifyApplicationComplexity("self_employed", 0)).toContain("self_employed_income");
+    expect(classifyApplicationComplexity("employed", 1)).toContain("repeated_lender_declines");
+  });
+
+  it("creates the platform attorney handoff once when processing is retried", async () => {
+    const { applicationId, buyerId, caseId } = await seedActiveBondApplication();
+    const [attorney] = await db.insert(usersTable).values({
+      email: `bond-handoff-attorney-${crypto.randomUUID()}@test.invalid`,
+      passwordHash: "x",
+      firstName: "Bond",
+      lastName: "Attorney",
+      role: "bond_attorney",
+    }).returning({ id: usersTable.id });
+    created.userIds.push(attorney.id);
+    await db.insert(casePartiesTable).values({
+      caseId,
+      role: "bond_attorney",
+      userId: attorney.id,
+      name: "Bond Attorney",
+      status: "active",
+    });
+
+    await createAttorneyHandoff(caseId, applicationId, "Test Lender");
+    await createAttorneyHandoff(caseId, applicationId, "Test Lender");
+
+    const tasks = await db.select().from(caseTasksTable).where(and(
+      eq(caseTasksTable.caseId, caseId),
+      eq(caseTasksTable.title, "Review platform guarantee instruction"),
+    ));
+    const events = await db.select().from(auditEventsTable).where(and(
+      eq(auditEventsTable.caseId, caseId),
+      eq(auditEventsTable.eventType, "bond_attorney_handoff"),
+    ));
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].assignedUserId).toBe(attorney.id);
+    expect(events).toHaveLength(1);
+    expect(events[0].createdBy).toBe(buyerId);
   });
 });

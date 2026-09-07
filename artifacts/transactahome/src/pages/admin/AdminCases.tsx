@@ -44,6 +44,11 @@ interface AdminCase {
   overdueTasks: OverdueTask[]
   unassignedPros: boolean
   missingRoles: string[]
+  bondOrigination: {
+    originationMode: "app_led" | "human_assisted"
+    escalationStatus: string
+    complexityReasons: string[]
+  }
   createdAt: string
   updatedAt: string
 }
@@ -175,6 +180,7 @@ function OverdueTaskRow({ task }: { task: OverdueTask }) {
 const MISSING_ROLE_LABELS: Record<string, string> = {
   transfer_attorney: "Transfer Attorney",
   bond_attorney: "Bond Attorney",
+  bond_originator: "Human Bond Originator",
 }
 
 // Dialog that lets an admin invite a professional for a specific role on a case.
@@ -305,6 +311,14 @@ function UnassignedProsSection({
                   <div className="flex items-center gap-2 flex-wrap mb-1">
                     <span className="font-semibold text-sm">{c.listingSuburb}</span>
                     <StageBadge stage={c.stage} />
+                    <span className={cn(
+                      "px-2 py-0.5 rounded-full text-xs font-semibold",
+                      c.bondOrigination.originationMode === "app_led"
+                        ? "bg-blue-100 text-blue-800"
+                        : "bg-violet-100 text-violet-800",
+                    )}>
+                      {c.bondOrigination.originationMode === "app_led" ? "TransactaHome originated" : "Human assistance required"}
+                    </span>
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-orange-100 text-orange-800">
                       <UserX className="h-3 w-3" /> Unassigned
                     </span>
@@ -385,6 +399,14 @@ function CaseGroup({
                     <span className="font-semibold text-sm">{c.listingSuburb}</span>
                     <StageBadge stage={c.stage} />
                     <HealthBadge status={c.healthStatus} />
+                    <span className={cn(
+                      "px-2 py-0.5 rounded-full text-xs font-semibold",
+                      c.bondOrigination.originationMode === "app_led"
+                        ? "bg-blue-100 text-blue-800"
+                        : "bg-violet-100 text-violet-800",
+                    )}>
+                      {c.bondOrigination.originationMode === "app_led" ? "TransactaHome originated" : "Human-assisted bond"}
+                    </span>
                   </div>
                   <p className="text-xs text-muted-foreground mb-2">{fmt(c.offerPrice)}</p>
 

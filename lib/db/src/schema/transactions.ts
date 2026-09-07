@@ -109,7 +109,7 @@ export const caseTasksTable = pgTable("case_tasks", {
     enum: ["pending", "in_progress", "waiting", "completed", "blocked", "cancelled"],
   }).notNull().default("pending"),
   lane: text("lane", {
-    enum: ["seller", "buyer", "transfer_attorney", "bond_attorney", "admin"],
+    enum: ["seller", "buyer", "transfer_attorney", "bond_attorney", "bond_originator", "admin"],
   }).notNull(),
   dueDate: timestamp("due_date", { withTimezone: true }),
   completedAt: timestamp("completed_at", { withTimezone: true }),
@@ -162,6 +162,15 @@ export const bondApplicationsTable = pgTable("bond_applications", {
   status: text("status", {
     enum: ["submitted", "declined", "responses_received", "granted"],
   }).notNull().default("submitted"),
+  originationMode: text("origination_mode", {
+    enum: ["app_led", "human_assisted"],
+  }).notNull().default("app_led"),
+  escalationStatus: text("escalation_status", {
+    enum: ["not_escalated", "requested", "assigned", "resolved"],
+  }).notNull().default("not_escalated"),
+  complexityReasons: jsonb("complexity_reasons").$type<string[]>().notNull().default([]),
+  escalationInitiatedBy: text("escalation_initiated_by"),
+  escalatedAt: timestamp("escalated_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });

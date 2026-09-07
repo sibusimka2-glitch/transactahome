@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable } from "@workspace/db";
+import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable, bondApplicationsTable } from "@workspace/db";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { runGlobalEscalationChaser } from "../services/deadline-chaser";
@@ -80,6 +80,20 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
     const taskCountMap: Record<string, number> = {};
     for (const row of taskCounts) taskCountMap[row.case_id] = row.count;
 
+    const latestBondApplications = await db.select({
+      caseId: bondApplicationsTable.caseId,
+      originationMode: bondApplicationsTable.originationMode,
+      escalationStatus: bondApplicationsTable.escalationStatus,
+      complexityReasons: bondApplicationsTable.complexityReasons,
+      createdAt: bondApplicationsTable.createdAt,
+    }).from(bondApplicationsTable)
+      .where(inArray(bondApplicationsTable.caseId, caseIds))
+      .orderBy(sql`${bondApplicationsTable.createdAt} DESC`);
+    const bondByCase = new Map<string, typeof latestBondApplications[number]>();
+    for (const application of latestBondApplications) {
+      if (!bondByCase.has(application.caseId)) bondByCase.set(application.caseId, application);
+    }
+
     // Group overdue tasks by case
     const overdueByCase: Record<string, any[]> = {};
     for (const task of overdueTasks) {
@@ -109,7 +123,13 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
 
     const result = allCases.map((c: any) => {
       const assignedRoles = partiesByCase[c.id] ?? new Set();
-      const missingRoles = [...proRoles].filter(r => !assignedRoles.has(r));
+      const bondApplication = bondByCase.get(c.id);
+      const needsOriginator = bondApplication?.originationMode === "human_assisted"
+        && bondApplication.escalationStatus !== "resolved";
+      const missingRoles = [
+        ...[...proRoles].filter(r => !assignedRoles.has(r)),
+        ...(needsOriginator && !assignedRoles.has("bond_originator") ? ["bond_originator"] : []),
+      ];
       return {
         id: c.id,
         listingSuburb: c.suburb ?? "Property",
@@ -122,6 +142,15 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
         overdueTasks: overdueByCase[c.id] ?? [],
         unassignedPros: missingRoles.length > 0,
         missingRoles,
+        bondOrigination: bondApplication ? {
+          originationMode: bondApplication.originationMode,
+          escalationStatus: bondApplication.escalationStatus,
+          complexityReasons: bondApplication.complexityReasons,
+        } : {
+          originationMode: "app_led",
+          escalationStatus: "not_escalated",
+          complexityReasons: [],
+        },
         createdAt: c.created_at,
         updatedAt: c.updated_at,
       };

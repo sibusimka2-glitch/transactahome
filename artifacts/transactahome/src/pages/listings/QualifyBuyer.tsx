@@ -21,7 +21,7 @@ const DOCUMENT_TYPES = [
   {
     value: "bond_pre_approval",
     label: "Bond Pre-Approval Letter",
-    description: "Letter from a bank or bond originator confirming you qualify for a home loan",
+    description: "Letter from a bank or TransactaHome confirming you qualify for a home loan",
   },
   {
     value: "other",
@@ -189,7 +189,7 @@ function QualifyBuyerContent() {
 
       <h1 className="text-2xl font-display font-bold mb-2">Qualify to Make Offers</h1>
       <p className="text-muted-foreground mb-8">
-        Upload proof of funds or a bond pre-approval letter to unlock the Make an Offer button on all listings.
+        Upload proof of funds or a bond pre-approval letter to unlock the Make an Offer button. TransactaHome can manage your lender application after an offer is signed.
       </p>
 
       {step === "info" && (

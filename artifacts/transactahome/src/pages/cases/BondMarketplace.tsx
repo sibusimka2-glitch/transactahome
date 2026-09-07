@@ -29,6 +29,16 @@ const LENDER_LOGOS: Record<string, string> = {
   SAHL: "SA Home Loans",
 }
 
+const COMPLEXITY_LABELS: Record<string, string> = {
+  self_employed_income: "Self-employed income",
+  irregular_income: "Irregular or contract income",
+  repeated_lender_declines: "Repeated lender declines",
+  missing_documents: "Missing documents",
+  exceptional_documents: "Exceptional documents",
+  lender_escalation: "Lender requested escalation",
+  buyer_requested_assistance: "Buyer requested assistance",
+  admin_requested_assistance: "Admin requested assistance",
+}
 function fmt(cents: number) {
   return `R ${Math.round(cents / 100).toLocaleString("en-ZA")}`
 }
@@ -78,6 +88,9 @@ interface ApplicationState {
   employmentDurationMonths: number
   termMonths: number
   submittedAt: string
+  originationMode: "app_led" | "human_assisted"
+  escalationStatus: "not_escalated" | "requested" | "assigned" | "resolved"
+  complexityReasons: string[]
 }
 
 interface BondData {
@@ -257,6 +270,7 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
   const [accepting, setAccepting] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [requestingHelp, setRequestingHelp] = useState(false)
 
   // Form state
   const [loanAmount, setLoanAmount] = useState("")
@@ -395,6 +409,24 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
     } finally { setAccepting(null) }
   }
 
+  async function requestHumanHelp() {
+    setRequestingHelp(true)
+    try {
+      const res = await fetch(`/api/cases/${caseId}/bond/escalate`, {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ reasons: [myRole === "admin" ? "admin_requested_assistance" : "buyer_requested_assistance"] }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error ?? "Failed")
+      toast({ title: "Human assistance requested", description: "You can now invite a bond originator to help with this application." })
+      await fetchBondData()
+      onRefresh()
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Could not request assistance", description: err.message })
+    } finally { setRequestingHelp(false) }
+  }
+
   if (loading) {
     return <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-primary" /></div>
   }
@@ -463,6 +495,30 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
 
   return (
     <div className="space-y-4">
+      <div className="rounded-lg border bg-primary/5 p-3 flex items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold">
+            {app.originationMode === "app_led" ? "Originated by TransactaHome" : "Human-assisted origination"}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {app.originationMode === "app_led"
+              ? "TransactaHome submits, tracks, and compares lender outcomes for you."
+              : app.escalationStatus === "assigned"
+                ? "A human bond originator has been assigned to this escalated application."
+                : "This application needs human assistance. Invite a bond originator from the Parties panel."}
+          </p>
+          {app.originationMode === "human_assisted" && app.complexityReasons.length > 0 && (
+            <p className="mt-1 text-xs text-violet-700">
+              Reason: {app.complexityReasons.map(reason => COMPLEXITY_LABELS[reason] ?? reason.replace(/_/g, " ")).join(", ")}
+            </p>
+          )}
+        </div>
+        {(isBuyer || myRole === "admin") && app.originationMode === "app_led" && (
+          <Button size="sm" variant="outline" onClick={requestHumanHelp} disabled={requestingHelp}>
+            {requestingHelp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Request human help"}
+          </Button>
+        )}
+      </div>
       {/* Status header */}
       <div className="flex items-center justify-between rounded-lg border border-primary/20 bg-primary/5 p-3">
         <div>

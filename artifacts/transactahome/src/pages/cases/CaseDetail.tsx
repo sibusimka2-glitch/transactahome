@@ -971,15 +971,20 @@ const INVITABLE_ROLES = [
   { value: "bond_originator", label: "Bond Originator" },
 ]
 
-function PartyInviteDialog({ caseId, myRole, onDone }: { caseId: string; myRole: string; onDone: () => void }) {
+function PartyInviteDialog({ caseId, myRole, allowOriginator, onDone }: { caseId: string; myRole: string; allowOriginator: boolean; onDone: () => void }) {
   const { toast } = useToast()
   const [open, setOpen] = useState(false)
   const [email, setEmail] = useState("")
-  const [role, setRole] = useState("transfer_attorney")
+  const [role, setRole] = useState(myRole === "buyer" ? "bond_originator" : "transfer_attorney")
   const [submitting, setSubmitting] = useState(false)
 
-  // Only seller and buyer can invite parties
-  if (!["seller", "buyer"].includes(myRole)) return null
+  if (!["seller", "buyer", "admin"].includes(myRole)) return null
+  const availableRoles = INVITABLE_ROLES.filter(r => {
+    if (myRole === "buyer") return r.value === "bond_originator" && allowOriginator
+    if (myRole === "seller") return r.value !== "bond_originator"
+    return r.value !== "bond_originator" || allowOriginator
+  })
+  if (availableRoles.length === 0) return null
 
   async function invite() {
     if (!email.trim()) { toast({ variant: "destructive", title: "Email required" }); return }
@@ -1004,7 +1009,7 @@ function PartyInviteDialog({ caseId, myRole, onDone }: { caseId: string; myRole:
 
   return (
     <>
-      <Button size="sm" variant="outline" className="w-full mt-2" onClick={() => setOpen(true)}>
+      <Button size="sm" variant="outline" className="w-full mt-2" onClick={() => { setRole(availableRoles[0].value); setOpen(true) }}>
         <UserPlus className="mr-1.5 h-3.5 w-3.5" />Add Party
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
@@ -1015,7 +1020,7 @@ function PartyInviteDialog({ caseId, myRole, onDone }: { caseId: string; myRole:
               <Label htmlFor="invite-role">Role</Label>
               <select id="invite-role" value={role} onChange={e => setRole(e.target.value)}
                 className="w-full h-10 rounded-md border bg-background px-3 py-2 text-sm">
-                {INVITABLE_ROLES.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                {availableRoles.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
               </select>
             </div>
             <div className="space-y-1.5">
@@ -1644,13 +1649,24 @@ function CaseDetailContent() {
                   </div>
                 </div>
               ))}
+              <div className="flex items-start gap-3 rounded-lg border bg-primary/5 p-2">
+                <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center shrink-0">
+                  <Building2 className="h-4 w-4 text-primary" />
+                </div>
+                <div>
+                  <p className="font-medium text-sm leading-tight">TransactaHome</p>
+                  <p className="text-xs text-muted-foreground">Default bond originator</p>
+                </div>
+              </div>
               {/* Unfilled professional roles */}
               {["seller", "buyer", "admin"].includes(myRole) && (() => {
                 const filledRoles = new Set(txCase.parties?.map((p: any) => p.role) ?? [])
-                const required = [
+                  const required = [
                   { role: "transfer_attorney", label: "Transfer Attorney" },
-                  { role: "bond_originator", label: "Bond Originator" },
                   { role: "bond_attorney", label: "Bond Attorney" },
+                    ...((txCase as any).bondOrigination?.originationMode === "human_assisted"
+                      ? [{ role: "bond_originator", label: "Human Bond Originator (optional support)" }]
+                      : []),
                 ]
                 return required.filter(r => !filledRoles.has(r.role)).map(r => (
                   <div key={r.role} className="flex items-center gap-3 p-2 rounded-lg border border-dashed border-muted-foreground/30 bg-muted/20">
@@ -1664,7 +1680,12 @@ function CaseDetailContent() {
                   </div>
                 ))
               })()}
-              <PartyInviteDialog caseId={caseId!} myRole={myRole} onDone={refresh} />
+              <PartyInviteDialog
+                caseId={caseId!}
+                myRole={myRole}
+                allowOriginator={(txCase as any).bondOrigination?.originationMode === "human_assisted"}
+                onDone={refresh}
+              />
             </CardContent>
           </Card>
 

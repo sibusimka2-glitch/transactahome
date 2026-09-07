@@ -91,6 +91,15 @@ export async function ensureTables(): Promise<void> {
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS assigned_user_id TEXT
   `);
 
+  await db.execute(sql`
+    ALTER TABLE bond_applications
+      ADD COLUMN IF NOT EXISTS origination_mode TEXT NOT NULL DEFAULT 'app_led',
+      ADD COLUMN IF NOT EXISTS escalation_status TEXT NOT NULL DEFAULT 'not_escalated',
+      ADD COLUMN IF NOT EXISTS complexity_reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
+      ADD COLUMN IF NOT EXISTS escalation_initiated_by TEXT,
+      ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMPTZ
+  `);
+
   // Partial unique index on (case_id, title) for case_tasks — prevents duplicate
   // task rows if createStageTasks is called concurrently for the same case+stage,
   // while still allowing re-insertion of the same titles after a stage regression

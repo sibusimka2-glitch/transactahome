@@ -11,8 +11,6 @@
  */
 
 import { describe, it, expect, afterEach, beforeAll } from "vitest";
-import supertest from "supertest";
-import express from "express";
 import {
   db,
   usersTable,
@@ -25,15 +23,6 @@ import {
 } from "@workspace/db";
 import { eq, and, inArray, ne, sql } from "drizzle-orm";
 import { assignPendingTasksToParty, createStageTasks } from "./cases";
-import authRouter from "./auth";
-
-const authApp = express();
-authApp.use(express.json());
-authApp.use((req, _res, next) => {
-  (req as any).log = { info: () => undefined };
-  next();
-});
-authApp.use("/api", authRouter);
 
 // ─── One-time setup ───────────────────────────────────────────────────────────
 
@@ -200,12 +189,12 @@ describe("createStageTasks", () => {
    * notification for every task in their lane.
    *
    * Stage "attorneys_appointed" creates tasks for seller, buyer,
-   * transfer_attorney, bond_attorney and bond_originator lanes.
+   * transfer_attorney and bond_attorney lanes.
    * We fill seller + transfer_attorney; everyone else is unfilled.
    * We expect exactly:
    *   – seller tasks (2) → notifications for the seller user
    *   – transfer_attorney tasks (1) → notification for the TA user
-   *   – buyer / bond_attorney / bond_originator tasks → 0 notifications
+   *   – buyer / bond_attorney tasks → 0 notifications
    */
   it("sends task_assigned notifications for each task in a filled party lane", async () => {
     const sellerId = trackUser(await seedUser({ email: `sel-${Date.now()}@test.invalid`, role: "seller" }));
@@ -214,7 +203,7 @@ describe("createStageTasks", () => {
 
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
 
-    // Filled: seller, transfer_attorney.  Unfilled: buyer, bond_attorney, bond_originator.
+    // Filled: seller, transfer_attorney. Unfilled: buyer and bond_attorney.
     await addParty(caseId, "seller",             sellerId, "Seller User");
     await addParty(caseId, "transfer_attorney",  taId,     "TA User");
     await addParty(caseId, "buyer",              null);      // unfilled
@@ -222,7 +211,7 @@ describe("createStageTasks", () => {
     const count = await createStageTasks(caseId, "attorneys_appointed");
 
     // attorneys_appointed has 7 task templates total
-    expect(count).toBe(7);
+    expect(count).toBe(6);
 
     // Count notifications for the seller
     const sellerNotifs = await db
@@ -286,10 +275,9 @@ describe("createStageTasks", () => {
     await addParty(caseId, "buyer",             null);
     await addParty(caseId, "transfer_attorney", null);
     await addParty(caseId, "bond_attorney",     null);
-    await addParty(caseId, "bond_originator",   null);
 
     const count = await createStageTasks(caseId, "attorneys_appointed");
-    expect(count).toBe(7);
+    expect(count).toBe(6);
 
     const notifs = await db
       .select()
@@ -446,144 +434,6 @@ describe("createStageTasks", () => {
     expect(confirmTask.dependsOn![0]).toBe(newLodgeTask.id);
   });
 
-  /**
-   * Test 5: bond_originator lane receives exactly one task_assigned notification
-   * when they are linked to a case and createStageTasks runs for
-   * "attorneys_appointed".
-   *
-   * attorneys_appointed has one bond_originator task:
-   *   "Issue guarantee instructions to bond attorney"
-   *
-   * We seed a bond_originator user, attach them as an active party, leave all
-   * other professional slots unfilled, and assert:
-   *   - createStageTasks returns 7 (all templates created)
-   *   - exactly 1 task_assigned notification exists for the bond_originator user
-   *   - no task_assigned notifications exist for any other user on this case
-   */
-  it("sends exactly one task_assigned notification to the bond_originator lane when they are linked to the case", async () => {
-    const sellerId = trackUser(await seedUser({ email: `sel5-${Date.now()}@test.invalid`, role: "seller" }));
-    const buyerId  = trackUser(await seedUser({ email: `buy5-${Date.now()}@test.invalid`, role: "buyer" }));
-    const boId     = trackUser(await seedUser({ email: `bo5-${Date.now()}@test.invalid`,  role: "bond_originator" }));
-
-    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
-
-    // Only bond_originator is filled; all other professional slots left unfilled.
-    await addParty(caseId, "bond_originator",   boId, "Bond Originator User");
-    await addParty(caseId, "seller",            null);
-    await addParty(caseId, "buyer",             null);
-    await addParty(caseId, "transfer_attorney", null);
-    await addParty(caseId, "bond_attorney",     null);
-
-    const count = await createStageTasks(caseId, "attorneys_appointed");
-
-    // attorneys_appointed has 7 task templates total
-    expect(count).toBe(7);
-
-    // Exactly 1 notification for the bond_originator user
-    const boNotifs = await db
-      .select()
-      .from(notificationsTable)
-      .where(
-        and(
-          eq(notificationsTable.userId, boId),
-          eq(notificationsTable.type, "task_assigned"),
-          eq(notificationsTable.caseId, caseId),
-        ),
-      );
-
-    expect(boNotifs.length).toBe(1);
-    expect(boNotifs[0].message).toContain("guarantee instruction");
-
-    // No other task_assigned notifications on this case (all other slots unfilled)
-    const allCaseNotifs = await db
-      .select()
-      .from(notificationsTable)
-      .where(
-        and(
-          eq(notificationsTable.caseId, caseId),
-          eq(notificationsTable.type, "task_assigned"),
-        ),
-      );
-
-    expect(allCaseNotifs.length).toBe(1);
-  });
-
-  it("notifies a bond originator when their pending invite is filled after lane tasks already exist", async () => {
-    const sellerId = trackUser(await seedUser({ email: `sel-late-bo-${Date.now()}@test.invalid`, role: "seller" }));
-    const buyerId = trackUser(await seedUser({ email: `buy-late-bo-${Date.now()}@test.invalid`, role: "buyer" }));
-    const invitedEmail = `late-bo-${Date.now()}@test.invalid`;
-    const { caseId } = trackCase(await seedCase(sellerId, buyerId));
-
-    await db.insert(casePartiesTable).values({
-      caseId,
-      role: "bond_originator",
-      userId: null,
-      name: invitedEmail,
-      email: invitedEmail,
-      status: "invited",
-    });
-
-    expect(await createStageTasks(caseId, "attorneys_appointed")).toBe(7);
-
-    const beforeAcceptance = await db
-      .select()
-      .from(notificationsTable)
-      .where(
-        and(
-          eq(notificationsTable.caseId, caseId),
-          eq(notificationsTable.type, "task_assigned"),
-        ),
-      );
-    expect(beforeAcceptance).toHaveLength(0);
-
-    const registration = await supertest(authApp)
-      .post("/api/auth/register")
-      .send({
-        email: invitedEmail,
-        password: "strong-test-password",
-        firstName: "Late",
-        lastName: "Originator",
-        popiaConsent: true,
-      });
-    expect(registration.status).toBe(201);
-
-    const [registeredUser] = await db
-      .select({ id: usersTable.id })
-      .from(usersTable)
-      .where(eq(usersTable.email, invitedEmail));
-    expect(registeredUser).toBeTruthy();
-    trackUser(registeredUser.id);
-
-    const [filledParty] = await db
-      .select()
-      .from(casePartiesTable)
-      .where(
-        and(
-          eq(casePartiesTable.caseId, caseId),
-          eq(casePartiesTable.role, "bond_originator"),
-        ),
-      );
-    expect(filledParty.userId).toBe(registeredUser.id);
-    expect(filledParty.status).toBe("active");
-
-    const taskNotifications = await db
-      .select()
-      .from(notificationsTable)
-      .where(
-        and(
-          eq(notificationsTable.userId, registeredUser.id),
-          eq(notificationsTable.caseId, caseId),
-          eq(notificationsTable.type, "task_assigned"),
-        ),
-      );
-
-    expect(taskNotifications).toHaveLength(1);
-    expect(taskNotifications[0].title).toBe(
-      "Action required: Issue guarantee instructions to bond attorney",
-    );
-    expect(taskNotifications[0].actionUrl).toBe(`/cases/${caseId}`);
-  });
-
   it("reassigns an outstanding bond_originator task and notifies the replacement", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
     const sellerId = trackUser(await seedUser({ email: `sel-replace-${stamp}@test.invalid`, role: "seller" }));
@@ -593,11 +443,19 @@ describe("createStageTasks", () => {
     const { caseId } = trackCase(await seedCase(sellerId, buyerId));
 
     await addParty(caseId, "bond_originator", originalId, "Original Bond Originator");
-    await createStageTasks(caseId, "attorneys_appointed");
+    await db.insert(caseTasksTable).values({
+      caseId,
+      title: "Review escalated bond application",
+      assignedRole: "bond_originator",
+      assignedUserId: originalId,
+      lane: "bond_originator",
+      description: "Review the escalated application.",
+      status: "pending",
+    });
 
     const [createdTask] = await db.select().from(caseTasksTable).where(and(
       eq(caseTasksTable.caseId, caseId),
-      eq(caseTasksTable.title, "Issue guarantee instructions to bond attorney"),
+      eq(caseTasksTable.title, "Review escalated bond application"),
     ));
     expect(createdTask.assignedUserId).toBe(originalId);
 
@@ -620,7 +478,7 @@ describe("createStageTasks", () => {
       eq(notificationsTable.type, "task_assigned"),
     ));
     expect(replacementNotifications).toHaveLength(1);
-    expect(replacementNotifications[0].title).toContain("Issue guarantee instructions");
+    expect(replacementNotifications[0].title).toContain("Review escalated bond application");
   });
 
   /**
