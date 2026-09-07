@@ -616,6 +616,50 @@ async function runPathB() {
   check("Deposit refund task created", !!depositTask,
     `tasks: ${(tasksAfterLapse.data ?? []).map(t => t.title).join(" | ")}`);
 
+  // Archive the cancelled case, then establish a new login session to prove the
+  // persisted archive state still controls the default case list.
+  console.log("\n📋 Verify archived case stays hidden across login sessions…");
+  const archiveRes = await api("POST", `/api/cases/${caseId}/archive`, {}, buyer.token);
+  check("POST case archive 200", archiveRes.status === 200, JSON.stringify(archiveRes.data));
+  check("Archive response confirms archived", archiveRes.data?.archived === true,
+    JSON.stringify(archiveRes.data));
+
+  const refreshedBuyerToken = await login(buyer.email, "TestPass1!");
+  check("Buyer can start a new login session after archive", !!refreshedBuyerToken);
+  if (refreshedBuyerToken) {
+    const visibleCases = await api("GET", "/api/cases", null, refreshedBuyerToken);
+    check("GET /cases after new login 200", visibleCases.status === 200,
+      JSON.stringify(visibleCases.data));
+    check("Archived case stays hidden after new login",
+      Array.isArray(visibleCases.data) && !visibleCases.data.some(c => c.id === caseId),
+      `case ids: ${(visibleCases.data ?? []).map(c => c.id).join(",")}`);
+
+    const casesIncludingArchived = await api(
+      "GET", "/api/cases?includeArchived=true", null, refreshedBuyerToken,
+    );
+    check("GET /cases?includeArchived=true 200", casesIncludingArchived.status === 200,
+      JSON.stringify(casesIncludingArchived.data));
+    const archivedCase = Array.isArray(casesIncludingArchived.data)
+      ? casesIncludingArchived.data.find(c => c.id === caseId)
+      : null;
+    check("Archived view contains the case", !!archivedCase,
+      `case ids: ${(casesIncludingArchived.data ?? []).map(c => c.id).join(",")}`);
+    check("Archived view marks the case archived", archivedCase?.isArchived === true,
+      JSON.stringify(archivedCase));
+
+    const restoreRes = await api("DELETE", `/api/cases/${caseId}/archive`, null, refreshedBuyerToken);
+    check("DELETE case archive 200", restoreRes.status === 200, JSON.stringify(restoreRes.data));
+    check("Restore response confirms unarchived", restoreRes.data?.archived === false,
+      JSON.stringify(restoreRes.data));
+
+    const restoredCases = await api("GET", "/api/cases", null, refreshedBuyerToken);
+    check("GET /cases after restore 200", restoredCases.status === 200,
+      JSON.stringify(restoredCases.data));
+    check("Restored case returns to default case list",
+      Array.isArray(restoredCases.data) && restoredCases.data.some(c => c.id === caseId),
+      `case ids: ${(restoredCases.data ?? []).map(c => c.id).join(",")}`);
+  }
+
   // New offer can be submitted on relisted listing
   console.log("\n📋 Verify new offer can be submitted on relisted listing…");
   const newBuyer = await registerFreshBuyer("c");
