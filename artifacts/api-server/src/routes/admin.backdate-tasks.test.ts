@@ -33,39 +33,50 @@ vi.mock("../services/deadline-chaser", () => ({
   runGlobalEscalationChaser: vi.fn(),
 }));
 
-import adminRouter from "./admin";
-
-const app = express();
-app.use(express.json());
-app.use("/api", adminRouter);
-
 const originalNodeEnv = process.env.NODE_ENV;
 
 beforeEach(() => {
-  process.env.NODE_ENV = "test";
   mocks.execute.mockReset();
+  vi.resetModules();
 });
 
 afterEach(() => {
   process.env.NODE_ENV = originalNodeEnv;
 });
 
-describe("POST /api/admin/dev/backdate-tasks environment guard", () => {
-  it("returns 404 in production before executing a database update", async () => {
-    process.env.NODE_ENV = "production";
+async function loadApp(nodeEnv: string) {
+  process.env.NODE_ENV = nodeEnv;
+  const { default: adminRouter } = await import("./admin");
+  const app = express();
+  app.use(express.json());
+  app.use("/api", adminRouter);
+  return { app, adminRouter };
+}
+
+function registeredRoutePaths(router: unknown): string[] {
+  return ((router as { stack?: Array<{ route?: { path?: string } }> }).stack ?? [])
+    .map((layer) => layer.route?.path)
+    .filter((path): path is string => typeof path === "string");
+}
+
+describe("POST /api/admin/dev/backdate-tasks route registration", () => {
+  it("is not registered in production", async () => {
+    const { app, adminRouter } = await loadApp("production");
 
     await supertest(app)
       .post("/api/admin/dev/backdate-tasks")
       .send({ caseId: "case-123", daysOverdue: 5 })
-      .expect(404, { error: "Not found" });
+      .expect(404);
 
+    expect(registeredRoutePaths(adminRouter)).not.toContain("/admin/dev/backdate-tasks");
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
-  it("continues to backdate tasks outside production", async () => {
+  it.each(["development", "test"])("is registered and usable in %s", async (nodeEnv) => {
     mocks.execute
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [{ count: 2 }] });
+    const { app, adminRouter } = await loadApp(nodeEnv);
 
     await supertest(app)
       .post("/api/admin/dev/backdate-tasks")
@@ -76,6 +87,7 @@ describe("POST /api/admin/dev/backdate-tasks environment guard", () => {
         backdatedTaskCount: 2,
       });
 
+    expect(registeredRoutePaths(adminRouter)).toContain("/admin/dev/backdate-tasks");
     expect(mocks.execute).toHaveBeenCalledTimes(2);
   });
 });
