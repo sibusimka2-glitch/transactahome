@@ -3,9 +3,27 @@
  * Tests Path A (qualify → registration → closed) and Path B (all decline → lapse)
  */
 
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+
 const BASE = "http://localhost:8080";
 const SELLER_TOKEN = "dev-seller-session-token-thabo";
 const BUYER_TOKEN = "dev-buyer-session-token-michael";
+const DEFAULT_E2E_TIMEOUT_MS = 180000;
+const configuredTimeout = Number(process.env.E2E_TIMEOUT_MS ?? DEFAULT_E2E_TIMEOUT_MS);
+const E2E_TIMEOUT_MS = Number.isFinite(configuredTimeout) && configuredTimeout > 0
+  ? configuredTimeout
+  : DEFAULT_E2E_TIMEOUT_MS;
+const e2eSignal = AbortSignal.timeout(E2E_TIMEOUT_MS);
+const execFileAsync = promisify(execFile);
+let currentStep = "initializing E2E runner";
+
+const originalConsoleLog = console.log.bind(console);
+console.log = (...args) => {
+  const progressLine = args.find(arg => typeof arg === "string" && arg.includes("📋"));
+  if (progressLine) currentStep = progressLine.replace(/^[\s\S]*?📋\s*/, "").trim();
+  originalConsoleLog(...args);
+};
 
 let passed = 0;
 let failed = 0;
@@ -18,6 +36,7 @@ async function api(method, path, body, token) {
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
+    signal: e2eSignal,
   });
   const text = await res.text();
   let data;
@@ -548,12 +567,11 @@ async function runLog500Check() {
   console.log("API 500 Error Check");
   console.log("═══════════════════════════════════════");
   // Read log file written by RefreshAllLogs and grep for 500s
-  const { execSync } = await import("child_process");
   try {
-    const result = execSync(
+    const { stdout } = await execFileAsync("sh", ["-c",
       'find /tmp/logs -name "*api-server*" -newer /tmp/e2e-start-marker 2>/dev/null | xargs grep -l "\\"statusCode\\":5" 2>/dev/null | head -1',
-      { encoding: "utf8" }
-    ).trim();
+    ], { encoding: "utf8", signal: e2eSignal });
+    const result = stdout.trim();
     check("No 500 errors in API logs during run", result === "",
       result ? `Found 500s in ${result}` : "");
   } catch {
@@ -1631,77 +1649,114 @@ async function runPathJ() {
   console.log("\n✅ PATH J complete");
 }
 
-// Main
-console.log("🏠 TransactaHome E2E Demo Verification");
-console.log("========================================\n");
+async function runSuite() {
+  console.log("🏠 TransactaHome E2E Demo Verification");
+  console.log("========================================\n");
 
-// Create a marker file so we can grep only logs written during this run
-const { execSync } = await import("child_process");
-execSync("touch /tmp/e2e-start-marker");
+  currentStep = "creating the E2E log marker";
+  await execFileAsync("touch", ["/tmp/e2e-start-marker"], { signal: e2eSignal });
 
-// ─── Reseed database so each run starts from a known-clean state ──────────────
-console.log("🌱 Reseeding database for clean run…");
-try {
-  execSync("pnpm --filter @workspace/api-server run seed 2>&1", {
-    cwd: "/home/runner/workspace",
-    encoding: "utf8",
-    stdio: "pipe",
+  currentStep = "reseeding the database";
+  console.log("🌱 Reseeding database for clean run…");
+  try {
+    await execFileAsync("pnpm", ["--filter", "@workspace/api-server", "run", "seed"], {
+      cwd: "/home/runner/workspace",
+      encoding: "utf8",
+      signal: e2eSignal,
+    });
+    console.log("   ✅ Database reseeded successfully\n");
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    console.error("   ❌ Seed failed — aborting E2E run");
+    console.error(e.stdout ?? e.message);
+    return 1;
+  }
+
+  currentStep = "waiting for the API after reseeding";
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, 1000);
+    e2eSignal.addEventListener("abort", () => {
+      clearTimeout(timer);
+      reject(e2eSignal.reason);
+    }, { once: true });
   });
-  console.log("   ✅ Database reseeded successfully\n");
-} catch (e) {
-  console.error("   ❌ Seed failed — aborting E2E run");
-  console.error(e.stdout ?? e.message);
-  process.exit(1);
+
+  try {
+    for (const [name, runPath] of [
+      ["Path A", runPathA], ["Path B", runPathB], ["Path G", runPathG],
+      ["Path C", runPathC], ["Path D", runPathD], ["Path E", runPathE],
+      ["Path F", runPathF], ["Path H", runPathH], ["Path I", runPathI],
+      ["Path J", runPathJ],
+    ]) {
+      currentStep = name;
+      await runPath();
+    }
+  } catch (err) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    console.error("Unexpected top-level error:", err);
+    failed++;
+  }
+
+  console.log("\n═══════════════════════════════════════");
+  console.log("TypeScript Clean Check");
+  console.log("═══════════════════════════════════════");
+  currentStep = "rebuilding database types";
+  try {
+    await execFileAsync("npx", ["tsc", "--build", "lib/db"], {
+      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+    });
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    console.log("  ⚠️  lib/db rebuild warning:", e.stdout ?? e.message);
+  }
+  currentStep = "typechecking the API server";
+  try {
+    await execFileAsync("pnpm", ["--filter", "@workspace/api-server", "run", "typecheck"], {
+      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+    });
+    check("tsc --noEmit api-server", true);
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    check("tsc --noEmit api-server", false, e.stdout ?? e.message);
+  }
+  currentStep = "typechecking the web app";
+  try {
+    await execFileAsync("pnpm", ["--filter", "@workspace/transactahome", "run", "typecheck"], {
+      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+    });
+    check("tsc --noEmit transactahome", true);
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    check("tsc --noEmit transactahome", false, e.stdout ?? e.message);
+  }
+
+  currentStep = "checking API logs for 500 errors";
+  await runLog500Check();
+
+  console.log("\n════════════════════════════════════════");
+  console.log(`RESULTS: ${passed} passed, ${failed} failed`);
+  if (errors.length > 0) {
+    console.log("\nFailed checks:");
+    errors.forEach(e => console.log(`  ❌ ${e}`));
+  }
+  console.log("════════════════════════════════════════");
+  return failed > 0 ? 1 : 0;
 }
 
-// Brief pause to allow the API server to notice any schema changes applied by seed
-await new Promise(r => setTimeout(r, 1000));
+const timeout = new Promise((_, reject) => {
+  e2eSignal.addEventListener("abort", () => reject(e2eSignal.reason), { once: true });
+});
 
 try {
-  await runPathA();
-  await runPathB();
-  await runPathG();
-  await runPathC();
-  await runPathD();
-  await runPathE();
-  await runPathF();
-  await runPathH();
-  await runPathI();
-  await runPathJ();
+  process.exitCode = await Promise.race([runSuite(), timeout]);
 } catch (err) {
-  console.error("Unexpected top-level error:", err);
-  failed++;
+  if (e2eSignal.aborted) {
+    console.error("\n⏱️  E2E RUN TIMED OUT");
+    console.error(`   Limit: ${E2E_TIMEOUT_MS} ms (set via E2E_TIMEOUT_MS)`);
+    console.error(`   Last step: ${currentStep}`);
+    process.exitCode = 1;
+  } else {
+    console.error("Unexpected top-level error:", err);
+    process.exitCode = 1;
+  }
 }
-
-// TypeScript check — rebuild lib/db first so project-reference .d.ts files are fresh
-console.log("\n═══════════════════════════════════════");
-console.log("TypeScript Clean Check");
-console.log("═══════════════════════════════════════");
-try {
-  execSync("npx tsc --build lib/db 2>&1", { cwd: "/home/runner/workspace", encoding: "utf8" });
-} catch (e) {
-  console.log("  ⚠️  lib/db rebuild warning:", e.stdout ?? e.message);
-}
-try {
-  execSync("pnpm --filter @workspace/api-server run typecheck 2>&1", { cwd: "/home/runner/workspace", encoding: "utf8" });
-  check("tsc --noEmit api-server", true);
-} catch (e) {
-  check("tsc --noEmit api-server", false, e.stdout ?? e.message);
-}
-try {
-  execSync("pnpm --filter @workspace/transactahome run typecheck 2>&1", { cwd: "/home/runner/workspace", encoding: "utf8" });
-  check("tsc --noEmit transactahome", true);
-} catch (e) {
-  check("tsc --noEmit transactahome", false, e.stdout ?? e.message);
-}
-
-await runLog500Check();
-
-console.log("\n════════════════════════════════════════");
-console.log(`RESULTS: ${passed} passed, ${failed} failed`);
-if (errors.length > 0) {
-  console.log("\nFailed checks:");
-  errors.forEach(e => console.log(`  ❌ ${e}`));
-}
-console.log("════════════════════════════════════════");
-process.exit(failed > 0 ? 1 : 0);
