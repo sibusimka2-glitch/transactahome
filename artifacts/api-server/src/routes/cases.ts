@@ -32,6 +32,7 @@ import path from "path"
 ;
 
 import fs from "fs"
+import { filePathFor, isPrivateUploadOwnedBy } from "../lib/upload-storage"
 ;
 
 import 
@@ -59,8 +60,6 @@ import
 const router: IRouter = Router()
 ;
 
-const uploadDir = path.join(process.cwd(), "uploads")
-;
 const privateCaseDocumentDir = path.join(process.env.PRIVATE_OBJECT_DIR ?? process.cwd(), "case-documents");
 fs.mkdirSync(privateCaseDocumentDir, { recursive: true });
 const privateCaseDocumentUpload = multer({
@@ -993,7 +992,9 @@ router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: 
 
 
   // Check role-based visibility
-  if (doc.visibleToRoles && doc.visibleToRoles.length > 0 && !doc.visibleToRoles.includes(req.userRole!) && req.userRole !== "admin") 
+  const accessRole = party?.role ?? req.userRole!
+;
+  if (doc.visibleToRoles && doc.visibleToRoles.length > 0 && !doc.visibleToRoles.includes(accessRole) && req.userRole !== "admin")
 {
 
     res.status(403).json(
@@ -1015,25 +1016,37 @@ router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: 
   const privatePrefix = "case-documents/";
   const isPrivateCaseDocument = fileKey.startsWith(privatePrefix);
   const storedName = isPrivateCaseDocument ? fileKey.slice(privatePrefix.length) : fileKey;
-  const safeName = path.basename(storedName)
-;
 
-  if (safeName !== storedName || storedName.includes("..")) 
-{
- res.status(400).json(
-{
- error: "Invalid file key" 
-}
-)
+  let filePath: string
 ;
- return
+  try
+  {
+    if (isPrivateCaseDocument)
+    {
+      const safeName = path.basename(storedName)
 ;
- 
-}
-
-
-  const filePath = path.join(isPrivateCaseDocument ? privateCaseDocumentDir : uploadDir, safeName)
+      if (!safeName || safeName !== storedName || storedName.includes(".."))
+      {
+        throw new Error("Invalid file key")
 ;
+      }
+      filePath = path.join(privateCaseDocumentDir, safeName)
+;
+    }
+    else
+    {
+      filePath = filePathFor(fileKey)
+;
+    }
+;
+  }
+  catch
+  {
+    res.status(400).json({ error: "Invalid file key" })
+;
+    return
+;
+  }
 
   if (!fs.existsSync(filePath)) 
 {
@@ -1189,6 +1202,14 @@ router.post("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, re
 
   
 }
+
+  if (!isPrivateUploadOwnedBy(fileKey, req.userId!))
+  {
+    res.status(403).json({ error: "Uploaded file does not belong to this account" })
+;
+    return
+;
+  }
 
 
   const roles = visibleToRoles

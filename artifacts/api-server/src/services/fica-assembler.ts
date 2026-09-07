@@ -63,11 +63,13 @@ export async function assembleAndDeliverFicaPacks(caseId: string, triggeredBy: s
 
       try {
         await db.execute(sql`
-          INSERT INTO case_documents (id, case_id, label, document_type, storage_key, url, uploaded_by)
+          INSERT INTO case_documents (
+            id, case_id, label, document_type, storage_key, url, uploaded_by, visible_to_roles
+          )
           VALUES (gen_random_uuid()::text, ${caseId}, ${label},
             ${rec.tier === "2" ? "proof_of_funds" : "fica_pack"},
             ${fileKey}, ${`/api/cases/${caseId}/documents/fica-auto-${party.userId}-tier${rec.tier}`},
-            ${triggeredBy})
+            ${triggeredBy}, ARRAY['transfer_attorney', 'admin']::text[])
           ON CONFLICT DO NOTHING
         `);
         documentsAssembled++;

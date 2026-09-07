@@ -4,7 +4,11 @@ import path from "node:path";
 
 export const uploadDirectory = path.join(process.cwd(), "uploads");
 
-function filePathFor(key: string): string {
+export function isPrivateUploadOwnedBy(key: string, userId: string): boolean {
+  return key.startsWith(`private_${userId}_`);
+}
+
+export function filePathFor(key: string): string {
   const decodedKey = key.startsWith("enc_") ? key.slice(4) : key;
   const safeName = path.basename(decodedKey);
   if (!safeName || safeName !== decodedKey || decodedKey.includes("..")) {

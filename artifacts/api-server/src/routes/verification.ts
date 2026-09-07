@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db, usersTable, verificationRecordsTable } from "@workspace/db";
 import { eq, and, sql } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
+import { isPrivateUploadOwnedBy } from "../lib/upload-storage";
 
 const router: IRouter = Router();
 
@@ -52,6 +53,13 @@ router.post("/verification/submit-id", requireAuth, async (req: AuthRequest, res
     res.status(400).json({ error: "documentType, documentNumber, idFileKey and selfieFileKey are required" });
     return;
   }
+  if (
+    !isPrivateUploadOwnedBy(idFileKey, req.userId!) ||
+    !isPrivateUploadOwnedBy(selfieFileKey, req.userId!)
+  ) {
+    res.status(403).json({ error: "Uploaded files do not belong to this account" });
+    return;
+  }
 
   // Remove any existing pending Tier 1 record
   await db.delete(verificationRecordsTable).where(and(eq(verificationRecordsTable.userId, req.userId!), eq(verificationRecordsTable.tier, "1")));
@@ -97,6 +105,10 @@ router.post("/verification/submit-proof-of-funds", requireAuth, async (req: Auth
   const { documentType, fileKey } = req.body;
   if (!documentType || !fileKey) {
     res.status(400).json({ error: "documentType and fileKey required" });
+    return;
+  }
+  if (!isPrivateUploadOwnedBy(fileKey, req.userId!)) {
+    res.status(403).json({ error: "Uploaded file does not belong to this account" });
     return;
   }
 

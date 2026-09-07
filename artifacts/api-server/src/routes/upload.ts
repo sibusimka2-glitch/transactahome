@@ -3,14 +3,22 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
-import { db, mediaAssetsTable, listingsTable } from "@workspace/db";
-import { and, eq, sql } from "drizzle-orm";
+import {
+  caseDocumentsTable,
+  complianceItemsTable,
+  db,
+  mediaAssetsTable,
+  listingsTable,
+  verificationRecordsTable,
+} from "@workspace/db";
+import { and, eq, or, sql } from "drizzle-orm";
 import { visionService } from "../lib/vision-service";
+import { filePathFor, uploadDirectory } from "../lib/upload-storage";
 
 const router: IRouter = Router();
 
 // In-memory storage for dev; production would use object storage
-const uploadDir = path.join(process.cwd(), "uploads");
+const uploadDir = uploadDirectory;
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
@@ -33,18 +41,78 @@ export const upload = multer({
   },
 });
 
-// POST /upload — generic file upload; returns fileKey for use in compliance confirmations
-router.post("/upload", requireAuth, upload.single("file"), async (req: AuthRequest, res): Promise<void> => {
+const privateStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadDir),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname);
+    cb(null, `private_${(req as AuthRequest).userId}_${crypto.randomUUID()}${ext}`);
+  },
+});
+
+const privateUpload = multer({
+  storage: privateStorage,
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf", "video/mp4", "video/quicktime"];
+    if (allowed.includes(file.mimetype)) { cb(null, true); }
+    else { cb(new Error("File type not allowed")); }
+  },
+});
+
+// POST /upload — sensitive/general documents are private from the moment they land.
+router.post("/upload", requireAuth, privateUpload.single("file"), async (req: AuthRequest, res): Promise<void> => {
   if (!req.file) {
     res.status(400).json({ error: "No file provided" });
     return;
   }
 
   const fileKey = req.file.filename;
-  const fileUrl = `/api/files/${fileKey}`;
+  const fileUrl = `/api/private-files/${fileKey}`;
 
   req.log.info({ fileKey, size: req.file.size }, "File uploaded");
   res.json({ fileKey, url: fileUrl, originalName: req.file.originalname, size: req.file.size, mimeType: req.file.mimetype });
+});
+
+// GET /private-files/:fileKey — owner-bound staging download. Once attached to a
+// case, documents are downloaded through the case route and its role policy.
+router.get("/private-files/:fileKey", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const fileKey = Array.isArray(req.params.fileKey) ? req.params.fileKey[0] : req.params.fileKey;
+  const ownerPrefix = `private_${req.userId}_`;
+  if (!fileKey.startsWith(ownerPrefix) && req.userRole !== "admin") {
+    res.status(403).json({ error: "Access denied" });
+    return;
+  }
+
+  const encryptedKey = `enc_${fileKey}`;
+  const [attachedCaseDocument, attachedComplianceItem, attachedVerification] = await Promise.all([
+    db.select({ id: caseDocumentsTable.id }).from(caseDocumentsTable).where(
+      or(eq(caseDocumentsTable.storageKey, fileKey), eq(caseDocumentsTable.storageKey, encryptedKey)),
+    ).limit(1),
+    db.select({ id: complianceItemsTable.id }).from(complianceItemsTable)
+      .where(eq(complianceItemsTable.documentId, fileKey)).limit(1),
+    db.select({ id: verificationRecordsTable.id }).from(verificationRecordsTable).where(or(
+      eq(verificationRecordsTable.idFileKey, encryptedKey),
+      eq(verificationRecordsTable.selfieFileKey, encryptedKey),
+      eq(verificationRecordsTable.proofFileKey, encryptedKey),
+    )).limit(1),
+  ]);
+  if (attachedCaseDocument.length || attachedComplianceItem.length || attachedVerification.length) {
+    res.status(404).json({ error: "File not found" });
+    return;
+  }
+
+  let filePath: string;
+  try {
+    filePath = filePathFor(fileKey);
+  } catch {
+    res.status(400).json({ error: "Invalid file key" });
+    return;
+  }
+  if (!fs.existsSync(filePath)) {
+    res.status(404).json({ error: "File not found" });
+    return;
+  }
+  res.sendFile(filePath);
 });
 
 // POST /listings/:listingId/upload-photo — photo upload with VisionService analysis
@@ -103,6 +171,17 @@ router.get("/files/:fileKey", async (req, res): Promise<void> => {
   const safeName = path.basename(fileKey);
   if (safeName !== fileKey || fileKey.includes("..")) {
     res.status(400).json({ error: "Invalid file key" }); return;
+  }
+  // Public serving is allow-listed, rather than trying to enumerate every
+  // sensitive table. This quarantines all legacy generic uploads by default.
+  const [publicAsset] = await db
+    .select({ id: mediaAssetsTable.id })
+    .from(mediaAssetsTable)
+    .where(eq(mediaAssetsTable.storageKey, fileKey))
+    .limit(1);
+  if (!publicAsset) {
+    res.status(404).json({ error: "File not found" });
+    return;
   }
   const filePath = path.join(uploadDir, safeName);
   if (!fs.existsSync(filePath)) {

@@ -1,10 +1,38 @@
 import { Router, type IRouter } from "express";
-import { db, listingsTable, complianceItemsTable } from "@workspace/db";
+import {
+  casePartiesTable,
+  casesTable,
+  db,
+  listingsTable,
+  complianceItemsTable,
+} from "@workspace/db";
 import { eq, and } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { visionService } from "../lib/vision-service";
+import fs from "node:fs";
+import { filePathFor, isPrivateUploadOwnedBy } from "../lib/upload-storage";
 
 const router: IRouter = Router();
+
+async function canAccessListingCompliance(
+  listingId: string,
+  sellerId: string,
+  req: AuthRequest,
+): Promise<boolean> {
+  if (sellerId === req.userId || req.userRole === "admin") return true;
+  const [assignment] = await db
+    .select({ id: casePartiesTable.id })
+    .from(casePartiesTable)
+    .innerJoin(casesTable, eq(casesTable.id, casePartiesTable.caseId))
+    .where(and(
+      eq(casesTable.listingId, listingId),
+      eq(casePartiesTable.userId, req.userId!),
+      eq(casePartiesTable.role, "transfer_attorney"),
+      eq(casePartiesTable.status, "active"),
+    ))
+    .limit(1);
+  return Boolean(assignment);
+}
 
 function formatItem(item: typeof complianceItemsTable.$inferSelect) {
   return {
@@ -20,7 +48,9 @@ function formatItem(item: typeof complianceItemsTable.$inferSelect) {
     typicalCost: item.typicalCost ?? "",
     typicalTurnaround: item.typicalTurnaround ?? "",
     documentId: item.documentId ?? null,
-    documentUrl: item.documentUrl ?? null,
+    documentUrl: item.documentId
+      ? `/api/listings/${item.listingId}/compliance/${item.key}/download`
+      : null,
     visionTriageResult: item.visionTriageResult ?? null,
     visionTriageMessage: item.visionTriageMessage ?? null,
     updatedAt: item.updatedAt?.toISOString() ?? null,
@@ -54,7 +84,7 @@ router.get("/listings/:listingId/compliance", requireAuth, async (req: AuthReque
   const listingId = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
   const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, listingId));
   if (!listing) { res.status(404).json({ error: "Not found" }); return; }
-  if (listing.sellerId !== req.userId && req.userRole !== "admin" && req.userRole !== "transfer_attorney") {
+  if (!await canAccessListingCompliance(listingId, listing.sellerId, req)) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
 
@@ -72,7 +102,7 @@ router.patch("/listings/:listingId/compliance/:itemKey", requireAuth, async (req
   const itemKey = Array.isArray(req.params.itemKey) ? req.params.itemKey[0] : req.params.itemKey;
   const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, listingId));
   if (!listing) { res.status(404).json({ error: "Not found" }); return; }
-  if (listing.sellerId !== req.userId && req.userRole !== "admin" && req.userRole !== "transfer_attorney") {
+  if (!await canAccessListingCompliance(listingId, listing.sellerId, req)) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
 
@@ -105,6 +135,10 @@ router.post("/listings/:listingId/compliance/:itemKey/upload", requireAuth, asyn
 
   const { uploadedFileKey } = req.body;
   if (!uploadedFileKey) { res.status(400).json({ error: "uploadedFileKey required" }); return; }
+  if (!isPrivateUploadOwnedBy(uploadedFileKey, req.userId!)) {
+    res.status(403).json({ error: "Uploaded file does not belong to this account" });
+    return;
+  }
 
   // VisionService — triage the document via the active provider
   const visionResult = await visionService.triageComplianceDocument(itemKey, uploadedFileKey);
@@ -112,7 +146,7 @@ router.post("/listings/:listingId/compliance/:itemKey/upload", requireAuth, asyn
   const [updated] = await db.update(complianceItemsTable)
     .set({
       status: visionResult.passed ? "triage_passed" : "triage_flagged",
-      documentUrl: `/api/files/${uploadedFileKey}`,
+      documentUrl: `/api/listings/${listingId}/compliance/${itemKey}/download`,
       documentId: uploadedFileKey,
       visionTriageResult: visionResult.passed ? "pass" : "flag",
       visionTriageMessage: visionResult.message,
@@ -129,12 +163,40 @@ router.post("/listings/:listingId/compliance/:itemKey/upload", requireAuth, asyn
   res.json(formatItem(updated));
 });
 
+// GET /listings/:listingId/compliance/:itemKey/download
+router.get("/listings/:listingId/compliance/:itemKey/download", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listingId = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
+  const itemKey = Array.isArray(req.params.itemKey) ? req.params.itemKey[0] : req.params.itemKey;
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, listingId));
+  if (!listing) { res.status(404).json({ error: "Not found" }); return; }
+  if (!await canAccessListingCompliance(listingId, listing.sellerId, req)) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+  const [item] = await db.select({
+    documentId: complianceItemsTable.documentId,
+  }).from(complianceItemsTable).where(
+    and(eq(complianceItemsTable.listingId, listingId), eq(complianceItemsTable.key, itemKey)),
+  );
+  if (!item?.documentId) { res.status(404).json({ error: "Document not found" }); return; }
+
+  let filePath: string;
+  try {
+    filePath = filePathFor(item.documentId);
+  } catch {
+    res.status(400).json({ error: "Invalid file key" });
+    return;
+  }
+  if (!fs.existsSync(filePath)) { res.status(404).json({ error: "File not found" }); return; }
+  res.sendFile(filePath);
+});
+
 // GET /listings/:listingId/compliance/score
 router.get("/listings/:listingId/compliance/score", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const listingId = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
   const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, listingId));
   if (!listing) { res.status(404).json({ error: "Not found" }); return; }
-  if (listing.sellerId !== req.userId && req.userRole !== "admin" && req.userRole !== "transfer_attorney") {
+  if (!await canAccessListingCompliance(listingId, listing.sellerId, req)) {
     res.status(403).json({ error: "Forbidden" }); return;
   }
   const items = await db.select().from(complianceItemsTable).where(eq(complianceItemsTable.listingId, listingId));
