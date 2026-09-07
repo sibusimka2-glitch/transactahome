@@ -28,6 +28,7 @@ import {
 } from "lucide-react"
 import BondMarketplace from "./BondMarketplace"
 import { cn } from "@/lib/utils"
+import { revealAndScrollToTask } from "./task-navigation"
 
 // ─── Stage definitions ────────────────────────────────────────────────────────
 
@@ -578,13 +579,7 @@ function TasksTab({ caseId, myRole, cancelled = false }: { caseId: string; myRol
   const [showAll, setShowAll] = useState(false)
 
   function goToBlockingTask(taskId: string) {
-    setShowAll(true)
-    window.history.replaceState(null, "", `#task-${taskId}`)
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        document.getElementById(`task-${taskId}`)?.scrollIntoView({ behavior: "smooth", block: "center" })
-      })
-    })
+    revealAndScrollToTask(taskId, () => setShowAll(true))
   }
 
   async function complete(taskId: string) {
