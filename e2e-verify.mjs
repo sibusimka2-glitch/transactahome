@@ -2546,6 +2546,42 @@ async function runPathN() {
     (afterRetargetRace.data?.rooms ?? []).every(room =>
       room.hotspots.every(hotspot => hotspot.targetRoomId !== retargetDestination.data?.id)),
     JSON.stringify(afterRetargetRace.data));
+
+  console.log("\n📋 Race two first-room additions on an empty tour (N)…");
+  const roomsBeforeFirstRoomRace = afterRetargetRace.data?.rooms ?? [];
+  const emptyTourResults = [];
+  for (const room of roomsBeforeFirstRoomRace) {
+    emptyTourResults.push(await api("DELETE", `${tourPath}/rooms/${room.id}`, null, SELLER_TOKEN));
+  }
+  check("Existing rooms can be removed to create an empty tour (N)",
+    emptyTourResults.length > 0 && emptyTourResults.every(result => result.status === 200),
+    JSON.stringify(emptyTourResults.map(result => ({ status: result.status, data: result.data }))));
+
+  const [firstRoomAddition, secondRoomAddition] = await Promise.all([
+    api("POST", `${tourPath}/rooms`, {
+      name: "Concurrent entrance one",
+      panoramaAssetId: first.panoramaAssetId,
+      sortOrder: 0,
+    }, SELLER_TOKEN),
+    api("POST", `${tourPath}/rooms`, {
+      name: "Concurrent entrance two",
+      panoramaAssetId: second.panoramaAssetId,
+      sortOrder: 1,
+    }, SELLER_TOKEN),
+  ]);
+  check("Both simultaneous first-room additions are retained (N)",
+    firstRoomAddition.status === 201 && secondRoomAddition.status === 201,
+    `first: ${firstRoomAddition.status} ${JSON.stringify(firstRoomAddition.data)}; second: ${secondRoomAddition.status} ${JSON.stringify(secondRoomAddition.data)}`);
+
+  const afterFirstRoomRace = await api("GET", tourPath, null, SELLER_TOKEN);
+  const roomsAfterFirstRoomRace = afterFirstRoomRace.data?.rooms ?? [];
+  const startRoomsAfterFirstRoomRace = roomsAfterFirstRoomRace.filter(room => room.isStart);
+  check("Simultaneous first-room additions choose exactly one tour entrance (N)",
+    roomsAfterFirstRoomRace.length === 2 && startRoomsAfterFirstRoomRace.length === 1,
+    JSON.stringify(afterFirstRoomRace.data));
+  check("Tour payload returns the chosen entrance as startRoomId (N)",
+    startRoomsAfterFirstRoomRace[0]?.id === afterFirstRoomRace.data?.startRoomId,
+    JSON.stringify(afterFirstRoomRace.data));
 }
 
 async function runSuite() {
