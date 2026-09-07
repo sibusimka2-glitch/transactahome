@@ -45,12 +45,19 @@ async function login(email, password = "Password1!") {
  * Polls fn() every intervalMs until it returns truthy or timeoutMs elapses.
  * Returns true if fn() succeeded within the timeout, false otherwise.
  */
-async function pollUntil(fn, timeoutMs = 10000, intervalMs = 500) {
-  const deadline = Date.now() + timeoutMs;
+async function pollUntil(fn, timeoutMs = 10000, intervalMs = 500, label = "poll") {
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
   while (Date.now() < deadline) {
-    if (await fn()) return true;
+    if (await fn()) {
+      const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1).replace(/\.0$/, "");
+      console.log(`   ⏱ ${label} resolved in ${elapsedSeconds} s`);
+      return true;
+    }
     await new Promise(r => setTimeout(r, intervalMs));
   }
+  const elapsedSeconds = ((Date.now() - startedAt) / 1000).toFixed(1).replace(/\.0$/, "");
+  console.log(`   ⚠️ ${label} timed out after ${elapsedSeconds} s`);
   return false;
 }
 
@@ -83,7 +90,7 @@ async function registerFreshBuyer(suffix = "") {
     const me = await api("GET", "/api/users/me", null, token);
     const tier = me.data?.verificationTier;
     return tier != null && tier !== "unverified" && tier !== 0;
-  }, 30000, 500);
+  }, 30000, 500, "identity verification");
   if (!verified) console.log("   ⚠️  Verification tier not updated within 30 s — proceeding anyway");
   return { token, userId: res.data.user?.id, email };
 }
@@ -220,7 +227,7 @@ async function runPathA() {
     const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
     const total = s.data?.totalLenders ?? 0;
     return total > 0 && (s.data?.offers?.length ?? 0) >= total;
-  }, 10000, 500);
+  }, 10000, 500, "lender fan-out");
 
   // Step 14: Check lender offers
   console.log("\n📋 Step 14: Check lender offer marketplace…");
@@ -265,7 +272,7 @@ async function runPathA() {
   await pollUntil(async () => {
     const s = await api("GET", `/api/cases/${caseId}/clearances`, null, SELLER_TOKEN);
     return (s.data?.length ?? 0) > 0;
-  }, 10000, 500);
+  }, 10000, 500, "municipality clearance creation");
   const clearRes = await api("GET", `/api/cases/${caseId}/clearances`, null, SELLER_TOKEN);
   check("GET /clearances 200", clearRes.status === 200, JSON.stringify(clearRes.data));
   check("Municipality clearance auto-created", (clearRes.data?.length ?? 0) > 0);
@@ -474,7 +481,7 @@ async function runPathB() {
     const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
     const total = s.data?.totalLenders ?? 0;
     return total > 0 && (s.data?.offers?.length ?? 0) >= total;
-  }, 10000, 500);
+  }, 10000, 500, "all-decline lender fan-out (Path B)");
 
   const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
   check("GET /bond (B) 200", bondStatus.status === 200);
@@ -807,7 +814,7 @@ async function runPathE() {
     const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
     const total = s.data?.totalLenders ?? 0;
     return total > 0 && (s.data?.offers?.length ?? 0) >= total;
-  }, 10000, 500);
+  }, 10000, 500, "lender fan-out (Path E)");
 
   const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
   const recommendedId = bondStatus.data?.recommendedId;
@@ -959,7 +966,7 @@ async function runPathF() {
     const received = s.data?.offers?.length ?? 0;
     const appStatus = s.data?.application?.status;
     return total > 0 && received >= total && appStatus === "declined";
-  }, 15000, 500);
+  }, 15000, 500, "all-decline application (Path F)");
   check("All lenders declined and application status = 'declined' (F)", allDeclined,
     "Timed out waiting for declined status");
 
@@ -1006,7 +1013,7 @@ async function runPathF() {
     const total = s.data?.totalLenders ?? 0;
     // After resubmit the GET /bond endpoint returns the latest application's offers
     return total > 0 && (s.data?.offers?.length ?? 0) >= total;
-  }, 15000, 500);
+  }, 15000, 500, "second-round lender fan-out (Path F)");
 
   // Verify new application's offers are visible and at least one approved
   const bondStatus2 = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
@@ -1086,7 +1093,7 @@ async function runPathG() {
     const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
     const total = s.data?.totalLenders ?? 0;
     return total > 0 && (s.data?.offers?.length ?? 0) >= total;
-  }, 10000, 500);
+  }, 10000, 500, "all-decline lender fan-out (Path G)");
 
   // Lapse the case
   const lapseRes = await api("POST", `/api/cases/${caseId}/lapse`, {
@@ -1203,7 +1210,7 @@ async function runPathH() {
     const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
     const total = s.data?.totalLenders ?? 0;
     return total > 0 && (s.data?.offers?.length ?? 0) >= total;
-  }, 10000, 500);
+  }, 10000, 500, "lender fan-out (Path H)");
 
   const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
   const recommendedId = bondStatus.data?.recommendedId;
