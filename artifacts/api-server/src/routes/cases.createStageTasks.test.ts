@@ -41,6 +41,15 @@ beforeAll(async () => {
   await db.execute(sql`
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS assigned_user_id TEXT
   `);
+  await db.execute(sql`
+    ALTER TABLE notifications
+    ADD COLUMN IF NOT EXISTS task_id TEXT REFERENCES case_tasks(id) ON DELETE CASCADE
+  `);
+  await db.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS notifications_task_assignment_unique
+    ON notifications (user_id, case_id, task_id)
+    WHERE type = 'task_assigned' AND task_id IS NOT NULL
+  `);
 
   // Remove duplicate non-cancelled rows, keeping only the one with the
   // smallest ctid (i.e. the physically oldest row).
@@ -522,7 +531,7 @@ describe("createStageTasks", () => {
     expect(replacementNotifications[0].title).toContain("Review escalated bond application");
   });
 
-  it("rolls back a professional replacement when its task notification fails", async () => {
+  it("does not duplicate a task notification when the same professional is re-invited concurrently", async () => {
     const stamp = `${Date.now()}-${Math.random()}`;
 
     const adminId = trackUser(await seedUser({ email: `admin-swap-${stamp}@test.invalid`, role: "admin" }));
@@ -542,8 +551,10 @@ describe("createStageTasks", () => {
       status: "pending",
     });
 
-    await assignPendingTasksToParty(caseId, "bond_attorney", attorneyId);
-    await assignPendingTasksToParty(caseId, "bond_attorney", attorneyId);
+    await Promise.all([
+      assignPendingTasksToParty(caseId, "bond_attorney", attorneyId),
+      assignPendingTasksToParty(caseId, "bond_attorney", attorneyId),
+    ]);
 
     const notifications = await db.select().from(notificationsTable).where(and(
       eq(notificationsTable.userId, attorneyId),
@@ -553,6 +564,7 @@ describe("createStageTasks", () => {
     ));
 
     expect(notifications).toHaveLength(1);
+    expect(notifications[0].taskId).toBeTruthy();
   });
 
   /**

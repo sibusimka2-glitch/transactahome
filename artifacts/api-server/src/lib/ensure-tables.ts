@@ -154,6 +154,15 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
   await executor.execute(sql`
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS assigned_user_id TEXT
   `);
+  await executor.execute(sql`
+    ALTER TABLE notifications
+    ADD COLUMN IF NOT EXISTS task_id TEXT REFERENCES case_tasks(id) ON DELETE CASCADE
+  `);
+  await executor.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS notifications_task_assignment_unique
+    ON notifications (user_id, case_id, task_id)
+    WHERE type = 'task_assigned' AND task_id IS NOT NULL
+  `);
 
   await executor.execute(sql`
     ALTER TABLE bond_applications

@@ -212,10 +212,11 @@ async function assignPendingTasksToPartyWithDb(assignmentDb: TaskAssignmentDb, c
       title,
       message: task.description ?? "You have a task assigned to you on this case.",
       caseId,
+      taskId: task.id,
       actionUrl: `/cases/${caseId}`,
     
 }
-)
+).onConflictDoNothing()
 ;
 
     notifiedTitles.add(title)
@@ -2086,8 +2087,9 @@ export async function createStageTasks(caseId: string, nextStage: string)
         title: `Action required: ${task.title}`,
         message: template?.description ?? `You have a new task assigned to you on this case.`,
         caseId,
+        taskId: task.id,
         actionUrl: `/cases/${caseId}`,
-      });
+      }).onConflictDoNothing();
     }
   }
 
