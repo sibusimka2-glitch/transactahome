@@ -671,6 +671,21 @@ const STAGE_PERMITTED_ROLES: Record<string, string[]> = {
   registration:          ["seller", "transfer_attorney", "admin"],
 };
 
+export async function advanceCaseStage(
+  caseId: string,
+  currentStage: string,
+  nextStage: string,
+) {
+  const [advancedCase] = await db.update(casesTable)
+    .set({ stage: nextStage as any })
+    .where(and(
+      eq(casesTable.id, caseId),
+      eq(casesTable.stage, currentStage as any),
+    ))
+    .returning({ id: casesTable.id });
+  return Boolean(advancedCase);
+}
+
 // Regression map: only lodgement can be regressed (Deeds Office rejection returns to compliance)
 const STAGE_REGRESSION: Record<string, string> = {
   lodgement: "compliance_clearances",
@@ -870,7 +885,18 @@ router.post("/cases/:caseId/progress-stage", requireAuth, async (req: AuthReques
     return;
   }
 
-  await db.update(casesTable).set({ stage: nextStage as any }).where(eq(casesTable.id, caseId));
+  const stageAdvanced = await advanceCaseStage(caseId, currentStage, nextStage);
+  if (!stageAdvanced) {
+    const [latestCase] = await db.select({ stage: casesTable.stage })
+      .from(casesTable)
+      .where(eq(casesTable.id, caseId));
+    res.status(409).json({
+      error: "The case stage changed while this request was being processed. Refresh and try again.",
+      previousStage: currentStage,
+      currentStage: latestCase?.stage ?? currentStage,
+    });
+    return;
+  }
 
   // ─── Stage-specific side effects ─────────────────────────────────────────────
 
