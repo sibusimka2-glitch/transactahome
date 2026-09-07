@@ -579,12 +579,24 @@ async function runPathB() {
     `declined: ${declinedOffers.length}/${bondStatus.data?.totalLenders}`);
   check("No approved offers (B)", (bondStatus.data?.offers ?? []).filter(o => o.status === "approved_in_principle").length === 0);
 
-  // Let OTP lapse
-  console.log("\n📋 Let OTP lapse…");
-  const lapseRes = await api("POST", `/api/cases/${caseId}/lapse`, {
-    reason: "All lenders declined — buyer elects to let OTP lapse",
-  }, buyer.token);
+  // Race lapse against a new offer. Both operations lock the listing row, so
+  // the offer is either rejected before relisting or serialized after lapse.
+  console.log("\n📋 Race OTP lapse against a new offer…");
+  const racingBuyer = await registerFreshBuyer("race");
+  const racingOfferBody = {
+    offerPrice: listing.askingPrice,
+    depositAmount: Math.round(listing.askingPrice * 0.1),
+    financeType: "cash", occupationDate: "2026-11-01", has72HourClause: false,
+  };
+  const [lapseRes, racingOfferRes] = await Promise.all([
+    api("POST", `/api/cases/${caseId}/lapse`, {
+      reason: "All lenders declined — buyer elects to let OTP lapse",
+    }, buyer.token),
+    api("POST", `/api/listings/${listingId}/offers`, racingOfferBody, racingBuyer.token),
+  ]);
   check("POST /lapse 200", lapseRes.status === 200, JSON.stringify(lapseRes.data));
+  check("Concurrent offer is rejected or serialized", [201, 409].includes(racingOfferRes.status),
+    `got ${racingOfferRes.status}: ${JSON.stringify(racingOfferRes.data)}`);
   // Backend sets status = 'cancelled' for lapsed cases (OTP cancelled)
   const lapseStatus = lapseRes.data?.status;
   check("Case OTP cancelled (lapsed)", lapseStatus === "cancelled" || lapseStatus === "lapsed",
@@ -592,13 +604,14 @@ async function runPathB() {
 
   // Verify listing returns to 'live'
   const listingAfter = await api("GET", `/api/listings/${listingId}`, null, buyer.token);
-  check("Listing back to live after lapse", listingAfter.data?.status === "live",
+  const expectedListingStatus = racingOfferRes.status === 201 ? "under_offer" : "live";
+  check("Listing has a consistent status after lapse race", listingAfter.data?.status === expectedListingStatus,
     `got ${listingAfter.data?.status}`);
 
   // Verify listing appears in search results
   const searchRes = await api("GET", `/api/listings?limit=20&status=live`, null, buyer.token);
   const reappearsInSearch = searchRes.data?.listings?.some(l => l.id === listingId);
-  check("Lapsed listing reappears in search", reappearsInSearch);
+  check("Lapsed listing search state matches race outcome", reappearsInSearch === (racingOfferRes.status === 409));
 
   // Verify audit event for lapse
   const timeline = await api("GET", `/api/cases/${caseId}/timeline`, null, buyer.token);
@@ -660,10 +673,10 @@ async function runPathB() {
       `case ids: ${(restoredCases.data ?? []).map(c => c.id).join(",")}`);
   }
 
-  // New offer can be submitted on relisted listing
-  console.log("\n📋 Verify new offer can be submitted on relisted listing…");
-  const newBuyer = await registerFreshBuyer("c");
-  if (newBuyer.token) {
+  // If the racing offer was rejected, verify a post-lapse offer succeeds.
+  if (racingOfferRes.status === 409) {
+    console.log("\n📋 Verify new offer can be submitted on relisted listing…");
+    const newBuyer = await registerFreshBuyer("c");
     const newOfferRes = await api("POST", `/api/listings/${listingId}/offers`, {
       offerPrice: listing.askingPrice,
       depositAmount: Math.round(listing.askingPrice * 0.1),

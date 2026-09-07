@@ -1021,46 +1021,57 @@ router.post("/cases/:caseId/lapse", requireAuth, async (req: AuthRequest, res): 
     return;
   }
 
-  // Mark case as cancelled
-  await db.execute(sql`
-    UPDATE cases SET status = 'cancelled', health_status = 'stalled', updated_at = NOW()
-    WHERE id = ${caseId} AND status = 'active'
-  `);
+  const lapseResult = await db.transaction(async tx => {
+    // Lock the listing first, matching offer creation's lock order.
+    await tx.execute(sql`SELECT id FROM listings WHERE id = ${txCase.listingId} FOR UPDATE`);
+    await tx.execute(sql`SELECT id FROM cases WHERE id = ${caseId} FOR UPDATE`);
+    const [lockedCase] = await tx.select().from(casesTable).where(eq(casesTable.id, caseId));
+    if (!lockedCase) return { error: "not_found" as const };
+    if (lockedCase.status === "cancelled") return { alreadyCancelled: true as const };
+    if (lockedCase.status !== "active") return { error: "not_active" as const, status: lockedCase.status };
+    if (!LAPSE_ELIGIBLE_STAGES.has(lockedCase.stage)) {
+      return { error: "ineligible_stage" as const, stage: lockedCase.stage };
+    }
 
-  // Reset listing to live
-  await db.update(listingsTable).set({ status: "live" as any }).where(eq(listingsTable.id, txCase.listingId));
-
-  // Create deposit refund task
-  const refundTaskId = crypto.randomUUID();
-  await db.execute(sql`
-    INSERT INTO case_tasks (id, case_id, title, assigned_role, lane, description, status, depends_on, target_days)
-    VALUES (${refundTaskId}, ${caseId}, 'Process deposit refund to buyer',
-      'seller', 'seller',
-      'The OTP has lapsed due to suspensive condition failure. Arrange refund of buyer deposit held in trust.',
-      'pending', '{}', 7)
-  `);
-
-  // Write audit event
-  await db.insert(auditEventsTable).values({
-    caseId, eventType: "case_lapsed",
-    description: "Case lapsed: suspensive condition not met. OTP cancelled. Listing returned to live market.",
-    milestone: true, stage: txCase.stage, createdBy: req.userId!,
+    await tx.update(casesTable).set({
+      status: "cancelled", healthStatus: "stalled", updatedAt: new Date(),
+    }).where(eq(casesTable.id, caseId));
+    await tx.update(listingsTable).set({ status: "live" as any }).where(eq(listingsTable.id, lockedCase.listingId));
+    await tx.insert(caseTasksTable).values({
+      id: crypto.randomUUID(), caseId, title: "Process deposit refund to buyer",
+      assignedRole: "seller", lane: "seller",
+      description: "The OTP has lapsed due to suspensive condition failure. Arrange refund of buyer deposit held in trust.",
+      status: "pending", dependsOn: [], targetDays: 7,
+    });
+    await tx.insert(auditEventsTable).values({
+      caseId, eventType: "case_lapsed",
+      description: "Case lapsed: suspensive condition not met. OTP cancelled. Listing returned to live market.",
+      milestone: true, stage: lockedCase.stage, createdBy: req.userId!,
+    });
+    const parties = await tx.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
+    const toNotify = parties.filter(p => p.userId);
+    if (toNotify.length > 0) {
+      await tx.insert(notificationsTable).values(toNotify.map(p => ({
+        userId: p.userId!, type: "milestone" as const, title: "Transaction lapsed",
+        message: "The Offer to Purchase has lapsed. The suspensive condition was not met. The deposit will be refunded and the listing returns to the live market.",
+        caseId, actionUrl: `/cases/${caseId}`,
+      })));
+    }
+    return { alreadyCancelled: false as const };
   });
 
-  // Notify all parties
-  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
-  const toNotify = parties.filter(p => p.userId);
-  if (toNotify.length > 0) {
-    await db.insert(notificationsTable).values(
-      toNotify.map(p => ({
-        userId: p.userId!,
-        type: "milestone" as const,
-        title: "Transaction lapsed",
-        message: "The Offer to Purchase has lapsed. The suspensive condition was not met. The deposit will be refunded and the listing returns to the live market.",
-        caseId,
-        actionUrl: `/cases/${caseId}`,
-      }))
-    );
+  if ("error" in lapseResult) {
+    if (lapseResult.error === "not_found") res.status(404).json({ error: "Case not found" });
+    else if (lapseResult.error === "not_active") res.status(409).json({ error: `Case cannot be lapsed because its status is '${lapseResult.status}'.`, allowedStatuses: ["active"] });
+    else res.status(409).json({
+      error: `Case cannot be lapsed at stage '${lapseResult.stage}'. Lapse is only permitted during the suspensive condition window (signed, suspensive_conditions, bond_application).`,
+      eligibleStages: [...LAPSE_ELIGIBLE_STAGES], currentStage: lapseResult.stage,
+    });
+    return;
+  }
+  if (lapseResult.alreadyCancelled) {
+    res.json({ caseId, status: "cancelled", message: "Case was already lapsed.", alreadyCancelled: true });
+    return;
   }
 
   res.json({
