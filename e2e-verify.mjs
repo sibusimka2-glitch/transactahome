@@ -285,6 +285,76 @@ async function runPathA() {
   check("Progress→compliance_clearances 200", prog4.status === 200, JSON.stringify(prog4.data));
   check("Stage = compliance_clearances", prog4.data?.stage === "compliance_clearances", `got ${prog4.data?.stage}`);
 
+  // Multi-prerequisite dependency check: the submission task must remain blocked
+  // until all three certificate tasks are completed.
+  console.log("\n📋 Step 17a: Verify all clearance prerequisites are required…");
+  const clearanceTasksRes = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  check("GET clearance tasks 200", clearanceTasksRes.status === 200, JSON.stringify(clearanceTasksRes.data));
+  const clearanceTasks = clearanceTasksRes.data ?? [];
+  const applyRatesTask = clearanceTasks.find(t => t.title === "Apply for rates clearance figures");
+  const payRatesTask = clearanceTasks.find(t => t.title === "Pay outstanding rates and obtain clearance certificate");
+  const electricalTask = clearanceTasks.find(t => t.title === "Obtain electrical compliance certificate");
+  const plumbingTask = clearanceTasks.find(t => t.title === "Obtain plumbing / beetle clearance");
+  const submitCertificatesTask = clearanceTasks.find(t => t.title === "Submit all certificates to transfer attorney");
+
+  check("All multi-prerequisite clearance tasks found",
+    !!applyRatesTask && !!payRatesTask && !!electricalTask && !!plumbingTask && !!submitCertificatesTask,
+    `tasks: ${clearanceTasks.map(t => t.title).join(" | ")}`);
+  if (!applyRatesTask || !payRatesTask || !electricalTask || !plumbingTask || !submitCertificatesTask) return null;
+
+  check("Certificate submission starts blocked", submitCertificatesTask.isBlocked === true,
+    `isBlocked=${submitCertificatesTask.isBlocked}`);
+  check("Certificate submission has all three dependencies",
+    submitCertificatesTask.dependsOn?.length === 3
+      && [payRatesTask.id, electricalTask.id, plumbingTask.id].every(id => submitCertificatesTask.dependsOn.includes(id)),
+    `dependsOn=${JSON.stringify(submitCertificatesTask.dependsOn)}`);
+
+  const completeElectrical = await api("PATCH", `/api/cases/${caseId}/tasks/${electricalTask.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Complete one of three certificate prerequisites", completeElectrical.status === 200,
+    JSON.stringify(completeElectrical.data));
+
+  const afterOneRes = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  const submitAfterOne = (afterOneRes.data ?? []).find(t => t.id === submitCertificatesTask.id);
+  check("Certificate submission remains blocked after only one prerequisite",
+    afterOneRes.status === 200 && submitAfterOne?.isBlocked === true,
+    `status=${afterOneRes.status}, isBlocked=${submitAfterOne?.isBlocked}`);
+  const earlySubmit = await api("PATCH", `/api/cases/${caseId}/tasks/${submitCertificatesTask.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Cannot complete certificate submission after only one prerequisite", earlySubmit.status === 409,
+    `got ${earlySubmit.status}: ${JSON.stringify(earlySubmit.data)}`);
+
+  const completeApplyRates = await api("PATCH", `/api/cases/${caseId}/tasks/${applyRatesTask.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Complete rates application prerequisite", completeApplyRates.status === 200,
+    JSON.stringify(completeApplyRates.data));
+  const completePayRates = await api("PATCH", `/api/cases/${caseId}/tasks/${payRatesTask.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Complete rates certificate prerequisite", completePayRates.status === 200,
+    JSON.stringify(completePayRates.data));
+  const completePlumbing = await api("PATCH", `/api/cases/${caseId}/tasks/${plumbingTask.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Complete plumbing/beetle prerequisite", completePlumbing.status === 200,
+    JSON.stringify(completePlumbing.data));
+
+  const afterAllRes = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  const submitAfterAll = (afterAllRes.data ?? []).find(t => t.id === submitCertificatesTask.id);
+  check("Certificate submission unblocks after all three prerequisites",
+    afterAllRes.status === 200 && submitAfterAll?.isBlocked === false,
+    `status=${afterAllRes.status}, isBlocked=${submitAfterAll?.isBlocked}`);
+  const completeSubmission = await api("PATCH", `/api/cases/${caseId}/tasks/${submitCertificatesTask.id}`, {
+    status: "completed",
+  }, SELLER_TOKEN);
+  check("Complete certificate submission after all prerequisites", completeSubmission.status === 200,
+    `got ${completeSubmission.status}: ${JSON.stringify(completeSubmission.data)}`);
+  check("Certificate submission status=completed", completeSubmission.data?.status === "completed",
+    `got ${completeSubmission.data?.status}`);
+
   // Step 18: Check clearances auto-fired
   console.log("\n📋 Step 18: Verify municipality clearance request…");
   // Poll until the async clearance insert is visible (up to 10 s)
