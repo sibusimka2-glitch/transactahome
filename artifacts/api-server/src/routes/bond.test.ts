@@ -3,11 +3,13 @@ import express from "express";
 import supertest from "supertest";
 import { eq, inArray } from "drizzle-orm";
 import {
+  auditEventsTable,
   bondApplicationsTable,
   casePartiesTable,
   casesTable,
   db,
   lenderOffersTable,
+  notificationsTable,
   listingsTable,
   offersTable,
   sessionsTable,
@@ -17,7 +19,7 @@ import {
   LENDER_PROVIDERS,
   type LenderProvider,
 } from "../services/bond-marketplace";
-import bondRouter from "./bond";
+import bondRouter, { fanOutToLenders } from "./bond";
 
 const app = express();
 app.use(express.json());
@@ -232,6 +234,22 @@ async function waitForOffers(applicationId: string, expectedCount: number) {
   throw new Error(`Timed out waiting for ${expectedCount} lender offers`);
 }
 
+async function waitForFailureAlert(applicationId: string) {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
+    const events = await db
+      .select()
+      .from(auditEventsTable)
+      .where(eq(auditEventsTable.eventType, "bond_marketplace_total_failure"));
+    const matching = events.filter(event =>
+      (event.metadata as { applicationId?: string } | null)?.applicationId === applicationId
+    );
+    if (matching.length > 0) return matching;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error("Timed out waiting for total lender failure alert");
+}
+
 describe("POST /api/bond/apply submission lock", () => {
   it("accepts exactly one of two concurrent first applications and creates one lender-offer set", async () => {
     const { caseId, token } = await seedCaseWithoutBondApplication();
@@ -243,31 +261,8 @@ describe("POST /api/bond/apply submission lock", () => {
     expect(applicationsBefore).toHaveLength(0);
 
     const providers: LenderProvider[] = [
-      {
-        code: "RETRY_A",
-        name: "Retry Test Lender A",
-        evaluate: async () => ({
-          lenderCode: "RETRY_A",
-          lenderName: "Retry Test Lender A",
-          status: "approved_in_principle",
-          approvedAmount: 810_000_00,
-          interestRate: 10.25,
-          termMonths: 240,
-          monthlyPayment: 79_000_00,
-          delayMs: 0,
-        }),
-      },
-      {
-        code: "RETRY_B",
-        name: "Retry Test Lender B",
-        evaluate: async () => ({
-          lenderCode: "RETRY_B",
-          lenderName: "Retry Test Lender B",
-          status: "declined",
-          declineReason: "Retry test decline",
-          delayMs: 0,
-        }),
-      },
+      { code: "FAIL_A", name: "Failure A", evaluate: async () => { throw new Error("provider unavailable"); } },
+      { code: "FAIL_B", name: "Failure B", evaluate: async () => { throw new Error("provider unavailable"); } },
     ];
     LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...providers);
 
@@ -299,6 +294,7 @@ describe("POST /api/bond/apply submission lock", () => {
     const accepted = responses.find(response => response.status === 202)!;
     const conflict = responses.find(response => response.status === 409)!;
     expect(conflict.body.applicationId).toBe(accepted.body.applicationId);
+    expect(accepted.body.applicationId).not.toBe(declinedApplicationId);
 
     const applications = await db
       .select()
@@ -316,7 +312,6 @@ describe("POST /api/bond/apply submission lock", () => {
       new Set(providers.map(provider => provider.code)),
     );
   });
-
   it("accepts exactly one of two concurrent retries and preserves the declined round", async () => {
     const {
       caseId,
@@ -326,31 +321,8 @@ describe("POST /api/bond/apply submission lock", () => {
     } = await seedCaseWithDeclinedBondApplication();
 
     const providers: LenderProvider[] = [
-      {
-        code: "RETRY_A",
-        name: "Retry Test Lender A",
-        evaluate: async () => ({
-          lenderCode: "RETRY_A",
-          lenderName: "Retry Test Lender A",
-          status: "approved_in_principle",
-          approvedAmount: 810_000_00,
-          interestRate: 10.25,
-          termMonths: 240,
-          monthlyPayment: 79_000_00,
-          delayMs: 0,
-        }),
-      },
-      {
-        code: "RETRY_B",
-        name: "Retry Test Lender B",
-        evaluate: async () => ({
-          lenderCode: "RETRY_B",
-          lenderName: "Retry Test Lender B",
-          status: "declined",
-          declineReason: "Retry test decline",
-          delayMs: 0,
-        }),
-      },
+      { code: "FAIL_A", name: "Failure A", evaluate: async () => { throw new Error("provider unavailable"); } },
+      { code: "FAIL_B", name: "Failure B", evaluate: async () => { throw new Error("provider unavailable"); } },
     ];
     LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...providers);
 
@@ -411,6 +383,79 @@ describe("POST /api/bond/apply submission lock", () => {
       .where(eq(lenderOffersTable.applicationId, declinedApplicationId));
     expect(priorOffers).toHaveLength(priorOfferIds.length);
     expect(new Set(priorOffers.map(offer => offer.id))).toEqual(new Set(priorOfferIds));
+  });
+});
+
+describe("total lender failure alerts", () => {
+  it("alerts operators once per application without exposing financial details", async () => {
+    const { caseId, buyerId } = await seedCaseWithoutBondApplication();
+    const suffix = crypto.randomUUID();
+    const [admin] = await db.insert(usersTable).values({
+      email: `bond-failure-admin-${suffix}@test.invalid`,
+      passwordHash: "x",
+      firstName: "Bond Failure",
+      lastName: "Admin",
+      role: "admin",
+    }).returning({ id: usersTable.id });
+    created.userIds.push(admin.id);
+
+    const providers: LenderProvider[] = [
+      { code: "FAIL_A", name: "Failure A", evaluate: async () => { throw new Error("provider unavailable"); } },
+      { code: "FAIL_B", name: "Failure B", evaluate: async () => { throw new Error("provider unavailable"); } },
+    ];
+    LENDER_PROVIDERS.splice(0, LENDER_PROVIDERS.length, ...providers);
+
+    const lenderApp = {
+      applicationId: `ba-failure-${crypto.randomUUID()}`,
+      caseId,
+      loanAmount: 810_000_00,
+      depositAmount: 90_000_00,
+      propertyValue: 900_000_00,
+      incomeMonthly: 80_000_00,
+      expensesMonthly: 20_000_00,
+      employmentType: "employed",
+      employmentDurationMonths: 36,
+      termMonths: 240,
+    };
+    const applicationId = lenderApp.applicationId;
+    await db.insert(bondApplicationsTable).values({
+      ...lenderApp,
+      buyerId,
+      status: "submitted",
+    });
+
+    await fanOutToLenders(applicationId, caseId, lenderApp, {
+      maxAttempts: 1,
+      retryDelayMs: 0,
+    });
+    const eventsAfterFirstAttempt = await waitForFailureAlert(applicationId);
+    expect(eventsAfterFirstAttempt).toHaveLength(1);
+    expect(eventsAfterFirstAttempt[0].description).toContain(applicationId);
+    expect(eventsAfterFirstAttempt[0].description).toContain(caseId);
+    expect(eventsAfterFirstAttempt[0].description).not.toContain(String(lenderApp.incomeMonthly));
+    expect(eventsAfterFirstAttempt[0].description).not.toContain(String(lenderApp.loanAmount));
+
+    await fanOutToLenders(applicationId, caseId, lenderApp, {
+      maxAttempts: 1,
+      retryDelayMs: 0,
+    });
+
+    const alerts = await db
+      .select()
+      .from(notificationsTable)
+      .where(and(
+        eq(notificationsTable.userId, admin.id),
+        eq(notificationsTable.caseId, caseId),
+        eq(notificationsTable.title, `Bond marketplace unavailable: ${applicationId}`),
+      ));
+    const eventsAfterRetry = (await db
+      .select()
+      .from(auditEventsTable)
+      .where(eq(auditEventsTable.eventType, "bond_marketplace_total_failure")))
+      .filter(event => (event.metadata as { applicationId?: string } | null)?.applicationId === applicationId);
+
+    expect(alerts).toHaveLength(1);
+    expect(eventsAfterRetry).toHaveLength(1);
   });
 });
 

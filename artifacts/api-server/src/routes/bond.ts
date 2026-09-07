@@ -153,6 +153,57 @@ export async function createAttorneyHandoff(caseId: string, applicationId: strin
   }
 }
 
+export async function alertTotalLenderFailure(applicationId: string, caseId: string) {
+  const alertTitle = `Bond marketplace unavailable: ${applicationId}`;
+  const alertMessage = `Every lender failed while processing bond application ${applicationId} for case ${caseId}. No buyer financial details are included in this alert.`;
+
+  const createdEvents = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${"bond-marketplace-failure:" + applicationId}, 0))`);
+
+    const [application] = await tx
+      .select({ buyerId: bondApplicationsTable.buyerId })
+      .from(bondApplicationsTable)
+      .where(and(
+        eq(bondApplicationsTable.id, applicationId),
+        eq(bondApplicationsTable.caseId, caseId),
+      ));
+    if (!application) return [];
+
+    const events = qrows(await tx.execute(sql`
+      INSERT INTO audit_events (id, case_id, event_type, description, milestone, stage, created_by, metadata)
+      SELECT gen_random_uuid()::text, ${caseId}, 'bond_marketplace_total_failure',
+        ${alertMessage}, FALSE, 'bond_application', ${application.buyerId},
+        ${JSON.stringify({ applicationId })}::jsonb
+      WHERE NOT EXISTS (
+        SELECT 1 FROM audit_events
+        WHERE event_type = 'bond_marketplace_total_failure'
+          AND case_id = ${caseId}
+          AND metadata->>'applicationId' = ${applicationId}
+      )
+      RETURNING id
+    `));
+
+    await tx.execute(sql`
+      INSERT INTO notifications (id, user_id, type, title, message, case_id, action_url)
+      SELECT gen_random_uuid()::text, admins.id, 'milestone', ${alertTitle},
+        ${alertMessage}, ${caseId}, ${"/cases/" + caseId}
+      FROM users admins
+      WHERE admins.role = 'admin'
+        AND NOT EXISTS (
+          SELECT 1 FROM notifications existing
+          WHERE existing.user_id = admins.id
+            AND existing.case_id = ${caseId}
+            AND existing.title = ${alertTitle}
+        )
+    `);
+
+    return events;
+  });
+
+  if (createdEvents.length > 0) {
+    console.error(`[bond-marketplace] Every lender failed for application ${applicationId} on case ${caseId}`);
+  }
+}
 export interface LenderRetryOptions {
   maxAttempts?: number;
   retryDelayMs?: number;
@@ -258,6 +309,7 @@ export async function fanOutToLenders(
         await wait(retryDelayMs);
         continue;
       }
+      await alertTotalLenderFailure(applicationId, caseId);
       return;
     }
 
