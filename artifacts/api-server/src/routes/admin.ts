@@ -2,7 +2,11 @@ import { Router, type IRouter } from "express";
 import { db, casesTable, casePartiesTable, caseTasksTable, listingsTable, offersTable, usersTable, auditEventsTable, bondApplicationsTable, caseArchivesTable } from "@workspace/db";
 import { eq, and, sql, inArray } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
-import { runGlobalEscalationChaser, runWithEscalationChaserLock } from "../services/deadline-chaser";
+import {
+  HEALTH_RESET_GRACE_HOURS,
+  runGlobalEscalationChaser,
+  runWithEscalationChaserLock,
+} from "../services/deadline-chaser";
 
 const router: IRouter = Router();
 function qrows(result: any): any[] { return (result?.rows ?? []) as any[]; }
@@ -156,7 +160,7 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
   await db.execute(sql`
     UPDATE cases
     SET health_status = ${healthStatus},
-        health_reset_grace_until = NOW() + INTERVAL '24 hours',
+        health_reset_grace_until = NOW() + (${HEALTH_RESET_GRACE_HOURS} * INTERVAL '1 hour'),
         updated_at = NOW()
     WHERE id = ${caseId}
   `);

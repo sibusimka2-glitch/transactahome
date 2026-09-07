@@ -29,10 +29,13 @@ vi.mock("../middlewares/auth", () => ({
   },
 }));
 
-vi.mock("../services/deadline-chaser", () => ({
+vi.mock("../services/deadline-chaser", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../services/deadline-chaser")>(),
   runGlobalEscalationChaser: vi.fn(),
+  runWithEscalationChaserLock: vi.fn(),
 }));
 
+import { HEALTH_RESET_GRACE_HOURS } from "../services/deadline-chaser";
 import adminRouter from "./admin";
 
 const app = express();
@@ -44,6 +47,14 @@ function queryText(query: unknown): string {
   return candidate.queryChunks
     ?.flatMap((chunk) => chunk.value ?? [])
     .join("") ?? "";
+}
+
+function queryValues(query: unknown): unknown[] {
+  if (query === null || typeof query !== "object") return [];
+  if ("value" in query && !Array.isArray((query as { value?: unknown }).value)) {
+    return [(query as { value: unknown }).value];
+  }
+  return Object.values(query).flatMap(queryValues);
 }
 
 beforeEach(() => {
@@ -61,9 +72,12 @@ describe("PATCH /api/admin/cases/:caseId/health", () => {
       .expect(200, { caseId: "case-1", healthStatus: "on_track" });
 
     expect(mocks.execute).toHaveBeenCalledTimes(1);
-    const update = queryText(mocks.execute.mock.calls[0][0]);
+    const updateQuery = mocks.execute.mock.calls[0][0];
+    const update = queryText(updateQuery);
     expect(update).toContain("SET health_status =");
-    expect(update).toContain("health_reset_grace_until = NOW() + INTERVAL '24 hours'");
+    expect(update).toContain("health_reset_grace_until = NOW() + (");
+    expect(update).toContain("* INTERVAL '1 hour')");
+    expect(queryValues(updateQuery)).toContain(HEALTH_RESET_GRACE_HOURS);
     expect(update).toContain("updated_at = NOW()");
     expect(mocks.insertValues).toHaveBeenCalledWith(expect.objectContaining({
       caseId: "case-1",

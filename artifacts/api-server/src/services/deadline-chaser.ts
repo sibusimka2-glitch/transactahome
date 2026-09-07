@@ -12,6 +12,9 @@ import { eq, and, sql } from "drizzle-orm";
 
 const WARN_DAYS_BEFORE = 2;
 
+/** How long an admin health reset is protected from automatic escalation. */
+export const HEALTH_RESET_GRACE_HOURS = 24;
+
 const invalidDedupEnvironmentVariables: string[] = [];
 function dedupHours(envName: string, defaultHours: number): number {
   const configuredValue = process.env[envName];
