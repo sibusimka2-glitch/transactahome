@@ -25,6 +25,7 @@ import
 }
  from "../middlewares/auth"
 ;
+import { recheckBondApplicationDocuments } from "../services/bond-document-policy";
 
 import path from "path"
 ;
@@ -1131,6 +1132,8 @@ router.post("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, re
 }
 )
 ;
+
+  await recheckBondApplicationDocuments(caseId, req.userId!);
 
 
   const [uploader] = await db.select(

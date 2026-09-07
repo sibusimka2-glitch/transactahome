@@ -1,9 +1,10 @@
 import { Router, type IRouter } from "express";
-import { db, bondApplicationsTable, lenderOffersTable, casesTable, auditEventsTable, casePartiesTable, caseTasksTable, notificationsTable } from "@workspace/db";
+import { db, bondApplicationsTable, lenderOffersTable, casesTable, auditEventsTable, casePartiesTable, caseTasksTable, notificationsTable, caseDocumentsTable } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { eq, desc, asc, and } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { LENDER_PROVIDERS, rankOffers, type LenderApplication } from "../services/bond-marketplace";
+import { assessBondDocuments, recheckBondApplicationDocuments } from "../services/bond-document-policy";
 
 const router: IRouter = Router();
 
@@ -376,7 +377,17 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       eq(bondApplicationsTable.caseId, caseId),
       eq(bondApplicationsTable.status, "declined"),
     ));
-    const automaticReasons = classifyApplicationComplexity(employmentType ?? "employed", priorDeclines.length);
+    const documents = await tx.select({ documentType: caseDocumentsTable.documentType })
+      .from(caseDocumentsTable).where(eq(caseDocumentsTable.caseId, caseId));
+    const documentAssessment = assessBondDocuments(
+      documents.map(document => document.documentType),
+      employmentType ?? "employed",
+    );
+    const automaticReasons = [
+      ...classifyApplicationComplexity(employmentType ?? "employed", priorDeclines.length),
+      ...(documentAssessment.missing.length ? ["missing_documents"] : []),
+      ...(documentAssessment.exceptional.length ? ["exceptional_documents"] : []),
+    ];
     await tx.insert(bondApplicationsTable).values({
       id: applicationId,
       caseId,
@@ -393,6 +404,7 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       originationMode: automaticReasons.length ? "human_assisted" : "app_led",
       escalationStatus: automaticReasons.length ? "requested" : "not_escalated",
       complexityReasons: automaticReasons,
+      documentAssessment,
       escalationInitiatedBy: automaticReasons.length ? req.userId! : null,
       escalatedAt: automaticReasons.length ? new Date() : null,
     });
@@ -400,23 +412,8 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
     return null;
   });
 
-  if (existingApplication) {
-    if ("blockedByCaseStatus" in existingApplication) {
-      res.status(409).json({ error: `Cannot submit a bond application on a ${existingApplication.blockedByCaseStatus} case` });
-      return;
-    }
-    res.status(409).json({
-      error: "A bond application already exists for this case",
-      applicationId: existingApplication.id,
-    });
-    return;
-  }
-
-  const priorDeclineCount = (await db.select({ id: bondApplicationsTable.id }).from(bondApplicationsTable).where(and(
-    eq(bondApplicationsTable.caseId, caseId),
-    eq(bondApplicationsTable.status, "declined"),
-  ))).length;
-  const automaticReasons = classifyApplicationComplexity(employmentType ?? "employed", priorDeclineCount);
+  const assessment = await recheckBondApplicationDocuments(caseId, req.userId!);
+  const automaticReasons = createdApplication?.complexityReasons ?? [];
   if (automaticReasons.length > 0) {
     await db.insert(auditEventsTable).values({
       caseId,
@@ -425,7 +422,7 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
       milestone: false,
       stage: "bond_application",
       createdBy: req.userId!,
-      metadata: { applicationId, reasons: automaticReasons, trigger: "policy" },
+      metadata: { applicationId, reasons: automaticReasons, trigger: "policy", documentAssessment: assessment },
     });
   }
 
@@ -505,6 +502,7 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
       originationMode: application.originationMode,
       escalationStatus: application.escalationStatus,
       complexityReasons: application.complexityReasons,
+      documentAssessment: application.documentAssessment,
       escalationInitiatedBy: application.escalationInitiatedBy,
       escalatedAt: application.escalatedAt,
     },
@@ -602,11 +600,11 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
     return { offer };
   });
   if ("error" in transition) {
-    const status = transition.error === "not_found" ? 404 : 409;
-    const message = transition.error === "cancelled" ? "Cannot accept a bond offer on a cancelled case"
-      : transition.error === "not_found" ? "Offer not found"
-      : transition.error === "already_granted" ? "A lender offer has already been accepted"
-      : "Can only accept an approved-in-principle offer";
+    const status = result.error === "not_found" || result.error === "no_application" ? 404 : 409;
+    const message = result.error === "not_found" ? "Case not found"
+      : result.error === "no_application" ? "No bond application exists for this case"
+      : result.error === "inactive_case" ? "Human assistance can only be resolved for an active case"
+      : "This bond application does not have an active human-assistance escalation";
     res.status(status).json({ error: message }); return;
   }
   const offer = transition.offer;
@@ -794,3 +792,6 @@ router.post("/cases/:caseId/bond/messages/:lenderCode", requireAuth, async (req:
 });
 
 export default router;
+
+  const [createdApplication] = await db.select().from(bondApplicationsTable)
+    .where(eq(bondApplicationsTable.id, applicationId));

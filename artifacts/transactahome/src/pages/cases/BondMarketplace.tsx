@@ -18,7 +18,7 @@ import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
-import { Loader2, CheckCircle2, XCircle, Clock, TrendingDown, Award, Building2, ChevronDown, Info, RotateCcw } from "lucide-react"
+import { Loader2, CheckCircle2, XCircle, Clock, TrendingDown, Award, Building2, ChevronDown, Info, RotateCcw, FileWarning } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 const LENDER_LOGOS: Record<string, string> = {
@@ -91,6 +91,13 @@ interface ApplicationState {
   originationMode: "app_led" | "human_assisted"
   escalationStatus: "not_escalated" | "requested" | "assigned" | "resolved"
   complexityReasons: string[]
+  documentAssessment?: {
+    policyVersion: string
+    checkedAt: string
+    requirements: Array<{ key: string; label: string; acceptedTypes: string[]; satisfied: boolean }>
+    missing: string[]
+    exceptional: string[]
+  } | null
 }
 
 export interface BondData {
@@ -534,6 +541,29 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
 
   return (
     <div className="space-y-4">
+      {app.documentAssessment && (app.documentAssessment.missing.length > 0 || app.documentAssessment.exceptional.length > 0) && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950">
+          <div className="flex items-start gap-3">
+            <FileWarning className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+            <div className="space-y-2">
+              <div>
+                <p className="text-sm font-semibold">Documents need attention</p>
+                <p className="text-xs text-amber-800">You can continue comparing lenders, but resolving these items now can prevent processing delays.</p>
+              </div>
+              {app.documentAssessment.missing.length > 0 && (
+                <ul className="list-disc pl-4 text-xs">
+                  {app.documentAssessment.requirements.filter(item => !item.satisfied).map(item => (
+                    <li key={item.key}>Upload {item.label.toLowerCase()}</li>
+                  ))}
+                </ul>
+              )}
+              {app.documentAssessment.exceptional.length > 0 && (
+                <p className="text-xs">Exceptional documents need human review: {app.documentAssessment.exceptional.map(statusLabel).join(", ")}.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       <div className="rounded-lg border bg-primary/5 p-3 flex items-start justify-between gap-3">
         <div>
           <p className="text-sm font-semibold">

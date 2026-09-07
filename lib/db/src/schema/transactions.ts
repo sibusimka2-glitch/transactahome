@@ -171,6 +171,13 @@ export const bondApplicationsTable = pgTable("bond_applications", {
     enum: ["not_escalated", "requested", "assigned", "resolved"],
   }).notNull().default("not_escalated"),
   complexityReasons: jsonb("complexity_reasons").$type<string[]>().notNull().default([]),
+  documentAssessment: jsonb("document_assessment").$type<{
+    policyVersion: string;
+    checkedAt: string;
+    requirements: Array<{ key: string; label: string; acceptedTypes: string[]; satisfied: boolean }>;
+    missing: string[];
+    exceptional: string[];
+  }>(),
   escalationInitiatedBy: text("escalation_initiated_by"),
   escalatedAt: timestamp("escalated_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
