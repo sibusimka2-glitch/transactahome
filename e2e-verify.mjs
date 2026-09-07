@@ -1328,6 +1328,7 @@ async function runPathH() {
   console.log("PATH H — Escalation Chaser Health Badges");
   console.log("═══════════════════════════════════════");
   console.log("Verifies: POST /admin/escalation-chaser updates health_status on overdue cases");
+  console.log("          and respects the grace period after an admin manually resets a stalled case");
 
   const ADMIN_TOKEN = "dev-admin-session-token";
 
@@ -1492,6 +1493,25 @@ async function runPathH() {
   check("stalledAfter >= stalledBefore in final run",
     (chaserStalled.data?.summary?.stalledAfter ?? 0) >= (chaserStalled.data?.summary?.stalledBefore ?? 0),
     `before=${chaserStalled.data?.summary?.stalledBefore}, after=${chaserStalled.data?.summary?.stalledAfter}`);
+
+  // ── 10. Admin reset remains effective on the next chaser run ─────────────────
+  console.log("\n📋 Step 10: Reset stalled case to on_track and immediately rerun chaser…");
+  const resetHealth = await api("PATCH", `/api/admin/cases/${caseId}/health`, {
+    healthStatus: "on_track",
+  }, ADMIN_TOKEN);
+  check("Admin resets stalled case to on_track", resetHealth.status === 200,
+    `got ${resetHealth.status}: ${JSON.stringify(resetHealth.data)}`);
+  check("Reset response reports on_track", resetHealth.data?.healthStatus === "on_track",
+    `got ${resetHealth.data?.healthStatus}`);
+
+  const chaserAfterReset = await api("POST", "/api/admin/escalation-chaser", {}, ADMIN_TOKEN);
+  check("Chaser returns 200 immediately after admin reset", chaserAfterReset.status === 200,
+    `got ${chaserAfterReset.status}: ${JSON.stringify(chaserAfterReset.data)}`);
+
+  const caseAfterResetChaser = await api("GET", `/api/cases/${caseId}`, null, SELLER_TOKEN);
+  check("Admin-reset health remains on_track after next chaser run",
+    caseAfterResetChaser.data?.healthStatus === "on_track",
+    `got ${caseAfterResetChaser.data?.healthStatus}`);
 
   console.log(`\n✅ PATH H complete — caseId: ${caseId}`);
 }

@@ -11,6 +11,7 @@ import { db, caseTasksTable, casePartiesTable, notificationsTable } from "@works
 import { eq, and, sql } from "drizzle-orm";
 
 const WARN_DAYS_BEFORE = 2;
+const ADMIN_HEALTH_RESET_GRACE = "24 hours";
 
 /**
  * Deduplication windows for escalation notifications.
@@ -115,6 +116,13 @@ export async function runGlobalEscalationChaser(): Promise<void> {
       AND ct.due_date < NOW()
       AND ct.target_days IS NOT NULL
       AND c.status = 'active'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM audit_events ae
+        WHERE ae.case_id = c.id
+          AND ae.event_type = 'admin_health_reset'
+          AND ae.created_at > NOW() - ${ADMIN_HEALTH_RESET_GRACE}::interval
+      )
   `));
 
   // Track cases already warned about empty parties within this run to avoid duplicate log/notify per case.
