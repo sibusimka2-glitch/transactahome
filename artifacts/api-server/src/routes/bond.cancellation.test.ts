@@ -3,6 +3,7 @@ import {
   bondApplicationsTable,
   casesTable,
   db,
+  lenderOffersTable,
   listingsTable,
   notificationsTable,
   offersTable,
@@ -42,6 +43,7 @@ afterEach(async () => {
   created.offerIds.length = 0;
   created.caseIds.length = 0;
 });
+
 
 async function seedActiveBondApplication() {
   const [seller, buyer] = await db
@@ -192,5 +194,11 @@ describe("bond lender processing cancellation", () => {
         eq(notificationsTable.title, "Bond application results ready"),
       ));
     expect(notifications).toHaveLength(0);
+
+    const lateOffers = await db
+      .select({ id: lenderOffersTable.id })
+      .from(lenderOffersTable)
+      .where(eq(lenderOffersTable.applicationId, applicationId));
+    expect(lateOffers).toHaveLength(0);
   });
 });

@@ -71,14 +71,6 @@ async function getApplicationHistory(caseId: string, currentApplicationId: strin
   );
 }
 
-async function isCaseCancelled(caseId: string) {
-  const [txCase] = await db
-    .select({ status: casesTable.status })
-    .from(casesTable)
-    .where(eq(casesTable.id, caseId));
-  return txCase?.status === "cancelled";
-}
-
 // Fan-out to all lenders — runs as fire-and-forget after response is sent
 export async function fanOutToLenders(applicationId: string, caseId: string, app: LenderApplication) {
   const promises = LENDER_PROVIDERS.map(async provider => {
@@ -87,12 +79,16 @@ export async function fanOutToLenders(applicationId: string, caseId: string, app
       await db.execute(sql`
         INSERT INTO lender_offers (id, application_id, case_id, lender_code, lender_name, status,
           approved_amount, interest_rate, term_months, monthly_payment, conditions, decline_reason)
-        VALUES (
+        SELECT
           gen_random_uuid()::text, ${applicationId}, ${caseId},
           ${result.lenderCode}, ${result.lenderName}, ${result.status},
           ${result.approvedAmount ?? null}, ${result.interestRate ?? null},
           ${result.termMonths ?? null}, ${result.monthlyPayment ?? null},
           ${result.conditions ?? null}, ${result.declineReason ?? null}
+        WHERE EXISTS (
+          SELECT 1 FROM ${casesTable}
+          WHERE ${casesTable.id} = ${caseId}
+            AND ${casesTable.status} != 'cancelled'
         )
       `);
     } catch (e) {
@@ -343,11 +339,6 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
     res.status(403).json({ error: "Only the buyer can accept a lender offer" }); return;
   }
 
-  if (await isCaseCancelled(caseId)) {
-    res.status(409).json({ error: "Cannot accept a bond offer on a cancelled case" });
-    return;
-  }
-
   const [offer] = await db
     .select()
     .from(lenderOffersTable)
@@ -359,10 +350,23 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
   }
 
   // Mark this offer as accepted, clear others
-  await db
+  const acceptedOffers = await db
     .update(lenderOffersTable)
     .set({ buyerAccepted: true })
-    .where(eq(lenderOffersTable.id, offerId));
+    .where(sql`
+      ${lenderOffersTable.id} = ${offerId}
+      AND EXISTS (
+        SELECT 1 FROM ${casesTable}
+        WHERE ${casesTable.id} = ${caseId}
+          AND ${casesTable.status} != 'cancelled'
+      )
+    `)
+    .returning({ id: lenderOffersTable.id });
+
+  if (acceptedOffers.length === 0) {
+    res.status(409).json({ error: "Cannot accept a bond offer on a cancelled case" });
+    return;
+  }
 
   await db.execute(sql`
     UPDATE lender_offers SET buyer_accepted = FALSE
