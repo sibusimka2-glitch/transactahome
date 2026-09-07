@@ -105,6 +105,11 @@ export async function fanOutToLenders(applicationId: string, caseId: string, app
     .from(lenderOffersTable)
     .where(eq(lenderOffersTable.applicationId, applicationId));
 
+  // Every provider may fail before producing a decision. In that case there
+  // are no results for the buyer to review, so leave the application pending
+  // and do not emit an outcome audit event or results-ready notification.
+  if (offersAfterFanOut.length === 0) return;
+
   const allDeclined = offersAfterFanOut.length > 0 && offersAfterFanOut.every(o => o.status === "declined");
   const finalStatus = allDeclined ? "declined" : "responses_received";
 

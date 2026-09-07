@@ -134,6 +134,14 @@ describe("bond lender processing cancellation", () => {
   it("does not revive the application or notify the buyer when the case is cancelled mid-processing", async () => {
     const { applicationId, caseId } = await seedActiveBondApplication();
 
+    const failingProviders: LenderProvider[] = ["FAIL_A", "FAIL_B"].map(code => ({
+      code,
+      name: `${code} Test Lender`,
+      evaluate: async () => {
+        throw new Error(`${code} unavailable`);
+      },
+    }));
+
     let resolveLender!: (result: LenderOfferResult) => void;
     let signalEvaluationStarted!: () => void;
     const evaluationStarted = new Promise<void>(resolve => {
