@@ -17,7 +17,7 @@ import { Label } from "@/components/ui/label"
 import {
   Loader2, AlertTriangle, ShieldAlert, CheckCircle2,
   ArrowRight, Clock, RefreshCw, User, UserX, UserPlus,
-  Archive, LockKeyhole,
+  Archive, LockKeyhole, History,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -99,8 +99,16 @@ interface AdminArchive {
   changedBy: string | null
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
+interface ArchiveRetentionHistoryEntry {
+  id: string
+  previousLegalHold: boolean
+  previousRetainUntil: string | null
+  legalHold: boolean
+  retainUntil: string | null
+  reason: string
+  actor: string
+  createdAt: string
+}
 const STAGE_LABELS: Record<string, string> = {
   signed: "Signed",
   suspensive_conditions: "Suspensive Conditions",
@@ -613,6 +621,9 @@ function ArchiveRetentionSection() {
   const [retainUntil, setRetainUntil] = useState("")
   const [reason, setReason] = useState("")
   const [saving, setSaving] = useState(false)
+  const [historyArchive, setHistoryArchive] = useState<AdminArchive | null>(null)
+  const [history, setHistory] = useState<ArchiveRetentionHistoryEntry[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
   const { toast } = useToast()
 
   const loadArchives = useCallback(async () => {
@@ -663,6 +674,33 @@ function ArchiveRetentionSection() {
     } finally {
       setSaving(false)
     }
+  }
+
+  const openHistory = async (archive: AdminArchive) => {
+    setHistoryArchive(archive)
+    setHistory([])
+    setHistoryLoading(true)
+    try {
+      const token = localStorage.getItem("transactahome_token")
+      const res = await fetch(`/api/admin/case-archives/${archive.id}/retention-history`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) throw new Error(await res.text())
+      const body = await res.json()
+      setHistory(body.history)
+    } catch (err: any) {
+      toast({ title: "Failed to load safeguard history", description: err.message, variant: "destructive" })
+      setHistoryArchive(null)
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  const safeguardSummary = (legalHold: boolean, retainedUntil: string | null) => {
+    const safeguards: string[] = []
+    if (legalHold) safeguards.push("Legal hold")
+    if (retainedUntil) safeguards.push(`Retain until ${new Date(retainedUntil).toLocaleString("en-ZA")}`)
+    return safeguards.length > 0 ? safeguards.join(" · ") : "No safeguard"
   }
 
   return (
@@ -719,7 +757,12 @@ function ArchiveRetentionSection() {
                     </div>
                   )}
                 </div>
-                <Button variant="outline" size="sm" onClick={() => openEditor(archive)}>Manage safeguards</Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" size="sm" onClick={() => openHistory(archive)}>
+                    <History className="h-3.5 w-3.5 mr-1.5" /> View history
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={() => openEditor(archive)}>Manage safeguards</Button>
+                </div>
               </CardContent>
             </Card>
           ))}
@@ -758,6 +801,46 @@ function ArchiveRetentionSection() {
               {saving && <Loader2 className="h-4 w-4 animate-spin mr-2" />} Save safeguards
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!historyArchive} onOpenChange={open => !open && setHistoryArchive(null)}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Retention history · {historyArchive?.listingSuburb}</DialogTitle>
+          </DialogHeader>
+          {historyLoading ? (
+            <div className="flex justify-center py-10">
+              <Loader2 className="h-6 w-6 animate-spin text-primary" />
+            </div>
+          ) : history.length === 0 ? (
+            <p className="rounded-lg border p-5 text-sm text-muted-foreground">
+              No safeguard changes have been recorded for this archive.
+            </p>
+          ) : (
+            <ol className="relative ml-2 border-l space-y-6 py-2">
+              {history.map(entry => (
+                <li key={entry.id} className="ml-5">
+                  <span className="absolute -left-1.5 mt-1.5 h-3 w-3 rounded-full border-2 border-background bg-primary" />
+                  <p className="text-xs text-muted-foreground">
+                    {new Date(entry.createdAt).toLocaleString("en-ZA")} · {entry.actor}
+                  </p>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-[1fr_auto_1fr] sm:items-center">
+                    <div className="rounded-md border bg-muted/40 p-3">
+                      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Before</p>
+                      <p className="mt-1 text-sm">{safeguardSummary(entry.previousLegalHold, entry.previousRetainUntil)}</p>
+                    </div>
+                    <ArrowRight className="hidden h-4 w-4 text-muted-foreground sm:block" aria-hidden="true" />
+                    <div className="rounded-md border bg-muted/40 p-3">
+                      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">After</p>
+                      <p className="mt-1 text-sm">{safeguardSummary(entry.legalHold, entry.retainUntil)}</p>
+                    </div>
+                  </div>
+                  <p className="mt-2 text-sm"><span className="font-medium">Reason:</span> {entry.reason}</p>
+                </li>
+              ))}
+            </ol>
+          )}
         </DialogContent>
       </Dialog>
     </section>

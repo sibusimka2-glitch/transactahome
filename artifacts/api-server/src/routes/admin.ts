@@ -125,45 +125,91 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
 
     const activeRolesByCase: Record<string, Set<string>> = {};
     const invitedRolesByCase: Record<string, Set<string>> = {};
-
     const pendingInvitesByCase: Record<string, Map<string, {
       role: string;
       name: string | null;
       email: string | null;
       invitedAt: string | null;
     }>> = {};
+    for (const p of allParties) {
+      if (p.status === "active") {
+        if (!activeRolesByCase[p.case_id]) activeRolesByCase[p.case_id] = new Set();
+        activeRolesByCase[p.case_id].add(p.role);
+      } else if (p.status === "invited") {
+        if (!invitedRolesByCase[p.case_id]) invitedRolesByCase[p.case_id] = new Set();
+        invitedRolesByCase[p.case_id].add(p.role);
+        if (!pendingInvitesByCase[p.case_id]) pendingInvitesByCase[p.case_id] = new Map();
+        const existing = pendingInvitesByCase[p.case_id].get(p.role);
+        if (!existing || new Date(p.created_at).getTime() < new Date(existing.invitedAt ?? 0).getTime()) {
+          pendingInvitesByCase[p.case_id].set(p.role, {
+            role: p.role,
+            name: p.name ?? null,
+            email: p.email ?? null,
+            invitedAt: p.created_at ?? null,
+          });
+        }
+      }
+    }
 
-      const invite = {
-        role: party.role,
-        name: party.name ?? null,
-        email: party.email ?? null,
-        invitedAt: party.created_at ?? null,
+    const result = allCases.map((c: any) => {
+      const activeRoles = activeRolesByCase[c.id] ?? new Set();
+      const invitedRoles = invitedRolesByCase[c.id] ?? new Set();
+      const bondApplication = bondByCase.get(c.id);
+      const needsOriginator = bondApplication?.originationMode === "human_assisted"
+        && bondApplication.escalationStatus !== "resolved";
+      const requiredRoles = [...proRoles, ...(needsOriginator ? ["bond_originator"] : [])];
+      const missingRoles = requiredRoles.filter(role => !activeRoles.has(role) && !invitedRoles.has(role));
+      const pendingRoles = requiredRoles.filter(role => !activeRoles.has(role) && invitedRoles.has(role));
+      return {
+        id: c.id,
+        listingSuburb: c.suburb ?? "Property",
+        listingCoverPhotoUrl: c.cover_photo_url ?? null,
+        offerPrice: Number(c.offer_price ?? 0),
+        status: c.status,
+        stage: c.stage,
+        healthStatus: c.health_status ?? "on_track",
+        healthResetGraceUntil: c.healthResetGraceUntil ?? null,
+        pendingTaskCount: taskCountMap[c.id] ?? 0,
+        overdueTasks: overdueByCase[c.id] ?? [],
+        unassignedPros: missingRoles.length > 0 || pendingRoles.length > 0,
+        missingRoles,
+        pendingRoles,
+        pendingInvites: [...(pendingInvitesByCase[c.id]?.values() ?? [])],
+        bondOrigination: bondApplication ? {
+          originationMode: bondApplication.originationMode,
+          escalationStatus: bondApplication.escalationStatus,
+          complexityReasons: bondApplication.complexityReasons,
+        } : {
+          originationMode: "app_led",
+          escalationStatus: "not_escalated",
+          complexityReasons: [],
+        },
+        createdAt: c.created_at,
+        updatedAt: c.updated_at,
       };
-  const result = await db.execute(sql`
-    UPDATE audit_events
-    SET created_at = NOW() - (${hoursAgo} * INTERVAL '1 hour')
-    WHERE id = (
-      SELECT id
-      FROM audit_events
-      WHERE case_id = ${caseId}
-        AND event_type = 'admin_health_reset'
-      ORDER BY created_at DESC
-      LIMIT 1
-    )
-    RETURNING id
-  `);
+    });
 
     const summary = {
       stalled: result.filter((c: any) => c.healthStatus === "stalled").length,
       at_risk: result.filter((c: any) => c.healthStatus === "at_risk").length,
       on_track: result.filter((c: any) => c.healthStatus === "on_track").length,
     };
+
+    res.json({ cases: result, summary });
+  } catch (err) {
+    console.error("Admin cases error:", err);
+    res.status(500).json({ error: "Failed to fetch admin cases" });
+  }
+});
+
+// ─── PATCH /admin/cases/:caseId/health ────────────────────────────────────────
+
+router.patch("/admin/cases/:caseId/health", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
   const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId;
   const { healthStatus } = req.body;
-
-  const VALID = ["on_track", "at_risk", "stalled"];
-  if (!VALID.includes(healthStatus)) {
-    res.status(400).json({ error: `healthStatus must be one of: ${VALID.join(", ")}` });
+  const validStatuses = ["on_track", "at_risk", "stalled"];
+  if (!validStatuses.includes(healthStatus)) {
+    res.status(400).json({ error: `healthStatus must be one of: ${validStatuses.join(", ")}` });
     return;
   }
 
@@ -174,8 +220,6 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
         updated_at = NOW()
     WHERE id = ${caseId}
   `);
-
-  // Audit the reset
   await db.insert(auditEventsTable).values({
     caseId,
     eventType: "admin_health_reset",
@@ -183,8 +227,131 @@ router.get("/admin/cases", requireAuth, requireAdmin, async (req: AuthRequest, r
     milestone: false,
     createdBy: req.userId!,
   });
-
   res.json({ caseId, healthStatus });
+});
+
+// ─── Archive retention administration ─────────────────────────────────────────
+
+router.get("/admin/case-archives", requireAuth, requireAdmin, async (_req: AuthRequest, res): Promise<void> => {
+  const archives = qrows(await db.execute(sql`
+    SELECT ca.id, ca.case_id, ca.archived_at, ca.legal_hold, ca.retain_until,
+           ca.retention_reason, c.status, l.suburb, u.first_name, u.last_name,
+           latest_event.description AS latest_change,
+           latest_event.created_at AS latest_change_at,
+           actor.first_name AS changed_by_first_name,
+           actor.last_name AS changed_by_last_name
+    FROM case_archives ca
+    JOIN cases c ON c.id = ca.case_id
+    LEFT JOIN listings l ON l.id = c.listing_id
+    LEFT JOIN users u ON u.id = ca.user_id
+    LEFT JOIN LATERAL (
+      SELECT ae.description, ae.created_at, ae.created_by
+      FROM audit_events ae
+      WHERE ae.case_id = ca.case_id
+        AND ae.event_type = 'archive_retention_changed'
+        AND ae.metadata->>'archiveId' = ca.id
+      ORDER BY ae.created_at DESC
+      LIMIT 1
+    ) latest_event ON TRUE
+    LEFT JOIN users actor ON actor.id = latest_event.created_by
+    ORDER BY ca.legal_hold DESC, ca.retain_until DESC NULLS LAST, ca.archived_at DESC
+  `));
+
+  res.json({ archives: archives.map((archive: any) => ({
+    id: archive.id,
+    caseId: archive.case_id,
+    listingSuburb: archive.suburb ?? "Property",
+    archivedFor: [archive.first_name, archive.last_name].filter(Boolean).join(" ") || "Unknown user",
+    archivedAt: archive.archived_at,
+    caseStatus: archive.status,
+    legalHold: archive.legal_hold,
+    retainUntil: archive.retain_until,
+    retentionReason: archive.retention_reason,
+    latestChange: archive.latest_change,
+    latestChangeAt: archive.latest_change_at,
+    changedBy: [archive.changed_by_first_name, archive.changed_by_last_name].filter(Boolean).join(" ") || null,
+  })) });
+});
+
+router.get("/admin/case-archives/:archiveId/retention-history", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  const archiveId = Array.isArray(req.params.archiveId) ? req.params.archiveId[0] : req.params.archiveId;
+  const archiveRows = qrows(await db.execute(sql`
+    SELECT id, case_id FROM case_archives WHERE id = ${archiveId}
+  `));
+  if (archiveRows.length === 0) {
+    res.status(404).json({ error: "Archive not found" });
+    return;
+  }
+
+  const history = qrows(await db.execute(sql`
+    SELECT ae.id, ae.metadata, ae.created_at,
+           actor.first_name, actor.last_name
+    FROM audit_events ae
+    LEFT JOIN users actor ON actor.id = ae.created_by
+    WHERE ae.case_id = ${archiveRows[0].case_id}
+      AND ae.event_type = 'archive_retention_changed'
+      AND ae.metadata->>'archiveId' = ${archiveId}
+    ORDER BY ae.created_at ASC, ae.id ASC
+  `));
+
+  res.json({ history: history.map((event: any) => ({
+    id: event.id,
+    previousLegalHold: event.metadata?.previousLegalHold ?? false,
+    previousRetainUntil: event.metadata?.previousRetainUntil ?? null,
+    legalHold: event.metadata?.legalHold ?? false,
+    retainUntil: event.metadata?.retainUntil ?? null,
+    reason: event.metadata?.reason ?? "",
+    actor: [event.first_name, event.last_name].filter(Boolean).join(" ") || "Unknown administrator",
+    createdAt: event.created_at,
+  })) });
+});
+
+router.patch("/admin/case-archives/:archiveId/retention", requireAuth, requireAdmin, async (req: AuthRequest, res): Promise<void> => {
+  const archiveId = Array.isArray(req.params.archiveId) ? req.params.archiveId[0] : req.params.archiveId;
+  const { legalHold, retainUntil, reason } = req.body ?? {};
+  if (typeof legalHold !== "boolean" || typeof reason !== "string" || reason.trim().length < 3 || reason.length > 500) {
+    res.status(400).json({ error: "legalHold and a reason between 3 and 500 characters are required" });
+    return;
+  }
+  const parsedRetainUntil = retainUntil == null ? null : new Date(retainUntil);
+  if (parsedRetainUntil && Number.isNaN(parsedRetainUntil.getTime())) {
+    res.status(400).json({ error: "retainUntil must be a valid timestamp or null" });
+    return;
+  }
+
+  const updated = await db.transaction(async tx => {
+    const [previous] = await tx.select().from(caseArchivesTable)
+      .where(eq(caseArchivesTable.id, archiveId)).for("update");
+    if (!previous) return null;
+    const archive = await updateArchiveRetentionSafeguard({
+      archiveId,
+      legalHold,
+      retainUntil: parsedRetainUntil,
+      reason: reason.trim(),
+    }, tx);
+    if (!archive) return null;
+    await tx.insert(auditEventsTable).values({
+      caseId: archive.caseId,
+      eventType: "archive_retention_changed",
+      description: `Archive retention safeguards updated: ${reason.trim()}`,
+      milestone: false,
+      createdBy: req.userId!,
+      metadata: {
+        archiveId,
+        previousLegalHold: previous.legalHold,
+        previousRetainUntil: previous.retainUntil?.toISOString() ?? null,
+        legalHold,
+        retainUntil: parsedRetainUntil?.toISOString() ?? null,
+        reason: reason.trim(),
+      },
+    });
+    return archive;
+  });
+  if (!updated) {
+    res.status(404).json({ error: "Archive not found" });
+    return;
+  }
+  res.json({ archive: updated });
 });
 
 // ─── POST /admin/escalation-chaser ────────────────────────────────────────────
@@ -316,34 +483,12 @@ router.post("/admin/dev/backdate-health-reset", requireAuth, requireAdmin, async
   `);
 
   const backdatedResetCount = qrows(result).length;
+  if (backdatedResetCount === 0) {
+    res.status(404).json({ error: "Admin health reset not found" });
+    return;
+  }
 
-  const archiveId = Array.isArray(req.params.archiveId) ? req.params.archiveId[0] : req.params.archiveId;
+  res.json({ caseId, hoursAgo, backdatedResetCount });
+});
+
 export default router;
-    const invitedRolesByCase: Record<string, Set<string>> = {};
-
-    const pendingInvitesByCase: Record<string, Map<string, {
-      role: string;
-      name: string | null;
-      email: string | null;
-      invitedAt: string | null;
-    }>> = {};
-
-      const invite = {
-        role: party.role,
-        name: party.name ?? null,
-        email: party.email ?? null,
-        invitedAt: party.created_at ?? null,
-      };
-
-      const existing = pendingInvitesByCase[party.case_id].get(party.role);
-
-  let parsedRetainUntil: Date | null = null;
-
-  const { legalHold, retainUntil, reason } = req.body ?? {};
-
-  const archive = await updateArchiveRetentionSafeguard({
-    archiveId,
-    legalHold,
-    retainUntil: parsedRetainUntil,
-    reason: reason.trim(),
-  });
