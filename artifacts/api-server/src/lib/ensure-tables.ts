@@ -22,6 +22,42 @@ import { ensureUserReferenceConstraints } from "../services/account-reconciliati
 type TablesDatabase = Pick<typeof db, "execute" | "transaction">;
 
 export async function ensureTables(executor: TablesDatabase = db): Promise<void> {
+  // Tour tables are retained here as well as in the Drizzle schema so existing
+  // deployments remain bootable before their next drizzle-kit push.
+  await executor.execute(sql`
+    ALTER TABLE media_assets ADD COLUMN IF NOT EXISTS asset_type TEXT NOT NULL DEFAULT 'photo'
+  `);
+  await executor.execute(sql`
+    CREATE TABLE IF NOT EXISTS tour_rooms (
+      id TEXT PRIMARY KEY,
+      listing_id TEXT NOT NULL REFERENCES listings(id) ON DELETE CASCADE,
+      panorama_asset_id TEXT NOT NULL REFERENCES media_assets(id) ON DELETE RESTRICT,
+      name TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_start BOOLEAN NOT NULL DEFAULT FALSE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await executor.execute(sql`ALTER TABLE tour_rooms ADD COLUMN IF NOT EXISTS is_start BOOLEAN NOT NULL DEFAULT FALSE`);
+  await executor.execute(sql`
+    CREATE TABLE IF NOT EXISTS tour_hotspots (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES tour_rooms(id) ON DELETE CASCADE,
+      target_room_id TEXT NOT NULL REFERENCES tour_rooms(id) ON DELETE CASCADE,
+      yaw REAL NOT NULL,
+      pitch REAL NOT NULL,
+      label TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+  await executor.execute(sql`CREATE INDEX IF NOT EXISTS tour_rooms_listing_id_idx ON tour_rooms (listing_id, sort_order)`);
+  await executor.execute(sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS tour_rooms_one_start_per_listing_idx
+    ON tour_rooms (listing_id) WHERE is_start = TRUE
+  `);
+  await executor.execute(sql`CREATE INDEX IF NOT EXISTS tour_hotspots_room_id_idx ON tour_hotspots (room_id)`);
+
   // Refuse to guess how to merge legacy accounts that canonicalize to the same
   // email. Once collisions are ruled out, normalize safe rows and enforce the
   // same lower(trim(email)) identity used by the authentication routes.

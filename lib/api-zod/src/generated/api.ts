@@ -428,7 +428,8 @@ export const GetListingResponse = zod.object({
   "isCover": zod.boolean(),
   "visionTags": zod.array(zod.string()).optional(),
   "visionRoomType": zod.string().nullish(),
-  "qualityFlag": zod.union([zod.literal('ok'),zod.literal('low_quality'),zod.literal('duplicate'),zod.literal(null)]).nullish()
+  "qualityFlag": zod.union([zod.literal('ok'),zod.literal('low_quality'),zod.literal('duplicate'),zod.literal(null)]).nullish(),
+  "assetType": zod.enum(['photo', 'panorama']).optional()
 })).optional(),
   "streetAddress": zod.string().nullish().describe('Only returned for Tier 1+ verified buyers and the seller'),
   "sellerName": zod.string().nullish(),
@@ -596,7 +597,8 @@ export const GetListingPhotosResponseItem = zod.object({
   "isCover": zod.boolean(),
   "visionTags": zod.array(zod.string()).optional(),
   "visionRoomType": zod.string().nullish(),
-  "qualityFlag": zod.union([zod.literal('ok'),zod.literal('low_quality'),zod.literal('duplicate'),zod.literal(null)]).nullish()
+  "qualityFlag": zod.union([zod.literal('ok'),zod.literal('low_quality'),zod.literal('duplicate'),zod.literal(null)]).nullish(),
+  "assetType": zod.enum(['photo', 'panorama']).optional()
 })
 export const GetListingPhotosResponse = zod.array(GetListingPhotosResponseItem)
 
@@ -621,7 +623,8 @@ export const ReorderListingPhotosResponseItem = zod.object({
   "isCover": zod.boolean(),
   "visionTags": zod.array(zod.string()).optional(),
   "visionRoomType": zod.string().nullish(),
-  "qualityFlag": zod.union([zod.literal('ok'),zod.literal('low_quality'),zod.literal('duplicate'),zod.literal(null)]).nullish()
+  "qualityFlag": zod.union([zod.literal('ok'),zod.literal('low_quality'),zod.literal('duplicate'),zod.literal(null)]).nullish(),
+  "assetType": zod.enum(['photo', 'panorama']).optional()
 })
 export const ReorderListingPhotosResponse = zod.array(ReorderListingPhotosResponseItem)
 
@@ -660,6 +663,235 @@ export const GetComparablesResponse = zod.object({
   "priceBandLow": zod.number(),
   "priceBandHigh": zod.number(),
   "disclaimer": zod.string()
+})
+
+
+/**
+ * @summary Get a listing's public virtual tour
+ */
+export const GetListingTourParams = zod.object({
+  "listingId": zod.coerce.string()
+})
+
+export const GetListingTourResponse = zod.object({
+  "listingId": zod.string(),
+  "startRoomId": zod.string().nullable(),
+  "rooms": zod.array(zod.object({
+  "id": zod.string(),
+  "listingId": zod.string().optional(),
+  "panoramaAssetId": zod.string(),
+  "panoramaUrl": zod.string(),
+  "name": zod.string(),
+  "sortOrder": zod.number(),
+  "isStart": zod.boolean(),
+  "hotspots": zod.array(zod.object({
+  "id": zod.string(),
+  "targetRoomId": zod.string(),
+  "yaw": zod.number(),
+  "pitch": zod.number(),
+  "label": zod.string().nullish()
+})).optional()
+}))
+})
+
+
+/**
+ * @summary Upload a 360 panorama asset for a listing
+ */
+export const UploadTourPanoramaParams = zod.object({
+  "listingId": zod.coerce.string()
+})
+
+export const UploadTourPanoramaBody = zod.object({
+  "file": zod.instanceof(File),
+  "roomLabel": zod.string().optional()
+})
+
+export const UploadTourPanoramaResponse = zod.object({
+  "id": zod.string(),
+  "url": zod.string(),
+  "assetType": zod.enum(['panorama'])
+})
+
+
+/**
+ * @summary Reorder tour rooms and choose the starting room
+ */
+export const ReorderTourRoomsParams = zod.object({
+  "listingId": zod.coerce.string()
+})
+
+export const ReorderTourRoomsBody = zod.object({
+  "roomIds": zod.array(zod.string()),
+  "startRoomId": zod.string().optional()
+})
+
+export const ReorderTourRoomsResponse = zod.object({
+  "listingId": zod.string(),
+  "startRoomId": zod.string().nullable(),
+  "rooms": zod.array(zod.object({
+  "id": zod.string(),
+  "listingId": zod.string().optional(),
+  "panoramaAssetId": zod.string(),
+  "panoramaUrl": zod.string(),
+  "name": zod.string(),
+  "sortOrder": zod.number(),
+  "isStart": zod.boolean(),
+  "hotspots": zod.array(zod.object({
+  "id": zod.string(),
+  "targetRoomId": zod.string(),
+  "yaw": zod.number(),
+  "pitch": zod.number(),
+  "label": zod.string().nullish()
+})).optional()
+}))
+})
+
+
+/**
+ * @summary Add a room to a listing tour
+ */
+export const CreateTourRoomParams = zod.object({
+  "listingId": zod.coerce.string()
+})
+
+
+
+
+export const CreateTourRoomBody = zod.object({
+  "name": zod.string().min(1),
+  "panoramaAssetId": zod.string(),
+  "sortOrder": zod.number().optional()
+})
+
+export const CreateTourRoomResponse = zod.object({
+  "id": zod.string(),
+  "listingId": zod.string().optional(),
+  "panoramaAssetId": zod.string(),
+  "panoramaUrl": zod.string(),
+  "name": zod.string(),
+  "sortOrder": zod.number(),
+  "isStart": zod.boolean(),
+  "hotspots": zod.array(zod.object({
+  "id": zod.string(),
+  "targetRoomId": zod.string(),
+  "yaw": zod.number(),
+  "pitch": zod.number(),
+  "label": zod.string().nullish()
+})).optional()
+})
+
+
+/**
+ * @summary Update a tour room
+ */
+export const UpdateTourRoomParams = zod.object({
+  "listingId": zod.coerce.string(),
+  "roomId": zod.coerce.string()
+})
+
+
+
+
+export const UpdateTourRoomBody = zod.object({
+  "name": zod.string().min(1).optional(),
+  "sortOrder": zod.number().optional(),
+  "isStart": zod.boolean().optional()
+})
+
+export const UpdateTourRoomResponse = zod.object({
+  "id": zod.string(),
+  "listingId": zod.string().optional(),
+  "panoramaAssetId": zod.string(),
+  "panoramaUrl": zod.string(),
+  "name": zod.string(),
+  "sortOrder": zod.number(),
+  "isStart": zod.boolean(),
+  "hotspots": zod.array(zod.object({
+  "id": zod.string(),
+  "targetRoomId": zod.string(),
+  "yaw": zod.number(),
+  "pitch": zod.number(),
+  "label": zod.string().nullish()
+})).optional()
+})
+
+
+/**
+ * @summary Delete a tour room and its hotspots
+ */
+export const DeleteTourRoomParams = zod.object({
+  "listingId": zod.coerce.string(),
+  "roomId": zod.coerce.string()
+})
+
+export const DeleteTourRoomResponse = zod.object({
+  "success": zod.boolean(),
+  "message": zod.string().optional()
+})
+
+
+/**
+ * @summary Add a hotspot linking one tour room to another
+ */
+export const CreateTourHotspotParams = zod.object({
+  "listingId": zod.coerce.string(),
+  "roomId": zod.coerce.string()
+})
+
+export const CreateTourHotspotBody = zod.object({
+  "targetRoomId": zod.string(),
+  "yaw": zod.number(),
+  "pitch": zod.number(),
+  "label": zod.string().optional()
+})
+
+export const CreateTourHotspotResponse = zod.object({
+  "id": zod.string(),
+  "targetRoomId": zod.string(),
+  "yaw": zod.number(),
+  "pitch": zod.number(),
+  "label": zod.string().nullish()
+})
+
+
+/**
+ * @summary Update a tour hotspot
+ */
+export const UpdateTourHotspotParams = zod.object({
+  "listingId": zod.coerce.string(),
+  "roomId": zod.coerce.string(),
+  "hotspotId": zod.coerce.string()
+})
+
+export const UpdateTourHotspotBody = zod.object({
+  "targetRoomId": zod.string().optional(),
+  "yaw": zod.number().optional(),
+  "pitch": zod.number().optional(),
+  "label": zod.string().optional()
+})
+
+export const UpdateTourHotspotResponse = zod.object({
+  "id": zod.string(),
+  "targetRoomId": zod.string(),
+  "yaw": zod.number(),
+  "pitch": zod.number(),
+  "label": zod.string().nullish()
+})
+
+
+/**
+ * @summary Delete a tour hotspot
+ */
+export const DeleteTourHotspotParams = zod.object({
+  "listingId": zod.coerce.string(),
+  "roomId": zod.coerce.string(),
+  "hotspotId": zod.coerce.string()
+})
+
+export const DeleteTourHotspotResponse = zod.object({
+  "success": zod.boolean(),
+  "message": zod.string().optional()
 })
 
 
@@ -1786,5 +2018,3 @@ export const GetBuyerDashboardResponse = zod.object({
   "createdAt": zod.string()
 })).optional()
 })
-
-

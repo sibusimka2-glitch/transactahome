@@ -70,12 +70,34 @@ export const mediaAssetsTable = pgTable("media_assets", {
   listingId: text("listing_id").notNull().references(() => listingsTable.id, { onDelete: "cascade" }),
   url: text("url").notNull(),
   storageKey: text("storage_key"),
+  assetType: text("asset_type", { enum: ["photo", "panorama"] }).notNull().default("photo"),
   roomLabel: text("room_label"),
   sortOrder: integer("sort_order").notNull().default(0),
   isCover: boolean("is_cover").notNull().default(false),
   visionTags: text("vision_tags").array().default([]),
   visionRoomType: text("vision_room_type"),
   qualityFlag: text("quality_flag", { enum: ["ok", "low_quality", "duplicate"] }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const tourRoomsTable = pgTable("tour_rooms", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  listingId: text("listing_id").notNull().references(() => listingsTable.id, { onDelete: "cascade" }),
+  panoramaAssetId: text("panorama_asset_id").notNull().references(() => mediaAssetsTable.id, { onDelete: "restrict" }),
+  name: text("name").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  isStart: boolean("is_start").notNull().default(false),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+export const tourHotspotsTable = pgTable("tour_hotspots", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  roomId: text("room_id").notNull().references(() => tourRoomsTable.id, { onDelete: "cascade" }),
+  targetRoomId: text("target_room_id").notNull().references(() => tourRoomsTable.id, { onDelete: "cascade" }),
+  yaw: real("yaw").notNull(),
+  pitch: real("pitch").notNull(),
+  label: text("label"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -120,4 +142,6 @@ export const insertListingSchema = createInsertSchema(listingsTable).omit({ id: 
 export type InsertListing = z.infer<typeof insertListingSchema>;
 export type Listing = typeof listingsTable.$inferSelect;
 export type MediaAsset = typeof mediaAssetsTable.$inferSelect;
+export type TourRoom = typeof tourRoomsTable.$inferSelect;
+export type TourHotspot = typeof tourHotspotsTable.$inferSelect;
 export type ViewingRequest = typeof viewingRequestsTable.$inferSelect;

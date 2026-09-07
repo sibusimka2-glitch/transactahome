@@ -10,12 +10,13 @@ import {
   useUpdateViewingRequest,
 } from "@workspace/api-client-react"
 import { PhotoUpload } from "@/components/listings/PhotoUpload"
+import { VirtualTourEditor } from "@/components/listings/VirtualTourEditor"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import {
   CheckCircle2, AlertCircle, ChevronRight, Loader2,
-  FileText, Image, ArrowRight, Home, Eye, Calendar, X, Clock,
+  FileText, Image, ArrowRight, Home, Eye, Calendar, X, Clock, Rotate3D,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useQueryClient } from "@tanstack/react-query"
@@ -361,6 +362,18 @@ function ManageListingPage() {
               <PhotoUpload listingId={listingId!} />
             </CardContent>
           </Card>
+           <Card>
+             <CardHeader className="pb-3">
+               <CardTitle className="text-base flex items-center gap-2">
+                 <Rotate3D className="h-4 w-4 text-primary" />
+                 Virtual Tour
+               </CardTitle>
+             </CardHeader>
+             <CardContent>
+               <p className="text-sm text-muted-foreground mb-4">Add 360° rooms, choose the starting room, and connect rooms with hotspots.</p>
+               <VirtualTourEditor listingId={listingId!} />
+             </CardContent>
+           </Card>
         </div>
 
         {/* Sidebar */}

@@ -5,6 +5,7 @@
  * TransactaHome API - FSBO property transaction platform for South Africa
  * OpenAPI spec version: 0.1.0
  */
+import type { MediaAssetAssetType } from './mediaAssetAssetType';
 import type { MediaAssetQualityFlag } from './mediaAssetQualityFlag';
 
 export interface MediaAsset {
@@ -19,4 +20,5 @@ export interface MediaAsset {
   visionRoomType?: string | null;
   /** @nullable */
   qualityFlag?: MediaAssetQualityFlag;
+  assetType?: MediaAssetAssetType;
 }

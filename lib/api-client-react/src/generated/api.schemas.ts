@@ -289,6 +289,7 @@ export const MediaAssetQualityFlag = {
   duplicate: 'duplicate',
 } as const;
 
+export type MediaAssetAssetType = typeof MediaAssetAssetType[keyof typeof MediaAssetAssetType];
 export interface MediaAsset {
   id: string;
   url: string;
@@ -301,6 +302,7 @@ export interface MediaAsset {
   visionRoomType?: string | null;
   /** @nullable */
   qualityFlag?: MediaAssetQualityFlag;
+  assetType?: MediaAssetAssetType;
 }
 
 export interface SuburbMarketStatsSummary {
@@ -334,6 +336,7 @@ export interface ListingSearchResult {
   limit: number;
 }
 
+export type PanoramaAssetAssetType = typeof PanoramaAssetAssetType[keyof typeof PanoramaAssetAssetType];
 export interface PhotoOrderInput {
   /** Ordered list of photo IDs */
   photoIds: string[];
@@ -1020,6 +1023,83 @@ page?: number;
 limit?: number;
 };
 
+export type ReorderTourRoomsBody = {
+  roomIds: string[];
+  startRoomId?: string;
+};
 export type GetNotificationsParams = {
 unreadOnly?: boolean;
 };
+export const MediaAssetAssetType = {
+  photo: 'photo',
+  panorama: 'panorama',
+} as const;
+
+export interface PanoramaUploadInput {
+  file: Blob;
+  roomLabel?: string;
+}
+
+export interface TourRoom {
+  id: string;
+  listingId?: string;
+  panoramaAssetId: string;
+  panoramaUrl: string;
+  name: string;
+  sortOrder: number;
+  isStart: boolean;
+  hotspots?: TourHotspot[];
+}
+
+export interface VirtualTour {
+  listingId: string;
+  /** @nullable */
+  startRoomId: string | null;
+  rooms: TourRoom[];
+}
+
+export interface TourRoomUpdate {
+  /** @minLength 1 */
+  name?: string;
+  sortOrder?: number;
+  isStart?: boolean;
+}
+
+export interface TourHotspot {
+  id: string;
+  targetRoomId: string;
+  yaw: number;
+  pitch: number;
+  /** @nullable */
+  label?: string | null;
+}
+
+export interface TourHotspotInput {
+  targetRoomId: string;
+  yaw: number;
+  pitch: number;
+  label?: string;
+}
+
+export const PanoramaAssetAssetType = {
+  panorama: 'panorama',
+} as const;
+
+export interface PanoramaAsset {
+  id: string;
+  url: string;
+  assetType: PanoramaAssetAssetType;
+}
+export interface TourHotspotUpdate {
+  targetRoomId?: string;
+  yaw?: number;
+  pitch?: number;
+  label?: string;
+}
+
+export interface TourRoomInput {
+  /** @minLength 1 */
+  name: string;
+  panoramaAssetId: string;
+  sortOrder?: number;
+}

@@ -102,7 +102,7 @@ function ListingCard({ listing, onClick }: { listing: any; onClick: () => void }
 
         {listing.hasTour && (
           <div className="absolute top-3 right-3 px-2 py-1 bg-primary/90 text-primary-foreground rounded text-[10px] font-bold tracking-wider">
-            3D TOUR
+            VIRTUAL TOUR · 360°
           </div>
         )}
       </div>

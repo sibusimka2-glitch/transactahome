@@ -109,8 +109,7 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
   
 }
 
-  return 
-{
+  return {
 
     id: t.id,
     caseId: t.caseId,
@@ -130,8 +129,7 @@ function formatTask(t: typeof caseTasksTable.$inferSelect, allTasks?: (typeof ca
     createdAt: t.createdAt.toISOString(),
     targetDays: t.targetDays ?? null,
   
-}
-;
+  };
 
 }
 
@@ -319,9 +317,7 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
     const myRole = myParty[0]?.role ?? req.userRole ?? ""
 ;
 
-    // For pros, count only tasks in their lane
-;
- admins and sellers/buyers see their own lane tasks
+    // For pros, count only tasks in their lane; admins and sellers/buyers see their own lane tasks.
     const pendingTasks = req.userRole === "admin"
       ? await db.select(
 {
@@ -335,8 +331,7 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
 ).from(caseTasksTable).where(and(eq(caseTasksTable.caseId, c.id), eq(caseTasksTable.lane, myRole as any), sql`${caseTasksTable.status} IN ('pending', 'in_progress')`))
 ;
 
-    return 
-{
+    return {
 
       id: c.id,
       listingId: c.listingId,
@@ -354,8 +349,7 @@ router.get("/cases", requireAuth, async (req: AuthRequest, res): Promise<void> =
       createdAt: c.createdAt.toISOString(),
       updatedAt: c.updatedAt.toISOString(),
     
-}
-;
+    };
 
   
 }
@@ -560,8 +554,7 @@ router.get("/cases/:caseId/timeline", requireAuth, async (req: AuthRequest, res)
 ).from(usersTable).where(eq(usersTable.id, e.createdBy))
 ;
 
-    return 
-{
+    return {
 
       id: e.id, caseId: e.caseId, eventType: e.eventType, description: e.description,
       milestone: e.milestone, stage: e.stage ?? null, createdBy: e.createdBy,
@@ -569,8 +562,7 @@ router.get("/cases/:caseId/timeline", requireAuth, async (req: AuthRequest, res)
       metadata: e.metadata ?? null,
       createdAt: e.createdAt.toISOString(),
     
-}
-;
+    };
 
   
 }
@@ -909,8 +901,7 @@ router.get("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, res
 ).from(usersTable).where(eq(usersTable.id, d.uploadedBy))
 ;
 
-    return 
-{
+    return {
 
       id: d.id, caseId: d.caseId, label: d.label, documentType: d.documentType,
       url: `/api/cases/${caseId}/documents/${d.id}/download`,
@@ -919,8 +910,7 @@ router.get("/cases/:caseId/documents", requireAuth, async (req: AuthRequest, res
       visibleToRoles: d.visibleToRoles ?? [],
       createdAt: d.createdAt.toISOString(),
     
-}
-;
+    };
 
   
 }
@@ -1922,16 +1912,7 @@ export async function createStageTasks(caseId: string, nextStage: string)
   // two concurrent progress-stage calls arrive at the same time (e.g. double-click
   // or race between admin and a party). The unique index on (case_id, title) is
   // created by ensure-tables.ts at startup.
-  const insertedIds: 
-{
- id: string
-;
- title: string
-;
- lane: TaskLane 
-}
-[] = []
-;
+  const insertedIds: { id: string; title: string; lane: TaskLane }[] = [];
 
   for (const t of templates) 
 {
@@ -1994,9 +1975,7 @@ export async function createStageTasks(caseId: string, nextStage: string)
 )
 ;
 
-    // Only track this task if it was actually inserted
-;
- skip if a concurrent call
+    // Only track this task if it was actually inserted; skip if a concurrent call
     // already inserted the same (case_id, title) and the conflict was swallowed.
     if (result.length > 0) 
 {
@@ -2444,32 +2423,16 @@ txCase.stage
     const [lockedCase] = await tx.select().from(casesTable).where(eq(casesTable.id, caseId))
 ;
 
-    if (!lockedCase) return 
-{
- error: "not_found" as const 
-}
-;
+    if (!lockedCase) return { error: "not_found" as const };
 
-    if (lockedCase.status === "cancelled") return 
-{
- alreadyCancelled: true as const 
-}
-;
+    if (lockedCase.status === "cancelled") return { alreadyCancelled: true as const };
 
-    if (lockedCase.status !== "active") return 
-{
- error: "not_active" as const, status: lockedCase.status 
-}
-;
+    if (lockedCase.status !== "active") return { error: "not_active" as const, status: lockedCase.status };
 
     if (!LAPSE_ELIGIBLE_STAGES.has(lockedCase.stage)) 
 {
 
-      return 
-{
- error: "ineligible_stage" as const, stage: lockedCase.stage 
-}
-;
+      return { error: "ineligible_stage" as const, stage: lockedCase.stage };
 
     
 }
@@ -2537,11 +2500,7 @@ txCase.stage
     
 }
 
-    return 
-{
- alreadyCancelled: false as const 
-}
-;
+    return { alreadyCancelled: false as const };
 
   
 }
@@ -3357,9 +3316,7 @@ router.patch("/cases/:caseId/clearances/:requestId", requireAuth, async (req: Au
  else if (action === "upload_certificate") 
 {
 
-    // certificateUrl is optional here — a stub marks intent
-;
- a real upload flow can provide it
+    // certificateUrl is optional here — a stub marks intent; a real upload flow can provide it.
     const urlToStore = certificateUrl ?? `/clearances/${requestId}/certificate-pending`
 ;
 

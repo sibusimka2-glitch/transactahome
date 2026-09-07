@@ -626,11 +626,16 @@ router.post("/cases/:caseId/bond/escalate", requireAuth, async (req: AuthRequest
   }
   const application = await getApplication(caseId);
   if (!application) { res.status(404).json({ error: "Submit a bond application before requesting assistance" }); return; }
-  const requestedReasons = Array.isArray(req.body?.reasons) ? req.body.reasons : [];
-  const reasons = [...new Set(requestedReasons.filter((reason: unknown): reason is string => typeof reason === "string" && COMPLEXITY_REASONS.has(reason)))];
+  const requestedReasons: unknown[] = Array.isArray(req.body?.reasons) ? req.body.reasons : [];
+  const reasons: string[] = [...new Set(requestedReasons.filter(
+    (reason): reason is string => typeof reason === "string" && COMPLEXITY_REASONS.has(reason),
+  ))];
   const defaultReason = req.userRole === "admin" ? "admin_requested_assistance" : "buyer_requested_assistance";
   if (reasons.length === 0) reasons.push(defaultReason);
-  const mergedReasons = [...new Set([...(application.complexityReasons ?? []), ...reasons])];
+  const existingReasons = Array.isArray(application.complexityReasons)
+    ? application.complexityReasons.filter((reason): reason is string => typeof reason === "string")
+    : [];
+  const mergedReasons: string[] = [...new Set([...existingReasons, ...reasons])];
   const nextStatus = application.escalationStatus === "assigned" ? "assigned" : "requested";
   const reasonsChanged = mergedReasons.length !== (application.complexityReasons ?? []).length;
   const stateChanged = application.originationMode !== "human_assisted" || application.escalationStatus !== nextStatus;
@@ -657,7 +662,8 @@ router.post("/cases/:caseId/bond/escalate", requireAuth, async (req: AuthRequest
 // Messages are stored as audit events with eventType = 'bond_message_<lenderCode>'
 
 router.get("/cases/:caseId/bond/messages/:lenderCode", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const { caseId, lenderCode } = req.params;
+  const caseId = req.params.caseId as string;
+  const lenderCode = req.params.lenderCode as string;
   if (!(await canAccessBond(caseId, req.userId!, req.userRole))) { res.status(403).json({ error: "Forbidden" }); return; }
 
   const messages = qrows(await db.execute(sql`
@@ -677,7 +683,8 @@ router.get("/cases/:caseId/bond/messages/:lenderCode", requireAuth, async (req: 
 // ─── POST /cases/:caseId/bond/messages/:lenderCode — send message ─────────────
 
 router.post("/cases/:caseId/bond/messages/:lenderCode", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const { caseId, lenderCode } = req.params;
+  const caseId = req.params.caseId as string;
+  const lenderCode = req.params.lenderCode as string;
   const { message } = req.body;
   if (!message?.trim()) { res.status(400).json({ error: "message is required" }); return; }
 

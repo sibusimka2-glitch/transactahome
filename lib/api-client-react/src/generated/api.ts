@@ -59,11 +59,14 @@ import type {
   OtpRequestInput,
   OtpSignInput,
   OtpVerifyInput,
+  PanoramaAsset,
+  PanoramaUploadInput,
   PhotoOrderInput,
   PopiaConsentInput,
   ProfileUpdate,
   ProofOfFundsInput,
   RegisterInput,
+  ReorderTourRoomsBody,
   SavedSearch,
   SavedSearchInput,
   SearchListingsParams,
@@ -71,13 +74,20 @@ import type {
   SuburbMarketStats,
   SuccessResponse,
   TimelineEvent,
+  TourHotspot,
+  TourHotspotInput,
+  TourHotspotUpdate,
+  TourRoom,
+  TourRoomInput,
+  TourRoomUpdate,
   User,
   VerificationInitInput,
   VerificationSession,
   VerificationStatus,
   ViewingRequest,
   ViewingRequestInput,
-  ViewingRequestUpdate
+  ViewingRequestUpdate,
+  VirtualTour
 } from './api.schemas';
 
 import { customFetch } from '../custom-fetch';
@@ -1728,6 +1738,676 @@ export function useGetComparables<TData = Awaited<ReturnType<typeof getComparabl
 
 
 
+
+export const getGetListingTourUrl = (listingId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour`
+}
+
+/**
+ * @summary Get a listing's public virtual tour
+ */
+export const getListingTour = async (listingId: string, options?: RequestInit): Promise<VirtualTour> => {
+
+  return customFetch<VirtualTour>(getGetListingTourUrl(listingId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetListingTourQueryKey = (listingId: string,) => {
+    return [
+    `/api/listings/${listingId}/tour`
+    ] as const;
+    }
+
+
+export const getGetListingTourQueryOptions = <TData = Awaited<ReturnType<typeof getListingTour>>, TError = ErrorType<void>>(listingId: string, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getListingTour>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetListingTourQueryKey(listingId);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getListingTour>>> = ({ signal }) => getListingTour(listingId, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: listingId !== null && listingId !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getListingTour>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetListingTourQueryResult = NonNullable<Awaited<ReturnType<typeof getListingTour>>>
+export type GetListingTourQueryError = ErrorType<void>
+
+
+/**
+ * @summary Get a listing's public virtual tour
+ */
+
+export function useGetListingTour<TData = Awaited<ReturnType<typeof getListingTour>>, TError = ErrorType<void>>(
+ listingId: string, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getListingTour>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetListingTourQueryOptions(listingId,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getUploadTourPanoramaUrl = (listingId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/panorama`
+}
+
+/**
+ * @summary Upload a 360 panorama asset for a listing
+ */
+export const uploadTourPanorama = async (listingId: string,
+    panoramaUploadInput: PanoramaUploadInput, options?: RequestInit): Promise<PanoramaAsset> => {
+    const formData = new FormData();
+formData.append(`file`, panoramaUploadInput.file);
+if(panoramaUploadInput.roomLabel !== undefined) {
+ formData.append(`roomLabel`, panoramaUploadInput.roomLabel);
+ }
+
+  return customFetch<PanoramaAsset>(getUploadTourPanoramaUrl(listingId),
+  {
+    ...options,
+    method: 'POST'
+    ,
+    body: formData
+  }
+);}
+
+
+
+
+
+export const getUploadTourPanoramaMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof uploadTourPanorama>>, TError,{listingId: string;data: BodyType<PanoramaUploadInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof uploadTourPanorama>>, TError,{listingId: string;data: BodyType<PanoramaUploadInput>}, TContext> => {
+
+const mutationKey = ['uploadTourPanorama'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof uploadTourPanorama>>, {listingId: string;data: BodyType<PanoramaUploadInput>}> = (props) => {
+          const {listingId,data} = props ?? {};
+
+          return  uploadTourPanorama(listingId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UploadTourPanoramaMutationResult = NonNullable<Awaited<ReturnType<typeof uploadTourPanorama>>>
+    export type UploadTourPanoramaMutationBody = BodyType<PanoramaUploadInput>
+    export type UploadTourPanoramaMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Upload a 360 panorama asset for a listing
+ */
+export const useUploadTourPanorama = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof uploadTourPanorama>>, TError,{listingId: string;data: BodyType<PanoramaUploadInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof uploadTourPanorama>>,
+        TError,
+        {listingId: string;data: BodyType<PanoramaUploadInput>},
+        TContext
+      > => {
+      return useMutation(getUploadTourPanoramaMutationOptions(options));
+    }
+
+export const getReorderTourRoomsUrl = (listingId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/rooms`
+}
+
+/**
+ * @summary Reorder tour rooms and choose the starting room
+ */
+export const reorderTourRooms = async (listingId: string,
+    reorderTourRoomsBody: ReorderTourRoomsBody, options?: RequestInit): Promise<VirtualTour> => {
+
+  return customFetch<VirtualTour>(getReorderTourRoomsUrl(listingId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(reorderTourRoomsBody)
+  }
+);}
+
+
+
+
+
+export const getReorderTourRoomsMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof reorderTourRooms>>, TError,{listingId: string;data: BodyType<ReorderTourRoomsBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof reorderTourRooms>>, TError,{listingId: string;data: BodyType<ReorderTourRoomsBody>}, TContext> => {
+
+const mutationKey = ['reorderTourRooms'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof reorderTourRooms>>, {listingId: string;data: BodyType<ReorderTourRoomsBody>}> = (props) => {
+          const {listingId,data} = props ?? {};
+
+          return  reorderTourRooms(listingId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ReorderTourRoomsMutationResult = NonNullable<Awaited<ReturnType<typeof reorderTourRooms>>>
+    export type ReorderTourRoomsMutationBody = BodyType<ReorderTourRoomsBody>
+    export type ReorderTourRoomsMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Reorder tour rooms and choose the starting room
+ */
+export const useReorderTourRooms = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof reorderTourRooms>>, TError,{listingId: string;data: BodyType<ReorderTourRoomsBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof reorderTourRooms>>,
+        TError,
+        {listingId: string;data: BodyType<ReorderTourRoomsBody>},
+        TContext
+      > => {
+      return useMutation(getReorderTourRoomsMutationOptions(options));
+    }
+
+export const getCreateTourRoomUrl = (listingId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/rooms`
+}
+
+/**
+ * @summary Add a room to a listing tour
+ */
+export const createTourRoom = async (listingId: string,
+    tourRoomInput: TourRoomInput, options?: RequestInit): Promise<TourRoom> => {
+
+  return customFetch<TourRoom>(getCreateTourRoomUrl(listingId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(tourRoomInput)
+  }
+);}
+
+
+
+
+
+export const getCreateTourRoomMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createTourRoom>>, TError,{listingId: string;data: BodyType<TourRoomInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createTourRoom>>, TError,{listingId: string;data: BodyType<TourRoomInput>}, TContext> => {
+
+const mutationKey = ['createTourRoom'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createTourRoom>>, {listingId: string;data: BodyType<TourRoomInput>}> = (props) => {
+          const {listingId,data} = props ?? {};
+
+          return  createTourRoom(listingId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateTourRoomMutationResult = NonNullable<Awaited<ReturnType<typeof createTourRoom>>>
+    export type CreateTourRoomMutationBody = BodyType<TourRoomInput>
+    export type CreateTourRoomMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Add a room to a listing tour
+ */
+export const useCreateTourRoom = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createTourRoom>>, TError,{listingId: string;data: BodyType<TourRoomInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createTourRoom>>,
+        TError,
+        {listingId: string;data: BodyType<TourRoomInput>},
+        TContext
+      > => {
+      return useMutation(getCreateTourRoomMutationOptions(options));
+    }
+
+export const getUpdateTourRoomUrl = (listingId: string,
+    roomId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/rooms/${roomId}`
+}
+
+/**
+ * @summary Update a tour room
+ */
+export const updateTourRoom = async (listingId: string,
+    roomId: string,
+    tourRoomUpdate: TourRoomUpdate, options?: RequestInit): Promise<TourRoom> => {
+
+  return customFetch<TourRoom>(getUpdateTourRoomUrl(listingId,roomId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(tourRoomUpdate)
+  }
+);}
+
+
+
+
+
+export const getUpdateTourRoomMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateTourRoom>>, TError,{listingId: string;roomId: string;data: BodyType<TourRoomUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateTourRoom>>, TError,{listingId: string;roomId: string;data: BodyType<TourRoomUpdate>}, TContext> => {
+
+const mutationKey = ['updateTourRoom'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateTourRoom>>, {listingId: string;roomId: string;data: BodyType<TourRoomUpdate>}> = (props) => {
+          const {listingId,roomId,data} = props ?? {};
+
+          return  updateTourRoom(listingId,roomId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateTourRoomMutationResult = NonNullable<Awaited<ReturnType<typeof updateTourRoom>>>
+    export type UpdateTourRoomMutationBody = BodyType<TourRoomUpdate>
+    export type UpdateTourRoomMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Update a tour room
+ */
+export const useUpdateTourRoom = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateTourRoom>>, TError,{listingId: string;roomId: string;data: BodyType<TourRoomUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateTourRoom>>,
+        TError,
+        {listingId: string;roomId: string;data: BodyType<TourRoomUpdate>},
+        TContext
+      > => {
+      return useMutation(getUpdateTourRoomMutationOptions(options));
+    }
+
+export const getDeleteTourRoomUrl = (listingId: string,
+    roomId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/rooms/${roomId}`
+}
+
+/**
+ * @summary Delete a tour room and its hotspots
+ */
+export const deleteTourRoom = async (listingId: string,
+    roomId: string, options?: RequestInit): Promise<SuccessResponse> => {
+
+  return customFetch<SuccessResponse>(getDeleteTourRoomUrl(listingId,roomId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteTourRoomMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteTourRoom>>, TError,{listingId: string;roomId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteTourRoom>>, TError,{listingId: string;roomId: string}, TContext> => {
+
+const mutationKey = ['deleteTourRoom'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteTourRoom>>, {listingId: string;roomId: string}> = (props) => {
+          const {listingId,roomId} = props ?? {};
+
+          return  deleteTourRoom(listingId,roomId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteTourRoomMutationResult = NonNullable<Awaited<ReturnType<typeof deleteTourRoom>>>
+
+    export type DeleteTourRoomMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Delete a tour room and its hotspots
+ */
+export const useDeleteTourRoom = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteTourRoom>>, TError,{listingId: string;roomId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof deleteTourRoom>>,
+        TError,
+        {listingId: string;roomId: string},
+        TContext
+      > => {
+      return useMutation(getDeleteTourRoomMutationOptions(options));
+    }
+
+export const getCreateTourHotspotUrl = (listingId: string,
+    roomId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/rooms/${roomId}/hotspots`
+}
+
+/**
+ * @summary Add a hotspot linking one tour room to another
+ */
+export const createTourHotspot = async (listingId: string,
+    roomId: string,
+    tourHotspotInput: TourHotspotInput, options?: RequestInit): Promise<TourHotspot> => {
+
+  return customFetch<TourHotspot>(getCreateTourHotspotUrl(listingId,roomId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(tourHotspotInput)
+  }
+);}
+
+
+
+
+
+export const getCreateTourHotspotMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createTourHotspot>>, TError,{listingId: string;roomId: string;data: BodyType<TourHotspotInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createTourHotspot>>, TError,{listingId: string;roomId: string;data: BodyType<TourHotspotInput>}, TContext> => {
+
+const mutationKey = ['createTourHotspot'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createTourHotspot>>, {listingId: string;roomId: string;data: BodyType<TourHotspotInput>}> = (props) => {
+          const {listingId,roomId,data} = props ?? {};
+
+          return  createTourHotspot(listingId,roomId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateTourHotspotMutationResult = NonNullable<Awaited<ReturnType<typeof createTourHotspot>>>
+    export type CreateTourHotspotMutationBody = BodyType<TourHotspotInput>
+    export type CreateTourHotspotMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Add a hotspot linking one tour room to another
+ */
+export const useCreateTourHotspot = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createTourHotspot>>, TError,{listingId: string;roomId: string;data: BodyType<TourHotspotInput>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createTourHotspot>>,
+        TError,
+        {listingId: string;roomId: string;data: BodyType<TourHotspotInput>},
+        TContext
+      > => {
+      return useMutation(getCreateTourHotspotMutationOptions(options));
+    }
+
+export const getUpdateTourHotspotUrl = (listingId: string,
+    roomId: string,
+    hotspotId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/rooms/${roomId}/hotspots/${hotspotId}`
+}
+
+/**
+ * @summary Update a tour hotspot
+ */
+export const updateTourHotspot = async (listingId: string,
+    roomId: string,
+    hotspotId: string,
+    tourHotspotUpdate: TourHotspotUpdate, options?: RequestInit): Promise<TourHotspot> => {
+
+  return customFetch<TourHotspot>(getUpdateTourHotspotUrl(listingId,roomId,hotspotId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(tourHotspotUpdate)
+  }
+);}
+
+
+
+
+
+export const getUpdateTourHotspotMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateTourHotspot>>, TError,{listingId: string;roomId: string;hotspotId: string;data: BodyType<TourHotspotUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof updateTourHotspot>>, TError,{listingId: string;roomId: string;hotspotId: string;data: BodyType<TourHotspotUpdate>}, TContext> => {
+
+const mutationKey = ['updateTourHotspot'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof updateTourHotspot>>, {listingId: string;roomId: string;hotspotId: string;data: BodyType<TourHotspotUpdate>}> = (props) => {
+          const {listingId,roomId,hotspotId,data} = props ?? {};
+
+          return  updateTourHotspot(listingId,roomId,hotspotId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type UpdateTourHotspotMutationResult = NonNullable<Awaited<ReturnType<typeof updateTourHotspot>>>
+    export type UpdateTourHotspotMutationBody = BodyType<TourHotspotUpdate>
+    export type UpdateTourHotspotMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Update a tour hotspot
+ */
+export const useUpdateTourHotspot = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof updateTourHotspot>>, TError,{listingId: string;roomId: string;hotspotId: string;data: BodyType<TourHotspotUpdate>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof updateTourHotspot>>,
+        TError,
+        {listingId: string;roomId: string;hotspotId: string;data: BodyType<TourHotspotUpdate>},
+        TContext
+      > => {
+      return useMutation(getUpdateTourHotspotMutationOptions(options));
+    }
+
+export const getDeleteTourHotspotUrl = (listingId: string,
+    roomId: string,
+    hotspotId: string,) => {
+
+
+
+
+  return `/api/listings/${listingId}/tour/rooms/${roomId}/hotspots/${hotspotId}`
+}
+
+/**
+ * @summary Delete a tour hotspot
+ */
+export const deleteTourHotspot = async (listingId: string,
+    roomId: string,
+    hotspotId: string, options?: RequestInit): Promise<SuccessResponse> => {
+
+  return customFetch<SuccessResponse>(getDeleteTourHotspotUrl(listingId,roomId,hotspotId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+
+export const getDeleteTourHotspotMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteTourHotspot>>, TError,{listingId: string;roomId: string;hotspotId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof deleteTourHotspot>>, TError,{listingId: string;roomId: string;hotspotId: string}, TContext> => {
+
+const mutationKey = ['deleteTourHotspot'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof deleteTourHotspot>>, {listingId: string;roomId: string;hotspotId: string}> = (props) => {
+          const {listingId,roomId,hotspotId} = props ?? {};
+
+          return  deleteTourHotspot(listingId,roomId,hotspotId,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type DeleteTourHotspotMutationResult = NonNullable<Awaited<ReturnType<typeof deleteTourHotspot>>>
+
+    export type DeleteTourHotspotMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Delete a tour hotspot
+ */
+export const useDeleteTourHotspot = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof deleteTourHotspot>>, TError,{listingId: string;roomId: string;hotspotId: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof deleteTourHotspot>>,
+        TError,
+        {listingId: string;roomId: string;hotspotId: string},
+        TContext
+      > => {
+      return useMutation(getDeleteTourHotspotMutationOptions(options));
+    }
 
 export const getGetComplianceChecklistUrl = (listingId: string,) => {
 
@@ -4545,10 +5225,3 @@ export function useGetBuyerDashboard<TData = Awaited<ReturnType<typeof getBuyerD
 
   return withQueryKey(query, queryOptions.queryKey);
 }
-
-
-
-
-
-
-

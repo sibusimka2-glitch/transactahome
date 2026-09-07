@@ -53,7 +53,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     res.status(400).json({ error: "A valid email address is required" });
     return;
   }
-  const normalizedEmail = parsedEmail.data;
+  const normalizedEmail = canonicalEmail(email);
   const [existing] = await db
     .select({ id: usersTable.id })
     .from(usersTable)
@@ -64,21 +64,12 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const token = authHeader.slice(7);
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   let registrationResult: { user: typeof usersTable.$inferSelect; linkedInvites: number };
   try {
     registrationResult = await db.transaction(async (tx) => {
-      const [user] = await tx.insert(usersTable).values({
-        email: normalizedEmail,
-        passwordHash,
-        firstName,
-        lastName,
-        phone: phone ?? null,
-        role: "individual",
-        capabilities: ["buyer"],
-        popiaConsentAt: new Date(),
-      }).returning();
+  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
 
       await tx.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
@@ -173,10 +164,7 @@ router.post("/auth/login", async (req, res): Promise<void> => {
   }
 
   const normalizedEmail = canonicalEmail(email);
-  const [user] = await db
-    .select()
-    .from(usersTable)
-    .where(sql`lower(trim(${usersTable.email})) = ${normalizedEmail}`);
+  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
   if (!user) {
     res.status(401).json({ error: "Invalid credentials" });
     return;
@@ -188,8 +176,8 @@ router.post("/auth/login", async (req, res): Promise<void> => {
     return;
   }
 
-  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const token = authHeader.slice(7);
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
   req.log.info({ userId: user.id }, "User logged in");
@@ -208,7 +196,7 @@ router.post("/auth/logout", requireAuth, async (req: AuthRequest, res): Promise<
 
 // GET /auth/me
 router.get("/auth/me", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!));
+  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
   if (!user) { res.status(401).json({ error: "User not found" }); return; }
   res.json(formatUser(user));
 });

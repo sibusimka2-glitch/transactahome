@@ -14,6 +14,7 @@ import uploadRouter from "./upload";
 import bondRouter from "./bond";
 import capabilitiesRouter from "./capabilities";
 import adminRouter from "./admin";
+import toursRouter from "./tours";
 
 const router: IRouter = Router();
 
@@ -21,6 +22,7 @@ router.use(healthRouter);
 router.use(authRouter);
 router.use(capabilitiesRouter);
 router.use(listingsRouter);
+router.use(toursRouter);
 router.use(complianceRouter);
 router.use(verificationRouter);
 router.use(savedSearchesRouter);

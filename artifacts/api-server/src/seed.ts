@@ -15,6 +15,8 @@ import {
   usersTable,
   listingsTable,
   mediaAssetsTable,
+  tourRoomsTable,
+  tourHotspotsTable,
   complianceItemsTable,
   verificationRecordsTable,
   savedSearchesTable,
@@ -31,7 +33,7 @@ import {
   sessionsTable,
   otpCodesTable,
 } from "@workspace/db";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getComplianceItemsForListing } from "./lib/compliance-items";
 import { ensureTables } from "./lib/ensure-tables";
 
@@ -448,6 +450,28 @@ async function seedListings(seller1Id: string, seller2Id: string) {
       // @ts-ignore
       sql`${listingsTable.id} = ${listing.id}`
     );
+  }
+
+  // One public, linked multi-room 360° tour for the first live listing.
+  const tourListing = insertedListings.find(listing => listing.status === "live");
+  if (tourListing) {
+    const [loungePanorama, kitchenPanorama, gardenPanorama] = await db.insert(mediaAssetsTable).values([
+      { listingId: tourListing.id, url: "https://images.unsplash.com/photo-1555041469-a586c61ea9bc?w=2400&q=85", assetType: "panorama", roomLabel: "Lounge panorama" },
+      { listingId: tourListing.id, url: "https://images.unsplash.com/photo-1556909114-f6e7ad7d3136?w=2400&q=85", assetType: "panorama", roomLabel: "Kitchen panorama" },
+      { listingId: tourListing.id, url: "https://images.unsplash.com/photo-1416879595882-3373a0480b5b?w=2400&q=85", assetType: "panorama", roomLabel: "Garden panorama" },
+    ]).returning();
+    const [lounge, kitchen, garden] = await db.insert(tourRoomsTable).values([
+      { listingId: tourListing.id, panoramaAssetId: loungePanorama.id, name: "Lounge", sortOrder: 0, isStart: true },
+      { listingId: tourListing.id, panoramaAssetId: kitchenPanorama.id, name: "Kitchen", sortOrder: 1 },
+      { listingId: tourListing.id, panoramaAssetId: gardenPanorama.id, name: "Garden patio", sortOrder: 2 },
+    ]).returning();
+    await db.insert(tourHotspotsTable).values([
+      { roomId: lounge.id, targetRoomId: kitchen.id, yaw: 72, pitch: -4, label: "Kitchen" },
+      { roomId: kitchen.id, targetRoomId: lounge.id, yaw: -108, pitch: -3, label: "Lounge" },
+      { roomId: lounge.id, targetRoomId: garden.id, yaw: 168, pitch: -6, label: "Garden patio" },
+      { roomId: garden.id, targetRoomId: lounge.id, yaw: -12, pitch: 1, label: "Back inside" },
+    ]);
+    await db.update(listingsTable).set({ hasTour: true }).where(eq(listingsTable.id, tourListing.id));
   }
 
   // Add compliance items for each listing

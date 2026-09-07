@@ -17,6 +17,8 @@ tags:
     description: Property listings
   - name: photos
     description: Listing photo management
+  - name: tours
+    description: 360 degree virtual property tours
   - name: compliance
     description: Seller compliance checklist
   - name: verification
@@ -550,6 +552,190 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ComparablesResult"
+
+  # ─── VIRTUAL TOURS ───────────────────────────────────────────────────
+  /listings/{listingId}/tour:
+    get:
+      operationId: getListingTour
+      tags: [tours]
+      summary: Get a listing's public virtual tour
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      responses:
+        "200":
+          description: Tour rooms and navigation hotspots
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VirtualTour"
+        "404":
+          description: Tour is unavailable
+  /listings/{listingId}/tour/panorama:
+    post:
+      operationId: uploadTourPanorama
+      tags: [tours]
+      summary: Upload a 360 panorama asset for a listing
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: "#/components/schemas/PanoramaUploadInput" }
+      responses:
+        "201":
+          description: Panorama uploaded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PanoramaAsset"
+
+  /listings/{listingId}/tour/rooms:
+    patch:
+      operationId: reorderTourRooms
+      tags: [tours]
+      summary: Reorder tour rooms and choose the starting room
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [roomIds]
+              properties:
+                roomIds:
+                  type: array
+                  items: { type: string }
+                startRoomId: { type: string }
+      responses:
+        "200":
+          description: Tour reordered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VirtualTour" }
+    post:
+      operationId: createTourRoom
+      tags: [tours]
+      summary: Add a room to a listing tour
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TourRoomInput" }
+      responses:
+        "201":
+          description: Room created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TourRoom" }
+
+  /listings/{listingId}/tour/rooms/{roomId}:
+    patch:
+      operationId: updateTourRoom
+      tags: [tours]
+      summary: Update a tour room
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+        - $ref: "#/components/parameters/RoomId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TourRoomUpdate" }
+      responses:
+        "200":
+          description: Room updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TourRoom" }
+    delete:
+      operationId: deleteTourRoom
+      tags: [tours]
+      summary: Delete a tour room and its hotspots
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+        - $ref: "#/components/parameters/RoomId"
+      responses:
+        "200":
+          description: Room deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessResponse" }
+
+  /listings/{listingId}/tour/rooms/{roomId}/hotspots:
+    post:
+      operationId: createTourHotspot
+      tags: [tours]
+      summary: Add a hotspot linking one tour room to another
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+        - $ref: "#/components/parameters/RoomId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TourHotspotInput" }
+      responses:
+        "201":
+          description: Hotspot created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TourHotspot" }
+
+  /listings/{listingId}/tour/rooms/{roomId}/hotspots/{hotspotId}:
+    patch:
+      operationId: updateTourHotspot
+      tags: [tours]
+      summary: Update a tour hotspot
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+        - $ref: "#/components/parameters/RoomId"
+        - $ref: "#/components/parameters/HotspotId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TourHotspotUpdate" }
+      responses:
+        "200":
+          description: Hotspot updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TourHotspot" }
+    delete:
+      operationId: deleteTourHotspot
+      tags: [tours]
+      summary: Delete a tour hotspot
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ListingId"
+        - $ref: "#/components/parameters/RoomId"
+        - $ref: "#/components/parameters/HotspotId"
+      responses:
+        "200":
+          description: Hotspot deleted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SuccessResponse" }
 
   # ─── COMPLIANCE ─────────────────────────────────────────────────────
   /listings/{listingId}/compliance:
@@ -1334,6 +1520,27 @@ paths:
                 $ref: "#/components/schemas/BuyerDashboard"
 
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+  parameters:
+    ListingId:
+      name: listingId
+      in: path
+      required: true
+      schema: { type: string }
+    RoomId:
+      name: roomId
+      in: path
+      required: true
+      schema: { type: string }
+    HotspotId:
+      name: hotspotId
+      in: path
+      required: true
+      schema: { type: string }
   schemas:
     HealthStatus:
       type: object
@@ -1723,6 +1930,92 @@ components:
         qualityFlag:
           type: ["string", "null"]
           enum: [ok, low_quality, duplicate, null]
+        assetType:
+          type: string
+          enum: [photo, panorama]
+
+    PanoramaAsset:
+      type: object
+      required: [id, url, assetType]
+      properties:
+        id: { type: string }
+        url: { type: string }
+        assetType: { type: string, enum: [panorama] }
+
+    PanoramaUploadInput:
+      type: object
+      required: [file]
+      properties:
+        file: { type: string, format: binary }
+        roomLabel: { type: string }
+
+    TourHotspot:
+      type: object
+      required: [id, targetRoomId, yaw, pitch]
+      properties:
+        id: { type: string }
+        targetRoomId: { type: string }
+        yaw: { type: number }
+        pitch: { type: number }
+        label: { type: ["string", "null"] }
+
+    TourRoom:
+      type: object
+      required: [id, panoramaAssetId, panoramaUrl, name, sortOrder, isStart]
+      properties:
+        id: { type: string }
+        listingId: { type: string }
+        panoramaAssetId: { type: string }
+        panoramaUrl: { type: string }
+        name: { type: string }
+        sortOrder: { type: integer }
+        isStart: { type: boolean }
+        hotspots:
+          type: array
+          items: { $ref: "#/components/schemas/TourHotspot" }
+
+    VirtualTour:
+      type: object
+      required: [listingId, startRoomId, rooms]
+      properties:
+        listingId: { type: string }
+        startRoomId:
+          type: ["string", "null"]
+        rooms:
+          type: array
+          items: { $ref: "#/components/schemas/TourRoom" }
+
+    TourRoomInput:
+      type: object
+      required: [name, panoramaAssetId]
+      properties:
+        name: { type: string, minLength: 1 }
+        panoramaAssetId: { type: string }
+        sortOrder: { type: integer }
+
+    TourRoomUpdate:
+      type: object
+      properties:
+        name: { type: string, minLength: 1 }
+        sortOrder: { type: integer }
+        isStart: { type: boolean }
+
+    TourHotspotInput:
+      type: object
+      required: [targetRoomId, yaw, pitch]
+      properties:
+        targetRoomId: { type: string }
+        yaw: { type: number }
+        pitch: { type: number }
+        label: { type: string }
+
+    TourHotspotUpdate:
+      type: object
+      properties:
+        targetRoomId: { type: string }
+        yaw: { type: number }
+        pitch: { type: number }
+        label: { type: string }
 
     PhotoOrderInput:
       type: object

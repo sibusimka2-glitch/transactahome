@@ -4,7 +4,7 @@ import path from "path";
 import fs from "fs";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { db, mediaAssetsTable, listingsTable } from "@workspace/db";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { visionService } from "../lib/vision-service";
 
 const router: IRouter = Router();
@@ -23,7 +23,7 @@ const storage = multer.diskStorage({
   },
 });
 
-const upload = multer({
+export const upload = multer({
   storage,
   limits: { fileSize: 20 * 1024 * 1024 }, // 20MB
   fileFilter: (_req, file, cb) => {
@@ -63,7 +63,9 @@ router.post("/listings/:listingId/upload-photo", requireAuth, upload.single("fil
   const visionResult = await visionService.analyzeListingPhoto(req.file.originalname, roomLabel);
 
   // Count existing photos to determine sort order
-  const [countResult] = await db.select({ count: sql<number>`count(*)` }).from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, listingId));
+  const [countResult] = await db.select({ count: sql<number>`count(*)` }).from(mediaAssetsTable).where(
+    and(eq(mediaAssetsTable.listingId, listingId), eq(mediaAssetsTable.assetType, "photo"))
+  );
   const count = Number(countResult?.count ?? 0);
   const isFirst = count === 0;
 

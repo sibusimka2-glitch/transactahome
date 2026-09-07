@@ -212,7 +212,7 @@ router.get("/listings/:listingId", optionalAuth, async (req: AuthRequest, res): 
     }
   }
 
-  const photos = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, id)).orderBy(mediaAssetsTable.sortOrder);
+  const photos = await db.select().from(mediaAssetsTable).where(and(eq(mediaAssetsTable.listingId, id), eq(mediaAssetsTable.assetType, "photo"))).orderBy(mediaAssetsTable.sortOrder);
 
   // Suburb stats for context
   const [stats] = await db.select().from(suburbMarketStatsTable).where(ilike(suburbMarketStatsTable.suburb, listing.suburb));
@@ -337,7 +337,7 @@ router.patch("/listings/:listingId/status", requireAuth, async (req: AuthRequest
 // GET /listings/:listingId/photos
 router.get("/listings/:listingId/photos", optionalAuth, async (req: AuthRequest, res): Promise<void> => {
   const id = Array.isArray(req.params.listingId) ? req.params.listingId[0] : req.params.listingId;
-  const photos = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, id)).orderBy(mediaAssetsTable.sortOrder);
+  const photos = await db.select().from(mediaAssetsTable).where(and(eq(mediaAssetsTable.listingId, id), eq(mediaAssetsTable.assetType, "photo"))).orderBy(mediaAssetsTable.sortOrder);
   res.json(photos.map(p => ({
     id: p.id,
     url: p.url,
@@ -360,22 +360,22 @@ router.patch("/listings/:listingId/photos", requireAuth, async (req: AuthRequest
   const { photoIds, coverId } = req.body;
   if (!Array.isArray(photoIds)) { res.status(400).json({ error: "photoIds required" }); return; }
 
-  await db.update(mediaAssetsTable).set({ isCover: false }).where(eq(mediaAssetsTable.listingId, id));
+  await db.update(mediaAssetsTable).set({ isCover: false }).where(and(eq(mediaAssetsTable.listingId, id), eq(mediaAssetsTable.assetType, "photo")));
 
   for (let i = 0; i < photoIds.length; i++) {
     await db.update(mediaAssetsTable)
       .set({ sortOrder: i, isCover: photoIds[i] === coverId })
-      .where(and(eq(mediaAssetsTable.id, photoIds[i]), eq(mediaAssetsTable.listingId, id)));
+      .where(and(eq(mediaAssetsTable.id, photoIds[i]), eq(mediaAssetsTable.listingId, id), eq(mediaAssetsTable.assetType, "photo")));
   }
 
   if (coverId) {
-    const [cover] = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.id, coverId));
+    const [cover] = await db.select().from(mediaAssetsTable).where(and(eq(mediaAssetsTable.id, coverId), eq(mediaAssetsTable.listingId, id), eq(mediaAssetsTable.assetType, "photo")));
     if (cover) {
       await db.update(listingsTable).set({ coverPhotoUrl: cover.url }).where(eq(listingsTable.id, id));
     }
   }
 
-  const photos = await db.select().from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, id)).orderBy(mediaAssetsTable.sortOrder);
+  const photos = await db.select().from(mediaAssetsTable).where(and(eq(mediaAssetsTable.listingId, id), eq(mediaAssetsTable.assetType, "photo"))).orderBy(mediaAssetsTable.sortOrder);
   res.json(photos.map(p => ({
     id: p.id, url: p.url, roomLabel: p.roomLabel ?? null,
     sortOrder: p.sortOrder, isCover: p.isCover,
@@ -389,8 +389,8 @@ router.delete("/listings/:listingId/photos/:photoId", requireAuth, async (req: A
   const photoId = Array.isArray(req.params.photoId) ? req.params.photoId[0] : req.params.photoId;
   const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, listingId));
   if (!listing || listing.sellerId !== req.userId) { res.status(403).json({ error: "Forbidden" }); return; }
-  await db.delete(mediaAssetsTable).where(and(eq(mediaAssetsTable.id, photoId), eq(mediaAssetsTable.listingId, listingId)));
-  const count = await db.select({ count: sql<number>`count(*)` }).from(mediaAssetsTable).where(eq(mediaAssetsTable.listingId, listingId));
+  await db.delete(mediaAssetsTable).where(and(eq(mediaAssetsTable.id, photoId), eq(mediaAssetsTable.listingId, listingId), eq(mediaAssetsTable.assetType, "photo")));
+  const count = await db.select({ count: sql<number>`count(*)` }).from(mediaAssetsTable).where(and(eq(mediaAssetsTable.listingId, listingId), eq(mediaAssetsTable.assetType, "photo")));
   await db.update(listingsTable).set({ photoCount: Number(count[0]?.count ?? 0) }).where(eq(listingsTable.id, listingId));
   res.json({ success: true, message: "Photo deleted" });
 });

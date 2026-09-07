@@ -18,6 +18,8 @@ import {
   ShieldAlert, ArrowRight, Heart, Calendar, Clock, CheckCircle2, Loader2, TrendingUp, Info,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { VirtualTourViewer } from "@/components/listings/VirtualTourViewer"
+import { useVirtualTour } from "@/lib/virtual-tour"
 
 // ── Time slot options (8 am – 6 pm, 30 min steps) ─────────────────────────────
 const TIME_SLOTS = Array.from({ length: 20 }, (_, i) => {
@@ -128,6 +130,22 @@ function ViewingDialog({
   )
 }
 
+function VirtualTourDialog({ listingId, open, onClose }: { listingId: string; open: boolean; onClose: () => void }) {
+  const { data: tour, isLoading, isError, refetch } = useVirtualTour(listingId, open)
+  return (
+    <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
+      <DialogContent className="max-w-5xl p-0 overflow-hidden">
+        <DialogHeader className="p-5 pb-0"><DialogTitle className="flex items-center gap-2">360° Virtual Tour</DialogTitle></DialogHeader>
+        <div className="p-5 pt-3">
+          {isLoading ? <div className="h-[50vh] flex items-center justify-center text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin mr-2" /> Loading virtual tour…</div>
+            : isError ? <div className="h-56 flex flex-col items-center justify-center gap-3 text-muted-foreground">This virtual tour could not be loaded.<Button variant="outline" onClick={() => refetch()}>Try again</Button></div>
+              : <VirtualTourViewer rooms={tour?.rooms ?? []} startRoomId={tour?.startRoomId} />}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 // ── Comparables section ────────────────────────────────────────────────────────
 function ComparablesSection({ listingId }: { listingId: string }) {
   const { data: comps, isLoading } = useGetComparables(listingId, {
@@ -198,6 +216,7 @@ export default function ListingDetail() {
   const { toast } = useToast()
   const queryClient = useQueryClient()
   const [viewingOpen, setViewingOpen] = useState(false)
+  const [tourOpen, setTourOpen] = useState(false)
 
   const { data: listing, isLoading: isListingLoading } = useGetListing(id as string, {
     query: { enabled: !!id } as any,
@@ -250,11 +269,13 @@ export default function ListingDetail() {
   const viewerTier = (listing as any).viewerTier ?? 0
   const isTier1 = viewerTier >= 1
   const userTier = user?.verificationTier ?? 0
+  const hasTour = Boolean((listing as any).hasTour)
 
   return (
     <div className="container py-8">
       {/* Viewing dialog */}
       <ViewingDialog listingId={id!} open={viewingOpen} onClose={() => setViewingOpen(false)} />
+      <VirtualTourDialog listingId={id!} open={tourOpen} onClose={() => setTourOpen(false)} />
 
       {/* Header */}
       <div className="mb-6 flex flex-col md:flex-row justify-between items-start md:items-end gap-4">
@@ -266,6 +287,7 @@ export default function ListingDetail() {
             <span className="px-2.5 py-1 bg-primary/10 text-primary rounded text-xs font-semibold uppercase tracking-wider">
               FSBO No Commission
             </span>
+            {hasTour && <button onClick={() => setTourOpen(true)} className="px-2.5 py-1 bg-primary text-primary-foreground rounded text-xs font-semibold uppercase tracking-wider" data-testid="button-open-virtual-tour">Virtual Tour · 360°</button>}
           </div>
           <h1 className="text-3xl md:text-4xl font-display font-bold">
             {isTier1 && listing.streetAddress ? listing.streetAddress : `${listing.suburb}, ${listing.city}`}
@@ -309,6 +331,7 @@ export default function ListingDetail() {
               <Home className="h-16 w-16 text-muted-foreground/30" />
             </div>
           )}
+          {hasTour && <Button size="sm" className="absolute bottom-4 left-4 shadow-lg" onClick={() => setTourOpen(true)} data-testid="button-open-tour-gallery">View 360° Virtual Tour</Button>}
         </div>
         <div className="hidden md:grid grid-rows-2 gap-2 h-full">
           <div className="bg-muted h-full">
