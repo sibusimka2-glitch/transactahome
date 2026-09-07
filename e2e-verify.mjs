@@ -467,10 +467,35 @@ async function runPathA() {
   const taskNotificationsBeforeRegression = beforeNotifications.filter(
     n => n.caseId === caseId && n.type === "task_assigned",
   );
-  const regressRes = await api("POST", `/api/cases/${caseId}/regress-stage`, {
-    reason: "Deeds office rejection — missing bond documents",
-  }, ATTY_TOKEN);
-  check("Regress lodgement 200", regressRes.status === 200, JSON.stringify(regressRes.data));
+  const sellerNotificationsBeforeRegression = await api("GET", "/api/notifications", null, SELLER_TOKEN);
+  check("Seller notifications load before concurrent regression",
+    sellerNotificationsBeforeRegression.status === 200,
+    JSON.stringify(sellerNotificationsBeforeRegression.data));
+  const sellerRejectionsBefore = (Array.isArray(sellerNotificationsBeforeRegression.data)
+    ? sellerNotificationsBeforeRegression.data
+    : []).filter(n => n.caseId === caseId && n.type === "milestone" && n.title === "Deeds Office rejection");
+  const timelineBeforeRegression = await api("GET", `/api/cases/${caseId}/timeline`, null, ATTY_TOKEN);
+  check("Case timeline loads before concurrent regression",
+    timelineBeforeRegression.status === 200,
+    JSON.stringify(timelineBeforeRegression.data));
+  const regressionEventsBefore = (Array.isArray(timelineBeforeRegression.data)
+    ? timelineBeforeRegression.data
+    : []).filter(event => event.eventType === "stage_regressed");
+  const [firstRegression, secondRegression] = await Promise.all([
+    api("POST", `/api/cases/${caseId}/regress-stage`, {
+      reason: "Deeds office rejection — missing bond documents",
+    }, ATTY_TOKEN),
+    api("POST", `/api/cases/${caseId}/regress-stage`, {
+      reason: "Deeds office rejection — simultaneous duplicate click",
+    }, ATTY_TOKEN),
+  ]);
+  const regressionResponses = [firstRegression, secondRegression];
+  const successfulRegressions = regressionResponses.filter(result => result.status === 200);
+  const rejectedRegressions = regressionResponses.filter(result => result.status === 409);
+  check("Exactly one concurrent lodgement regression succeeds",
+    successfulRegressions.length === 1 && rejectedRegressions.length === 1,
+    regressionResponses.map(result => `${result.status}:${JSON.stringify(result.data)}`).join(" | "));
+  const regressRes = successfulRegressions[0];
   check("Stage = compliance_clearances after regress",
     regressRes.data?.stage === "compliance_clearances", `got ${regressRes.data?.stage}`);
   const tasksAfterRegression = await api("GET", `/api/cases/${caseId}/tasks`, null, ATTY_TOKEN);
@@ -500,6 +525,26 @@ async function runPathA() {
   check("Attorney notification count does not increase on regression",
     afterNotifications.length === beforeNotifications.length,
     `before=${beforeNotifications.length}, after=${afterNotifications.length}`);
+  const sellerNotificationsAfterRegression = await api("GET", "/api/notifications", null, SELLER_TOKEN);
+  check("Seller notifications load after concurrent regression",
+    sellerNotificationsAfterRegression.status === 200,
+    JSON.stringify(sellerNotificationsAfterRegression.data));
+  const sellerRejectionsAfter = (Array.isArray(sellerNotificationsAfterRegression.data)
+    ? sellerNotificationsAfterRegression.data
+    : []).filter(n => n.caseId === caseId && n.type === "milestone" && n.title === "Deeds Office rejection");
+  check("Concurrent regression creates one rejection notification per recipient",
+    sellerRejectionsAfter.length === sellerRejectionsBefore.length + 1,
+    `before=${sellerRejectionsBefore.length}, after=${sellerRejectionsAfter.length}`);
+  const timelineAfterRegression = await api("GET", `/api/cases/${caseId}/timeline`, null, ATTY_TOKEN);
+  check("Case timeline loads after concurrent regression",
+    timelineAfterRegression.status === 200,
+    JSON.stringify(timelineAfterRegression.data));
+  const regressionEventsAfter = (Array.isArray(timelineAfterRegression.data)
+    ? timelineAfterRegression.data
+    : []).filter(event => event.eventType === "stage_regressed");
+  check("Concurrent regression creates one rejection audit event",
+    regressionEventsAfter.length === regressionEventsBefore.length + 1,
+    `before=${regressionEventsBefore.length}, after=${regressionEventsAfter.length}`);
 
   // Step 24: Re-progress lodgement
   console.log("\n📋 Step 24: Re-lodge after fix…");

@@ -2290,72 +2290,88 @@ router.post("/cases/:caseId/regress-stage", requireAuth, async (req: AuthRequest
     res.status(403).json({ error: "Only the transfer attorney or admin can record a Deeds Office rejection" }); return;
   }
 
-  const currentStage = txCase.stage;
-  const previousStage = STAGE_REGRESSION[currentStage];
-  if (!previousStage) {
-    res.status(400).json({
-      error: `Stage "${currentStage}" cannot be regressed. Regression is only supported from: ${Object.keys(STAGE_REGRESSION).join(", ")}`,
-    });
-    return;
-  }
-
   const { reason, rejectionNote } = req.body;
   const note = rejectionNote ?? reason ?? "Deeds Office rejection recorded";
   if (!note?.trim()) {
     res.status(400).json({ error: "rejectionNote or reason is required" }); return;
   }
 
-  // Regress the stage
-  await db.update(casesTable).set({ stage: previousStage as any }).where(eq(casesTable.id, caseId));
+  const regression = await db.transaction(async trx => {
+    const lockedRows = qrows(await trx.execute(
+      sql`SELECT stage FROM cases WHERE id = ${caseId} FOR UPDATE`
+    ));
+    if (lockedRows.length === 0) return { kind: "not_found" as const };
 
-  // Tasks from the stage being left are no longer actionable. Cancel them so
-  // professionals do not continue to see stale work after the regression.
-  const regressedStageTitles = (STAGE_TASKS[currentStage] ?? []).map(t => t.title);
-  if (regressedStageTitles.length > 0) {
-    await db.update(caseTasksTable)
-      .set({ status: "cancelled", completedAt: null })
-      .where(and(
-        eq(caseTasksTable.caseId, caseId),
-        inArray(caseTasksTable.title, regressedStageTitles),
-        ne(caseTasksTable.status, "cancelled")
-      ));
-  }
+    const currentStage = lockedRows[0].stage as string;
+    const previousStage = STAGE_REGRESSION[currentStage];
+    if (!previousStage) {
+      return { kind: "conflict" as const, currentStage };
+    }
 
-  // Reopen only work belonging to the destination stage.
-  const destinationStageTitles = (STAGE_TASKS[previousStage] ?? []).map(t => t.title);
-  if (destinationStageTitles.length > 0) {
-    await db.update(caseTasksTable)
-      .set({ status: "pending", completedAt: null })
-      .where(and(
-        eq(caseTasksTable.caseId, caseId),
-        inArray(caseTasksTable.title, destinationStageTitles),
-        ne(caseTasksTable.status, "cancelled")
-      ));
-  }
+    await trx.update(casesTable).set({ stage: previousStage as any }).where(eq(casesTable.id, caseId));
 
-  // Write audit event with the rejection note
-  await db.insert(auditEventsTable).values({
-    caseId, eventType: "stage_regressed",
-    description: `Deeds Office rejection: case regressed from ${currentStage.replace(/_/g, " ")} to ${previousStage.replace(/_/g, " ")}. Note: ${note}`,
-    milestone: true, stage: previousStage, createdBy: req.userId!,
-    metadata: { reason: note, regressedFrom: currentStage, regressedTo: previousStage },
+    // Tasks from the stage being left are no longer actionable. Cancel them so
+    // professionals do not continue to see stale work after the regression.
+    const regressedStageTitles = (STAGE_TASKS[currentStage] ?? []).map(t => t.title);
+    if (regressedStageTitles.length > 0) {
+      await trx.update(caseTasksTable)
+        .set({ status: "cancelled", completedAt: null })
+        .where(and(
+          eq(caseTasksTable.caseId, caseId),
+          inArray(caseTasksTable.title, regressedStageTitles),
+          ne(caseTasksTable.status, "cancelled")
+        ));
+    }
+
+    // Reopen only work belonging to the destination stage.
+    const destinationStageTitles = (STAGE_TASKS[previousStage] ?? []).map(t => t.title);
+    if (destinationStageTitles.length > 0) {
+      await trx.update(caseTasksTable)
+        .set({ status: "pending", completedAt: null })
+        .where(and(
+          eq(caseTasksTable.caseId, caseId),
+          inArray(caseTasksTable.title, destinationStageTitles),
+          ne(caseTasksTable.status, "cancelled")
+        ));
+    }
+
+    await trx.insert(auditEventsTable).values({
+      caseId, eventType: "stage_regressed",
+      description: `Deeds Office rejection: case regressed from ${currentStage.replace(/_/g, " ")} to ${previousStage.replace(/_/g, " ")}. Note: ${note}`,
+      milestone: true, stage: previousStage, createdBy: req.userId!,
+      metadata: { reason: note, regressedFrom: currentStage, regressedTo: previousStage },
+    });
+
+    const parties = await trx.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
+    const toNotify = parties.filter(p => p.userId && p.userId !== req.userId);
+    if (toNotify.length > 0) {
+      await trx.insert(notificationsTable).values(
+        toNotify.map(p => ({
+          userId: p.userId!,
+          type: "milestone" as const,
+          title: "Deeds Office rejection",
+          message: `The case has been returned to ${previousStage.replace(/_/g, " ")} following a Deeds Office rejection. Reason: ${note}`,
+          caseId,
+          actionUrl: `/cases/${caseId}`,
+        }))
+      );
+    }
+
+    return { kind: "regressed" as const, currentStage, previousStage };
   });
 
-  // Notify all parties
-  const parties = await db.select().from(casePartiesTable).where(eq(casePartiesTable.caseId, caseId));
-  const toNotify = parties.filter(p => p.userId && p.userId !== req.userId);
-  if (toNotify.length > 0) {
-    await db.insert(notificationsTable).values(
-      toNotify.map(p => ({
-        userId: p.userId!,
-        type: "milestone" as const,
-        title: "Deeds Office rejection",
-        message: `The case has been returned to ${previousStage.replace(/_/g, " ")} following a Deeds Office rejection. Reason: ${note}`,
-        caseId,
-        actionUrl: `/cases/${caseId}`,
-      }))
-    );
+  if (regression.kind === "not_found") {
+    res.status(404).json({ error: "Case not found" });
+    return;
   }
+  if (regression.kind === "conflict") {
+    res.status(409).json({
+      error: `Stage "${regression.currentStage}" cannot be regressed. Regression is only supported from: ${Object.keys(STAGE_REGRESSION).join(", ")}`,
+    });
+    return;
+  }
+
+  const { currentStage, previousStage } = regression;
 
   res.json({
     caseId,
