@@ -93,7 +93,7 @@ interface ApplicationState {
   complexityReasons: string[]
 }
 
-interface BondData {
+export interface BondData {
   application: ApplicationState | null
   offers: Offer[]
   rankedOffers: string[]
@@ -102,7 +102,7 @@ interface BondData {
   applicationHistory: Array<{ application: ApplicationState; offers: Offer[] }>
 }
 
-function OfferCard({ offer, rank, onAccept, accepting, disabled }: {
+export function OfferCard({ offer, rank, onAccept, accepting, disabled }: {
   offer: Offer
   rank: number
   onAccept: () => void
@@ -197,7 +197,7 @@ function OfferCard({ offer, rank, onAccept, accepting, disabled }: {
   )
 }
 
-function HistoricalRound({ application, offers, roundNumber }: {
+export function HistoricalRound({ application, offers, roundNumber }: {
   application: ApplicationState
   offers: Offer[]
   roundNumber: number
@@ -252,24 +252,63 @@ function HistoricalRound({ application, offers, roundNumber }: {
   )
 }
 
+export function BondRoundHistory({ history, initiallyOpen = false }: {
+  history: BondData["applicationHistory"]
+  initiallyOpen?: boolean
+}) {
+  const [historyOpen, setHistoryOpen] = useState(initiallyOpen)
+
+  if (history.length === 0) return null
+
+  return (
+    <div className="rounded-lg border bg-muted/20">
+      <button type="button" className="flex w-full items-center justify-between p-3 text-left text-sm font-medium" onClick={() => setHistoryOpen(open => !open)}>
+        <span>
+          Earlier application rounds
+          <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+            ({history.length})
+          </span>
+        </span>
+        <ChevronDown className={cn("h-4 w-4 transition-transform", historyOpen && "rotate-180")} />
+      </button>
+      {historyOpen && (
+        <div className="space-y-3 border-t p-3">
+          <p className="text-xs text-muted-foreground">
+            Compare previous lender feedback with the current round. Earlier decisions are read-only.
+          </p>
+          {history.map((entry, index) => (
+            <HistoricalRound
+              key={entry.application.id}
+              application={entry.application}
+              offers={entry.offers}
+              roundNumber={history.length - index}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface Props {
   caseId: string
   myRole: string
   offerPrice: number   // ZAR cents — property value for LTV calc
   caseStatus?: string  // "cancelled" shows terminal state
   onRefresh: () => void
+  initialBondData?: BondData
+  initialHistoryOpen?: boolean
 }
 
-export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus, onRefresh }: Props) {
+export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus, onRefresh, initialBondData, initialHistoryOpen = false }: Props) {
   const { toast } = useToast()
 
-  const [bondData, setBondData] = useState<BondData | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [bondData, setBondData] = useState<BondData | null>(initialBondData ?? null)
+  const [loading, setLoading] = useState(!initialBondData)
   const [polling, setPolling] = useState(false)
   const [showForm, setShowForm] = useState(false)
   const [accepting, setAccepting] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
   const [requestingHelp, setRequestingHelp] = useState(false)
 
   // Form state
@@ -586,34 +625,7 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
         </div>
       )}
 
-      {(bondData?.applicationHistory?.length ?? 0) > 0 && (
-        <div className="rounded-lg border bg-muted/20">
-          <button type="button" className="flex w-full items-center justify-between p-3 text-left text-sm font-medium" onClick={() => setHistoryOpen(open => !open)}>
-            <span>
-              Earlier application rounds
-              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                ({bondData?.applicationHistory.length})
-              </span>
-            </span>
-            <ChevronDown className={cn("h-4 w-4 transition-transform", historyOpen && "rotate-180")} />
-          </button>
-          {historyOpen && (
-            <div className="space-y-3 border-t p-3">
-              <p className="text-xs text-muted-foreground">
-                Compare previous lender feedback with the current round. Earlier decisions are read-only.
-              </p>
-              {(bondData?.applicationHistory ?? []).map((entry, index) => (
-                <HistoricalRound
-                  key={entry.application.id}
-                  application={entry.application}
-                  offers={entry.offers}
-                  roundNumber={(bondData?.applicationHistory.length ?? 0) - index}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+      <BondRoundHistory history={bondData?.applicationHistory ?? []} initiallyOpen={initialHistoryOpen} />
 
       {approved.length > 1 && !anyAccepted && isBuyer && (
         <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs text-blue-800 flex items-start gap-2">
