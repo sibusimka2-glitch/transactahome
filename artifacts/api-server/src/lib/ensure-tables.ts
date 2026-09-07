@@ -19,11 +19,13 @@ import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { ensureUserReferenceConstraints } from "../services/account-reconciliation";
 
-export async function ensureTables(): Promise<void> {
+type TablesDatabase = Pick<typeof db, "execute" | "transaction">;
+
+export async function ensureTables(executor: TablesDatabase = db): Promise<void> {
   // Refuse to guess how to merge legacy accounts that canonicalize to the same
   // email. Once collisions are ruled out, normalize safe rows and enforce the
   // same lower(trim(email)) identity used by the authentication routes.
-  await db.transaction(async (tx) => {
+  await executor.transaction(async (tx) => {
     await tx.execute(sql`LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE`);
     await tx.execute(sql`
       DO $$
@@ -60,42 +62,42 @@ export async function ensureTables(): Promise<void> {
   });
 
   // Add bond_application_status (used by routes via raw SQL)
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS bond_application_status TEXT NOT NULL DEFAULT 'not_started'
   `);
 
   // Add case health/deadline columns mirrored in lib/db/src/schema/transactions.ts
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS health_status TEXT NOT NULL DEFAULT 'on_track'
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS health_reset_grace_until TIMESTAMPTZ
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS suspensive_deadline DATE
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS clause_72_expires_at TIMESTAMPTZ
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS competing_case_id TEXT
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS clause_72_resolution TEXT
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE cases ADD COLUMN IF NOT EXISTS clause_72_resolved_at TIMESTAMPTZ
   `);
 
   // Add target_days to case_tasks
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS target_days INTEGER
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE case_tasks ADD COLUMN IF NOT EXISTS assigned_user_id TEXT
   `);
 
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE bond_applications
       ADD COLUMN IF NOT EXISTS origination_mode TEXT NOT NULL DEFAULT 'app_led',
       ADD COLUMN IF NOT EXISTS escalation_status TEXT NOT NULL DEFAULT 'not_escalated',
@@ -108,14 +110,14 @@ export async function ensureTables(): Promise<void> {
   // task rows if createStageTasks is called concurrently for the same case+stage,
   // while still allowing re-insertion of the same titles after a stage regression
   // (which marks the old rows as 'cancelled', removing them from the index).
-  await db.execute(sql`
+  await executor.execute(sql`
     CREATE UNIQUE INDEX IF NOT EXISTS case_tasks_case_id_title_active_unique
     ON case_tasks (case_id, title)
     WHERE status != 'cancelled'
   `);
 
   // Create case_archives table for buyer-specific archival of lapsed/cancelled cases
-  await db.execute(sql`
+  await executor.execute(sql`
     CREATE TABLE IF NOT EXISTS case_archives (
       id TEXT PRIMARY KEY,
       case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -129,25 +131,25 @@ export async function ensureTables(): Promise<void> {
 
   // Retention exceptions are explicit: legal_hold is indefinite, while
   // retain_until supports a known audit/legal or user-visibility deadline.
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS legal_hold BOOLEAN NOT NULL DEFAULT FALSE
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS retain_until TIMESTAMPTZ
   `);
 
   // GET /cases filters archived cases by user_id; keep that lookup fast as
   // archive rows accumulate over the lifetime of the platform.
-  await db.execute(sql`
+  await executor.execute(sql`
     CREATE INDEX IF NOT EXISTS case_archives_user_id_idx
     ON case_archives (user_id)
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     CREATE INDEX IF NOT EXISTS case_archives_archived_at_idx
     ON case_archives (archived_at)
   `);
 
   // Add these after every legacy table has been provisioned. NOT VALID permits
   // historical orphans to be audited deliberately while protecting new writes.
-  await ensureUserReferenceConstraints();
+  await ensureUserReferenceConstraints(executor);
 }

@@ -38,14 +38,21 @@ import { ensureTables } from "./lib/ensure-tables";
 const ZAR = (rands: number) => Math.round(rands * 100); // store as cents
 
 // ─── WIPE EXISTING SEED DATA ─────────────────────────────────────────────────
-async function wipe() {
+type SeedDatabase = Pick<typeof db, "execute" | "transaction">;
+
+async function wipe(executor: Pick<typeof db, "execute"> = db) {
   console.log("🗑  Wiping existing data…");
-  await db.execute(sql`TRUNCATE
+  await executor.execute(sql`TRUNCATE
     audit_events, case_documents, case_tasks, case_parties, cases,
     offers, viewing_requests, favorites, saved_searches,
     verification_records, compliance_items, media_assets, listings,
     suburb_market_stats, otp_codes, sessions, users
     CASCADE`);
+}
+
+export async function prepareExplicitReseed(executor: SeedDatabase = db): Promise<void> {
+  await wipe(executor);
+  await ensureTables(executor);
 }
 
 // ─── USERS ────────────────────────────────────────────────────────────────────
@@ -805,9 +812,8 @@ async function main() {
   console.log("\n🌱 TransactaHome seed starting…\n");
   // This command is an explicit destructive reseed. Wipe first so stale duplicate
   // active tasks cannot block creation of the uniqueness index in ensureTables.
-  await wipe();
-  // Ensure all auxiliary columns, tables, and indexes exist before inserting seed data.
-  await ensureTables();
+  await prepareExplicitReseed();
+  // All auxiliary columns, tables, and indexes now exist before seed inserts.
   const { seller1, seller2, buyer1, buyer2, attorney1 } = await seedUsers();
   await seedMarketStats();
   const listings = await seedListings(seller1.id, seller2.id);
@@ -833,4 +839,6 @@ async function main() {
   process.exit(0);
 }
 
-main().catch(err => { console.error("Seed failed:", err); process.exit(1); });
+if (import.meta.url === `file://${process.argv[1]}`) {
+  main().catch(err => { console.error("Seed failed:", err); process.exit(1); });
+}
