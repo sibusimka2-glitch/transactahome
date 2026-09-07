@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
-import { pool } from "@workspace/db";
+import { getTableConfig } from "drizzle-orm/pg-core";
+import * as databaseSchema from "@workspace/db";
+import { pool, usersTable } from "@workspace/db";
 import {
+  ACCOUNT_REFERENCE_POLICIES,
   AccountReconciliationConflictError,
   reconcileCanonicalEmailAccounts,
 } from "./account-reconciliation";
@@ -101,6 +104,49 @@ afterAll(async () => {
 });
 
 describe("account reconciliation", () => {
+  it("classifies every schema and documented legacy user reference", () => {
+    const schemaReferences = Object.values(databaseSchema).flatMap(value => {
+      try {
+        const config = getTableConfig(value as Parameters<typeof getTableConfig>[0]);
+        return config.foreignKeys.flatMap(foreignKey => {
+          const reference = foreignKey.reference();
+          return reference.foreignTable === usersTable
+            ? reference.columns.map(column => `${config.name}.${column.name}`)
+            : [];
+        });
+      } catch {
+        return [];
+      }
+    });
+    const legacySoftReferences = ACCOUNT_REFERENCE_POLICIES
+      .filter(policy => "legacySoftReference" in policy && policy.legacySoftReference)
+      .map(policy => `${policy.table}.${policy.column}`);
+    const inventoriedReferences = [...new Set([
+      ...schemaReferences,
+      ...legacySoftReferences,
+    ])].sort();
+    const classifiedReferences = ACCOUNT_REFERENCE_POLICIES
+      .map(policy => `${policy.table}.${policy.column}`)
+      .sort();
+    const unclassified = inventoriedReferences.filter(reference =>
+      !classifiedReferences.includes(reference),
+    );
+    const stalePolicies = classifiedReferences.filter(reference =>
+      !inventoriedReferences.includes(reference),
+    );
+
+    expect(
+      unclassified,
+      `Account reconciliation has unclassified user reference(s): ${unclassified.join(", ")}. ` +
+        "Add each reference to ACCOUNT_REFERENCE_POLICIES with an explicit reconciliation policy.",
+    ).toEqual([]);
+    expect(
+      stalePolicies,
+      `Account reconciliation policies refer to missing user reference(s): ${stalePolicies.join(", ")}.`,
+    ).toEqual([]);
+    expect(new Set(classifiedReferences).size).toBe(ACCOUNT_REFERENCE_POLICIES.length);
+  });
+
   it("preserves owned records and the survivor profile while revoking discarded credentials", async () => {
     const canonicalEmail = await seedAccounts();
     await seedOwnedRecords();

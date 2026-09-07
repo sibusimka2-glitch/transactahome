@@ -1,6 +1,51 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 
+export type AccountReferencePolicy =
+  | "reassigned"
+  | "revoked"
+  | "conflict-checked"
+  | "intentionally-untouched";
+
+/**
+ * Contract for every schema or legacy-soft reference to users.id.
+ * Keep this registry exhaustive: the schema contract test fails with the
+ * missing table/column whenever a new account reference is introduced.
+ */
+export const ACCOUNT_REFERENCE_POLICIES = [
+  { table: "listings", column: "seller_id", policy: "reassigned" },
+  { table: "saved_searches", column: "user_id", policy: "reassigned" },
+  { table: "favorites", column: "user_id", policy: "reassigned" },
+  { table: "viewing_requests", column: "buyer_id", policy: "reassigned" },
+  { table: "offers", column: "buyer_id", policy: "conflict-checked" },
+  { table: "offers", column: "seller_id", policy: "conflict-checked" },
+  { table: "offers", column: "proposed_by", policy: "reassigned" },
+  { table: "case_archives", column: "user_id", policy: "reassigned" },
+  { table: "case_parties", column: "user_id", policy: "conflict-checked" },
+  { table: "case_tasks", column: "assigned_user_id", policy: "reassigned" },
+  { table: "case_documents", column: "uploaded_by", policy: "reassigned" },
+  { table: "audit_events", column: "created_by", policy: "reassigned" },
+  { table: "bond_applications", column: "buyer_id", policy: "reassigned" },
+  {
+    table: "bond_applications",
+    column: "escalation_initiated_by",
+    policy: "intentionally-untouched",
+    legacySoftReference: true,
+    reason: "Historical escalation attribution is retained as an immutable audit value.",
+  },
+  { table: "case_issues", column: "raised_by_user_id", policy: "reassigned" },
+  { table: "verification_records", column: "user_id", policy: "conflict-checked" },
+  { table: "notifications", column: "user_id", policy: "reassigned" },
+  { table: "sessions", column: "user_id", policy: "revoked" },
+  { table: "otp_codes", column: "user_id", policy: "revoked" },
+] as const satisfies ReadonlyArray<{
+  table: string;
+  column: string;
+  policy: AccountReferencePolicy;
+  legacySoftReference?: boolean;
+  reason?: string;
+}>;
+
 function rows(result: any): any[] {
   return (result?.rows ?? []) as any[];
 }
