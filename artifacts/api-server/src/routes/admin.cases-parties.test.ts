@@ -8,6 +8,7 @@ import {
   offersTable,
   casesTable,
   casePartiesTable,
+  caseTasksTable,
 } from "@workspace/db";
 import { and, eq, inArray } from "drizzle-orm";
 import app from "../app";
@@ -161,5 +162,104 @@ describe("GET /api/admin/cases — live professional assignments", () => {
     expect(afterReplacement).toBeDefined();
     expect(afterReplacement.unassignedPros).toBe(false);
     expect(afterReplacement.missingRoles).toEqual([]);
+  });
+
+  it("aggregates parties and overdue tasks for more than 20 active cases", async () => {
+    const admin = await seedUser("admin", "large-portfolio");
+    const seller = await seedUser("seller", "large-portfolio");
+    const buyer = await seedUser("buyer", "large-portfolio");
+    const transferAttorney = await seedUser("transfer_attorney", "large-portfolio");
+
+    const token = crypto.randomUUID();
+    await db.insert(sessionsTable).values({
+      userId: admin.id,
+      token,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+
+    const portfolioSize = 21;
+    const listings = await db
+      .insert(listingsTable)
+      .values(Array.from({ length: portfolioSize }, (_, index) => ({
+        sellerId: seller.id,
+        suburb: `Large Portfolio ${index + 1}`,
+        city: "Johannesburg",
+        province: "Gauteng",
+        propertyType: "freehold" as const,
+        erfSize: 300,
+        beds: 3,
+        baths: 2,
+        garages: 1,
+        askingPrice: 1_000_000 + index,
+        status: "live" as const,
+      })))
+      .returning({ id: listingsTable.id });
+    created.listingIds.push(...listings.map(({ id }) => id));
+
+    const offers = await db
+      .insert(offersTable)
+      .values(listings.map((listing, index) => ({
+        listingId: listing.id,
+        buyerId: buyer.id,
+        sellerId: seller.id,
+        offerPrice: 900_000 + index,
+        depositAmount: 90_000,
+        financeType: "bond" as const,
+        occupationDate: "2026-11-01",
+        status: "accepted" as const,
+      })))
+      .returning({ id: offersTable.id });
+    created.offerIds.push(...offers.map(({ id }) => id));
+
+    const cases = await db
+      .insert(casesTable)
+      .values(listings.map((listing, index) => ({
+        listingId: listing.id,
+        offerId: offers[index].id,
+        status: "active" as const,
+        stage: "attorneys_appointed" as const,
+      })))
+      .returning({ id: casesTable.id });
+    created.caseIds.push(...cases.map(({ id }) => id));
+
+    await db.insert(casePartiesTable).values(cases.map(({ id: caseId }, index) => ({
+      caseId,
+      role: "transfer_attorney" as const,
+      userId: transferAttorney.id,
+      name: `Portfolio Attorney ${index + 1}`,
+      email: transferAttorney.email,
+      status: "active" as const,
+    })));
+
+    await db.insert(caseTasksTable).values(cases.map(({ id: caseId }, index) => ({
+      caseId,
+      title: `Overdue portfolio task ${index + 1}`,
+      assignedRole: "transfer_attorney",
+      status: "pending" as const,
+      lane: "transfer_attorney" as const,
+      dueDate: new Date(Date.now() - (index + 1) * 24 * 60 * 60 * 1000),
+    })));
+
+    const response = await supertest(app)
+      .get("/api/admin/cases")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const createdCaseIds = new Set(cases.map(({ id }) => id));
+    const portfolioCases = response.body.cases.filter(
+      (item: { id: string }) => createdCaseIds.has(item.id),
+    );
+
+    expect(portfolioCases).toHaveLength(portfolioSize);
+    for (const portfolioCase of portfolioCases) {
+      expect(portfolioCase.pendingTaskCount).toBe(1);
+      expect(portfolioCase.overdueTasks).toHaveLength(1);
+      expect(portfolioCase.overdueTasks[0]).toMatchObject({
+        assignedRole: "transfer_attorney",
+        responsiblePartyEmail: transferAttorney.email,
+      });
+      expect(portfolioCase.overdueTasks[0].responsiblePartyName).toMatch(/^Portfolio Attorney \d+$/);
+      expect(portfolioCase.overdueTasks[0].daysOverdue).toBeGreaterThanOrEqual(1);
+    }
   });
 });
