@@ -768,7 +768,7 @@ async function runPathE() {
   console.log("\n═══════════════════════════════════════");
   console.log("PATH E — Blocked Task Unblocking");
   console.log("═══════════════════════════════════════");
-  console.log("Verifies: completing task A causes task B (dependsOn A) to become isBlocked=false");
+  console.log("Verifies: completing task A unblocks task B, and completed task A cannot be re-opened");
 
   // Register fresh buyer
   const buyer = await registerFreshBuyer("e1");
@@ -899,6 +899,26 @@ async function runPathE() {
     `isBlocked=${taskBAfter?.isBlocked}`);
   check("Task B blockedReason=null after A completed", taskBAfter?.blockedReason === null,
     `blockedReason=${taskBAfter?.blockedReason}`);
+
+  // A completed prerequisite is terminal: a direct API call must not re-open it
+  // and silently invalidate the already-unblocked dependency chain.
+  console.log("\n📋 Try to re-open completed task A (expect 409)…");
+  const reopenA = await api("PATCH", `/api/cases/${caseId}/tasks/${taskA.id}`, {
+    status: "pending",
+  }, SELLER_TOKEN);
+  check("Re-opening completed task A returns 409", reopenA.status === 409,
+    `got ${reopenA.status}: ${JSON.stringify(reopenA.data)}`);
+  check("409 body reports completed task cannot be re-opened",
+    reopenA.data?.currentStatus === "completed" && reopenA.data?.requestedStatus === "pending",
+    `body: ${JSON.stringify(reopenA.data)}`);
+
+  const tasksAfterReopenAttempt = await api("GET", `/api/cases/${caseId}/tasks`, null, SELLER_TOKEN);
+  const taskAAfterReopenAttempt = (tasksAfterReopenAttempt.data ?? []).find(t => t.id === taskA.id);
+  const taskBAfterReopenAttempt = (tasksAfterReopenAttempt.data ?? []).find(t => t.id === taskB.id);
+  check("Task A remains completed after rejected re-open", taskAAfterReopenAttempt?.status === "completed",
+    `got ${taskAAfterReopenAttempt?.status}`);
+  check("Task B remains unblocked after rejected re-open", taskBAfterReopenAttempt?.isBlocked === false,
+    `isBlocked=${taskBAfterReopenAttempt?.isBlocked}`);
 
   // Complete task B — should now succeed
   console.log("\n📋 Complete task B (mandate) — now unblocked…");

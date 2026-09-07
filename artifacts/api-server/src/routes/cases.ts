@@ -229,6 +229,17 @@ router.patch("/cases/:caseId/tasks/:taskId", requireAuth, async (req: AuthReques
     return;
   }
 
+  // Completed tasks are terminal. Re-opening one without also reconciling its
+  // dependency chain would leave downstream tasks incorrectly unblocked.
+  if (task.status === "completed" && status !== undefined && status !== "completed") {
+    res.status(409).json({
+      error: "Completed tasks cannot be re-opened",
+      currentStatus: task.status,
+      requestedStatus: status,
+    });
+    return;
+  }
+
   // Block completing a task whose dependencies are not yet all completed
   if (status === "completed") {
     const deps = task.dependsOn ?? [];
