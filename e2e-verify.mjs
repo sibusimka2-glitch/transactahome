@@ -2270,6 +2270,16 @@ async function runSuite() {
   console.log("\n═══════════════════════════════════════");
   console.log("TypeScript Clean Check");
   console.log("═══════════════════════════════════════");
+  currentStep = "verifying stale api-zod declarations are caught";
+  try {
+    await execFileAsync("pnpm", ["run", "verify:api-zod-typecheck"], {
+      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+    });
+    check("api-zod stale declaration guard", true);
+  } catch (e) {
+    if (e2eSignal.aborted) throw e2eSignal.reason;
+    check("api-zod stale declaration guard", false, e.stdout ?? e.stderr ?? e.message);
+  }
   currentStep = "rebuilding database types";
   try {
     await execFileAsync("npx", ["tsc", "--build", "lib/db"], {

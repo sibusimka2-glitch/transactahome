@@ -9,7 +9,8 @@
     "test:e2e-helper": "node --test e2e-poll.test.mjs",
     "test:e2e-timeout": "node --test tests/e2e-timeout.test.mjs",
     "typecheck:libs": "tsc --build",
-    "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck"
+    "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --filter \"./scripts\" --if-present run typecheck",
+    "verify:api-zod-typecheck": "node scripts/verify-api-zod-typecheck.mjs"
   },
   "private": true,
   "dependencies": {

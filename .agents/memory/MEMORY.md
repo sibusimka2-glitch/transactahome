@@ -9,3 +9,4 @@
 - [TransactaHome multi-role model](transactahome-role-model.md) — capabilities TEXT[] is authoritative; seller auto-added on first listing; POST /users/me/capabilities; useMode uses availableModes from caps array
 - [TransactaHome Drizzle-managed tables](transactahome-missing-tables.md) — bond_applications/lender_offers/clearance_requests/case_issues now in Drizzle schema; use drizzle-kit push to sync
 - [TransactaHome Drizzle schema gap](transactahome-drizzle-schema-gap.md) — ALTER TABLE columns in ensure-tables.ts must also be in Drizzle schema or db.select() silently drops them
+- [TypeScript mutation checks](typescript-mutation-checks.md) — isolate source mutations, preserve workspace symlinks, and avoid same-size changes that incremental builds may miss
