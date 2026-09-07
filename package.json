@@ -6,6 +6,7 @@
     "preinstall": "sh -c 'rm -f package-lock.json yarn.lock; case \"$npm_config_user_agent\" in pnpm/*) ;; *) echo \"Use pnpm instead\" >&2; exit 1 ;; esac'",
     "generate": "pnpm --filter @workspace/api-spec run codegen",
     "build": "pnpm run typecheck && pnpm -r --if-present run build",
+    "test:regression": "node --test ./*.test.mjs scripts/*.test.mjs tests/*.test.mjs",
     "test:e2e-helper": "node --test e2e-poll.test.mjs",
     "test:e2e-timeout": "node --test tests/e2e-timeout.test.mjs",
     "typecheck:libs": "tsc --build",

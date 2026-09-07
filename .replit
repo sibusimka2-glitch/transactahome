@@ -28,6 +28,10 @@ args = "typecheck-web"
 task = "workflow.run"
 args = "e2e"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "test-regression"
+
 [[workflows.workflow]]
 name = "typecheck-api"
 author = "agent"
@@ -57,6 +61,17 @@ author = "agent"
 [[workflows.workflow.tasks]]
 task = "shell.exec"
 args = "node /home/runner/workspace/e2e-verify.mjs"
+
+[workflows.workflow.metadata]
+isValidation = true
+
+[[workflows.workflow]]
+name = "test-regression"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "cd /home/runner/workspace && pnpm run test:regression"
 
 [workflows.workflow.metadata]
 isValidation = true
