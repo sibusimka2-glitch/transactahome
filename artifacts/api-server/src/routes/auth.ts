@@ -45,20 +45,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
   }
 
   const passwordHash = await bcrypt.hash(password, 12);
-  const [user] = await db
-    .insert(usersTable)
-    .values({
-      email: email.toLowerCase().trim(),
-      passwordHash,
-      firstName,
-      lastName,
-      phone: phone ?? null,
-      role: "individual",
-      capabilities: ["buyer"],
-      popiaConsentAt: new Date(),
-    })
-    .onConflictDoNothing({ target: usersTable.email })
-    .returning();
+  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
 
   // The pre-check above gives a quick response in the common case, while the
   // unique constraint is authoritative when registrations race.
@@ -67,8 +54,8 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     return;
   }
 
-  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const token = authHeader.slice(7);
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
   // Link any pending invites for this email and send backfill task notifications
@@ -77,7 +64,7 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     .from(casePartiesTable)
     .where(
       and(
-        eq(casePartiesTable.email, user.email),
+        sql`lower(trim(${casePartiesTable.email})) = ${user.email}`,
         eq(casePartiesTable.status, "invited"),
       )
     );
@@ -145,7 +132,7 @@ router.post("/auth/login", async (req, res): Promise<void> => {
     return;
   }
 
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.email, email.toLowerCase().trim()));
+  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
   if (!user) {
     res.status(401).json({ error: "Invalid credentials" });
     return;
@@ -157,8 +144,8 @@ router.post("/auth/login", async (req, res): Promise<void> => {
     return;
   }
 
-  const token = crypto.randomUUID() + "-" + crypto.randomUUID();
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+    const token = authHeader.slice(7);
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
   await db.insert(sessionsTable).values({ userId: user.id, token, expiresAt });
 
   req.log.info({ userId: user.id }, "User logged in");
@@ -177,7 +164,7 @@ router.post("/auth/logout", requireAuth, async (req: AuthRequest, res): Promise<
 
 // GET /auth/me
 router.get("/auth/me", requireAuth, async (req: AuthRequest, res): Promise<void> => {
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, req.userId!));
+  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, req.userId!)).returning();
   if (!user) { res.status(401).json({ error: "User not found" }); return; }
   res.json(formatUser(user));
 });
