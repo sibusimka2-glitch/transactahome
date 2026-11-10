@@ -169,64 +169,96 @@ router.get("/offers/:offerId", requireAuth, async (req: AuthRequest, res): Promi
 // proposedBy is tracked explicitly on each offer/counter row.
 router.post("/offers/:offerId/accept", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const offerId = Array.isArray(req.params.offerId) ? req.params.offerId[0] : req.params.offerId;
-  const [offer] = await db.select().from(offersTable).where(eq(offersTable.id, offerId));
-  if (!offer) { res.status(404).json({ error: "Not found" }); return; }
-  if (offer.buyerId !== req.userId && offer.sellerId !== req.userId) {
-    res.status(403).json({ error: "Forbidden" }); return;
-  }
+  const result = await db.transaction(async tx => {
+    // Acceptance and decline must claim the listing and offer in the same
+    // order. This prevents either decision from acting on a stale pending
+    // offer or publishing side effects after the other decision wins.
+    const offerRows = await tx.execute(sql`
+      SELECT listing_id
+      FROM offers
+      WHERE id = ${offerId}
+    `);
+    const foundOffer = offerRows.rows?.[0] as { listing_id?: string } | undefined;
+    if (!foundOffer?.listing_id) return { error: "not_found" as const };
 
-  // Must be pending to accept (cannot accept a countered/declined/signed offer)
-  if (offer.status !== "pending") {
-    res.status(400).json({
-      error: `Cannot accept an offer with status "${offer.status}". Only pending offers can be accepted.`,
-      currentStatus: offer.status,
-    });
+    await tx.execute(sql`SELECT id FROM listings WHERE id = ${foundOffer.listing_id} FOR UPDATE`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${foundOffer.listing_id}, 0))`);
+    await tx.execute(sql`SELECT id FROM offers WHERE id = ${offerId} FOR UPDATE`);
+
+    const [offer] = await tx.select().from(offersTable).where(eq(offersTable.id, offerId));
+    if (!offer) return { error: "not_found" as const };
+    if (offer.buyerId !== req.userId && offer.sellerId !== req.userId) {
+      return { error: "forbidden" as const };
+    }
+
+    // Must be pending to accept (cannot accept a countered/declined/signed offer).
+    // A concurrent decline may have claimed the offer while this request was
+    // waiting for the lifecycle locks, so this is a conflict rather than a
+    // malformed request.
+    if (offer.status !== "pending") {
+      return { error: "not_acceptable" as const, status: offer.status };
+    }
+
+    // Use explicit proposedBy to determine who must accept
+    const proposedById = offer.proposedBy ?? offer.buyerId;
+    if (req.userId === proposedById) {
+      const proposerLabel = proposedById === offer.buyerId ? "buyer" : "seller";
+      return { error: "proposer" as const, proposerLabel };
+    }
+
+    const [updated] = await tx.update(offersTable).set({ status: "accepted" })
+      .where(and(eq(offersTable.id, offerId), eq(offersTable.status, "pending"))).returning();
+    if (!updated) return { error: "not_acceptable" as const, status: offer.status };
+
+    if (offer.caseId) {
+      await tx.update(casesTable).set({ stage: "otp_signing" }).where(eq(casesTable.id, offer.caseId));
+      await tx.insert(auditEventsTable).values({
+        caseId: offer.caseId,
+        eventType: "offer_accepted",
+        description: `Offer accepted. Proceeding to OTP signing.`,
+        milestone: true,
+        stage: "otp_signing",
+        createdBy: req.userId!,
+      });
+
+      // Add OTP signing tasks
+      await tx.insert(caseTasksTable).values([
+        { caseId: offer.caseId, title: "Sign Offer to Purchase (buyer)", assignedRole: "buyer", status: "pending", lane: "buyer", dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), description: "Review and sign the accepted Offer to Purchase via e-signature or print-sign-scan." },
+        { caseId: offer.caseId, title: "Sign Offer to Purchase (seller)", assignedRole: "seller", status: "pending", lane: "seller", dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), description: "Sign the Offer to Purchase to complete the OTP." },
+      ]);
+
+      // Notify the other party
+      const otherPartyId = offer.proposedBy === offer.sellerId ? offer.buyerId : offer.sellerId;
+      await tx.insert(notificationsTable).values({
+        userId: otherPartyId,
+        type: "offer",
+        title: "Offer accepted",
+        message: "The offer has been accepted. Both parties must now sign the OTP.",
+        caseId: offer.caseId,
+        actionUrl: `/cases/${offer.caseId}`,
+      });
+    }
+
+    return { updated };
+  });
+
+  if ("error" in result) {
+    if (result.error === "not_found") res.status(404).json({ error: "Not found" });
+    else if (result.error === "forbidden") res.status(403).json({ error: "Forbidden" });
+    else if (result.error === "proposer") {
+      res.status(403).json({
+        error: `This offer was proposed by the ${result.proposerLabel}. Only the other party can accept it.`,
+      });
+    } else {
+      res.status(409).json({
+        error: `Cannot accept an offer with status "${result.status}". Only pending offers can be accepted.`,
+        currentStatus: result.status,
+      });
+    }
     return;
   }
 
-  // Use explicit proposedBy to determine who must accept
-  const proposedById = offer.proposedBy ?? offer.buyerId;
-  if (req.userId === proposedById) {
-    const proposerLabel = proposedById === offer.buyerId ? "buyer" : "seller";
-    res.status(403).json({
-      error: `This offer was proposed by the ${proposerLabel}. Only the other party can accept it.`,
-    });
-    return;
-  }
-
-  const [updated] = await db.update(offersTable).set({ status: "accepted" })
-    .where(eq(offersTable.id, offerId)).returning();
-
-  if (offer.caseId) {
-    await db.update(casesTable).set({ stage: "otp_signing" }).where(eq(casesTable.id, offer.caseId));
-    await db.insert(auditEventsTable).values({
-      caseId: offer.caseId,
-      eventType: "offer_accepted",
-      description: `Offer accepted. Proceeding to OTP signing.`,
-      milestone: true,
-      stage: "otp_signing",
-      createdBy: req.userId!,
-    });
-
-    // Add OTP signing tasks
-    await db.insert(caseTasksTable).values([
-      { caseId: offer.caseId, title: "Sign Offer to Purchase (buyer)", assignedRole: "buyer", status: "pending", lane: "buyer", dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), description: "Review and sign the accepted Offer to Purchase via e-signature or print-sign-scan." },
-      { caseId: offer.caseId, title: "Sign Offer to Purchase (seller)", assignedRole: "seller", status: "pending", lane: "seller", dueDate: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), description: "Sign the Offer to Purchase to complete the OTP." },
-    ]);
-
-    // Notify the other party
-    const otherPartyId = offer.proposedBy === offer.sellerId ? offer.buyerId : offer.sellerId;
-    await db.insert(notificationsTable).values({
-      userId: otherPartyId,
-      type: "offer",
-      title: "Offer accepted",
-      message: "The offer has been accepted. Both parties must now sign the OTP.",
-      caseId: offer.caseId,
-      actionUrl: `/cases/${offer.caseId}`,
-    });
-  }
-
-  res.json(formatOffer(updated));
+  res.json(formatOffer(result.updated));
 });
 
 // POST /offers/:offerId/decline
