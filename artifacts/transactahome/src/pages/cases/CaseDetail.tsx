@@ -773,13 +773,17 @@ export function TasksTab({
                           <span>Blocked by</span>
                           {blockedBy.map((blocker, index) => (
                             <span key={blocker.id}>
-                              <button
-                                type="button"
-                                className="font-medium text-foreground underline underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
-                                onClick={() => goToBlockingTask(blocker.id)}
-                              >
-                                {blocker.title}
-                              </button>
+                              {cancelled ? (
+                                <span className="font-medium text-muted-foreground">{blocker.title}</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="font-medium text-foreground underline underline-offset-2 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                                  onClick={() => goToBlockingTask(blocker.id)}
+                                >
+                                  {blocker.title}
+                                </button>
+                              )}
                               {index < blockedBy.length - 1 ? "," : ""}
                             </span>
                           ))}

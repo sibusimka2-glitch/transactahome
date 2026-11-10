@@ -108,6 +108,7 @@ describe("TasksTab", () => {
 
     expect(blockedTask).toContain("Submit bond application")
     expect(blockedTask).toMatch(/Blocked by[\s\S]*Upload proof of funds/)
+    expect(blockedTask).toMatch(/<button[^>]*>Upload proof of funds<\/button>/)
     expect(blockedTask).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*Complete/)
     expect(readyTask).toContain("Upload proof of funds")
     expect(readyTask).toMatch(/<button[^>]*>Complete<\/button>/)
@@ -147,8 +148,11 @@ describe("TasksTab", () => {
     expect(markup).toContain(
       "This case was cancelled. Tasks are shown for reference only and can no longer be actioned.",
     )
-    expect(markup).toContain("Upload proof of funds")
-    expect(markup).toContain("Submit bond application")
+    const blockedTask = markup.slice(markup.indexOf('id="task-blocked"'))
+    expect(blockedTask).toContain("Blocked by")
+    expect(blockedTask).toContain("Upload proof of funds")
+    expect(blockedTask).toContain("Submit bond application")
+    expect(blockedTask).not.toMatch(/<button[^>]*>Upload proof of funds<\/button>/)
     expect(markup).not.toMatch(/<button[^>]*>Complete<\/button>/)
     expect(markup).not.toMatch(/<button[^>]*>[\s\S]*Complete/)
   })
