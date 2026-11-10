@@ -2,7 +2,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { sql } from "drizzle-orm";
 import { pool } from "@workspace/db";
-import { ensureTables } from "./ensure-tables";
+import {
+  DuplicateCasePartyRoleError,
+  ensureTables,
+  listDuplicateCasePartyRoles,
+} from "./ensure-tables";
 import { prepareExplicitReseed, runExplicitReseed } from "../seed";
 
 const schemaName = `reseed_task_index_test_${process.pid}`;
@@ -39,6 +43,17 @@ async function insertDuplicateActiveTasks() {
     VALUES
       ('duplicate-a', 'dirty-case', 'Upload identity document', 'buyer', 'buyer', 'pending'),
       ('duplicate-b', 'dirty-case', 'Upload identity document', 'buyer', 'buyer', 'completed')
+  `);
+}
+
+async function insertDuplicateCaseParties() {
+  await isolatedDb.execute(sql`
+    INSERT INTO case_parties (id, case_id, role, user_id, name, email, status)
+    VALUES
+      ('party-a', 'dirty-case', 'transfer_attorney', 'attorney-a', 'Attorney A', 'a@example.test', 'active'),
+      ('party-b', 'dirty-case', 'transfer_attorney', 'attorney-b', 'Attorney B', 'b@example.test', 'accepted'),
+      ('party-removed', 'dirty-case', 'transfer_attorney', 'attorney-old', 'Attorney Old', 'old@example.test', 'removed'),
+      ('party-other-role', 'dirty-case', 'bond_attorney', 'bond-attorney', 'Bond Attorney', 'bond@example.test', 'active')
   `);
 }
 
@@ -103,5 +118,90 @@ describe("case task uniqueness during database preparation", () => {
     expect(rows(await isolatedDb.execute(sql`
       SELECT id, email FROM users ORDER BY id
     `))).toEqual([{ id: "existing-user", email: "existing@example.test" }]);
+  });
+});
+
+describe("case party uniqueness during database preparation", () => {
+  it("reports every conflicting case role and only its non-removed assignments", async () => {
+    await insertDuplicateCaseParties();
+
+    await expect(listDuplicateCasePartyRoles(isolatedDb as typeof import("@workspace/db").db))
+      .resolves.toEqual([
+        {
+          caseId: "dirty-case",
+          role: "transfer_attorney",
+          parties: [
+            {
+              id: "party-a",
+              userId: "attorney-a",
+              name: "Attorney A",
+              email: "a@example.test",
+              status: "active",
+              createdAt: expect.anything(),
+            },
+            {
+              id: "party-b",
+              userId: "attorney-b",
+              name: "Attorney B",
+              email: "b@example.test",
+              status: "accepted",
+              createdAt: expect.anything(),
+            },
+          ],
+        },
+      ]);
+  });
+
+  it("blocks index creation with explicit guidance and leaves assignments unchanged", async () => {
+    await insertDuplicateCaseParties();
+
+    let error: unknown;
+    try {
+      await ensureTables(isolatedDb as typeof import("@workspace/db").db);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(DuplicateCasePartyRoleError);
+    expect((error as Error).message).toContain("case dirty-case, role transfer_attorney");
+    expect((error as Error).message).toContain("party-a");
+    expect((error as Error).message).toContain("party-b");
+    expect((error as Error).message).toContain("No party assignments were changed.");
+    expect((error as Error).message).toContain("mark every other historical assignment");
+
+    expect(rows(await isolatedDb.execute(sql`
+      SELECT id, status
+      FROM case_parties
+      WHERE case_id = 'dirty-case'
+      ORDER BY id
+    `))).toEqual([
+      { id: "party-a", status: "active" },
+      { id: "party-b", status: "accepted" },
+      { id: "party-other-role", status: "active" },
+      { id: "party-removed", status: "removed" },
+    ]);
+    expect(rows(await isolatedDb.execute(sql`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = current_schema()
+        AND indexname = 'case_parties_case_id_role_active_unique'
+    `))).toHaveLength(0);
+  });
+
+  it("applies the index after an operator explicitly removes the losing assignment", async () => {
+    await insertDuplicateCaseParties();
+    await isolatedDb.execute(sql`
+      UPDATE case_parties
+      SET status = 'removed'
+      WHERE id = 'party-b'
+    `);
+
+    await expect(ensureTables(isolatedDb as typeof import("@workspace/db").db)).resolves.toBeUndefined();
+
+    expect(rows(await isolatedDb.execute(sql`
+      SELECT indexname
+      FROM pg_indexes
+      WHERE schemaname = current_schema()
+        AND indexname = 'case_parties_case_id_role_active_unique'
+    `))).toHaveLength(1);
   });
 });

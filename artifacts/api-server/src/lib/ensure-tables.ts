@@ -21,6 +21,111 @@ import { ensureUserReferenceConstraints } from "./user-reference-constraints";
 
 type TablesDatabase = Pick<typeof db, "execute" | "transaction">;
 
+export interface DuplicateCaseParty {
+  id: string;
+  userId: string | null;
+  name: string;
+  email: string | null;
+  status: string;
+  createdAt: Date | string | null;
+}
+
+export interface DuplicateCasePartyRole {
+  caseId: string;
+  role: string;
+  parties: DuplicateCaseParty[];
+}
+
+type QueryRows = { rows?: Array<Record<string, unknown>> };
+
+/**
+ * Lists historical case-role conflicts without changing any assignment.
+ *
+ * The partial unique index below intentionally excludes removed assignments.
+ * This report must therefore use the same predicate, so operators can review
+ * exactly the rows that would prevent the index from being created.
+ */
+export async function listDuplicateCasePartyRoles(
+  executor: Pick<TablesDatabase, "execute"> = db,
+): Promise<DuplicateCasePartyRole[]> {
+  const result = await executor.execute(sql`
+    WITH duplicate_roles AS (
+      SELECT case_id, role
+      FROM case_parties
+      WHERE status != 'removed'
+      GROUP BY case_id, role
+      HAVING COUNT(*) > 1
+    )
+    SELECT cp.case_id,
+           cp.role,
+           cp.id,
+           cp.user_id,
+           cp.name,
+           cp.email,
+           cp.status,
+           cp.created_at
+    FROM case_parties cp
+    INNER JOIN duplicate_roles duplicate_role
+      ON duplicate_role.case_id = cp.case_id
+     AND duplicate_role.role = cp.role
+    WHERE cp.status != 'removed'
+    ORDER BY cp.case_id, cp.role, cp.created_at, cp.id
+  `);
+
+  const rows = ((result as QueryRows).rows ?? []) as Array<{
+    case_id: string;
+    role: string;
+    id: string;
+    user_id: string | null;
+    name: string;
+    email: string | null;
+    status: string;
+    created_at: Date | string | null;
+  }>;
+  const conflicts: DuplicateCasePartyRole[] = [];
+
+  for (const row of rows) {
+    const conflict = conflicts.at(-1);
+    if (!conflict || conflict.caseId !== row.case_id || conflict.role !== row.role) {
+      conflicts.push({
+        caseId: row.case_id,
+        role: row.role,
+        parties: [],
+      });
+    }
+    conflicts.at(-1)?.parties.push({
+      id: row.id,
+      userId: row.user_id,
+      name: row.name,
+      email: row.email,
+      status: row.status,
+      createdAt: row.created_at,
+    });
+  }
+
+  return conflicts;
+}
+
+export class DuplicateCasePartyRoleError extends Error {
+  constructor(public readonly conflicts: DuplicateCasePartyRole[]) {
+    const conflictDetails = conflicts.map(conflict => {
+      const partyDetails = conflict.parties.map(party =>
+        `${party.id} (${party.name}${party.userId ? `, user ${party.userId}` : ""}, status ${party.status})`,
+      ).join("; ");
+      return `- case ${conflict.caseId}, role ${conflict.role}: ${partyDetails}`;
+    }).join("\n");
+
+    super([
+      `Cannot enforce one active case party per role: ${conflicts.length} duplicate case/role assignment(s) found.`,
+      conflictDetails,
+      "No party assignments were changed.",
+      "Review each listed assignment against the signed appointment and choose exactly one professional to remain active.",
+      "After an explicit decision, mark every other historical assignment for that case and role as removed; do not delete records. Rerun startup to apply the uniqueness index.",
+    ].join("\n"));
+    this.name = "DuplicateCasePartyRoleError";
+  }
+}
+
 export async function ensureTables(executor: TablesDatabase = db): Promise<void> {
   // Tour tables are retained here as well as in the Drizzle schema so existing
   // deployments remain bootable before their next drizzle-kit push.
@@ -189,6 +294,11 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
     ON case_tasks (case_id, title)
     WHERE status != 'cancelled'
   `);
+
+  const duplicateCasePartyRoles = await listDuplicateCasePartyRoles(executor);
+  if (duplicateCasePartyRoles.length) {
+    throw new DuplicateCasePartyRoleError(duplicateCasePartyRoles);
+  }
 
   await executor.execute(sql`
     CREATE UNIQUE INDEX IF NOT EXISTS case_parties_case_id_role_active_unique

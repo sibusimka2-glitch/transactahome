@@ -107,6 +107,8 @@ export const casePartiesTable = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   table => [
+    // Historical duplicates must be resolved explicitly before this partial
+    // unique index can be created; removed assignments remain auditable.
     uniqueIndex("case_parties_case_id_role_active_unique")
       .on(table.caseId, table.role)
       .where(sql`${table.status} != 'removed'`),
