@@ -102,7 +102,7 @@ export class MockVisionService implements VisionService {
 
   async triageComplianceDocument(
     itemKey: string,
-    _fileKey: string,
+    fileKey: string,
   ): Promise<DocumentTriageResult> {
     // Simulate async processing latency
     await new Promise((r) => setTimeout(r, 120));
@@ -122,7 +122,11 @@ export class MockVisionService implements VisionService {
     };
 
     const expectedType = docTypeMap[itemKey] ?? "Official document";
-    const passed = Math.random() > 0.15; // 85% pass rate
+    // Deterministic triage: pass unless the file name deliberately signals a
+    // mismatch ("wrong"/"flag" in the name). Random flags made the seller
+    // demo and the e2e suite flaky; the flagged path stays testable by name.
+    const normalizedKey = fileKey.toLowerCase();
+    const passed = !normalizedKey.includes("wrong") && !normalizedKey.includes("flag");
 
     return {
       passed,

@@ -262,10 +262,11 @@ describe("createStageTasks", () => {
 
     const token = crypto.randomUUID();
 
-    // All professional slots left unfilled (userId = null)
-    await addParty(caseId, "seller",            null);
+    // Seller and transfer attorney lanes are FILLED; buyer and bond attorney
+    // slots are left unfilled (userId = null) and must get no notifications.
+    await addParty(caseId, "seller",            sellerId);
     await addParty(caseId, "buyer",             null);
-    await addParty(caseId, "transfer_attorney", null);
+    await addParty(caseId, "transfer_attorney", taId);
     await addParty(caseId, "bond_attorney",     null);
 
     const count = await createStageTasks(caseId, "attorneys_appointed");
@@ -665,31 +666,3 @@ describe("createStageTasks", () => {
     expect(allNotifs.length).toBe(2);
   });
 });
-
-        const interruptedTx = new Proxy(tx as object, {
-          get(target, property, receiver) {
-            if (property === "insert") {
-              return (table: unknown) => {
-                if (table === auditEventsTable) {
-                  throw new Error("injected replacement audit failure");
-                }
-                return (tx as any).insert(table);
-              };
-            }
-            return Reflect.get(target, property, receiver);
-          },
-        });
-
-    const [unchangedTask] = await db.select().from(caseTasksTable).where(eq(caseTasksTable.id, task.id));
-
-    const [task] = await db.insert(caseTasksTable).values({
-      caseId,
-      title: "Prepare replacement transfer documents",
-      assignedRole: "transfer_attorney",
-      assignedUserId: originalId,
-      lane: "transfer_attorney",
-      description: "Prepare the transfer documents.",
-      status: "pending",
-    }).returning({ id: caseTasksTable.id });
-
-    const originalTransaction = db.transaction.bind(db);

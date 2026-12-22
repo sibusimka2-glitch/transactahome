@@ -11,6 +11,7 @@ import {
 } from "@workspace/api-client-react"
 import { PhotoUpload } from "@/components/listings/PhotoUpload"
 import { VirtualTourEditor } from "@/components/listings/VirtualTourEditor"
+import { VideoTourManager } from "@/components/listings/VideoTourManager"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -372,6 +373,11 @@ function ManageListingPage() {
              <CardContent>
                <p className="text-sm text-muted-foreground mb-4">Add 360° rooms, choose the starting room, and connect rooms with hotspots.</p>
                <VirtualTourEditor listingId={listingId!} />
+             </CardContent>
+           </Card>
+           <Card>
+             <CardContent className="pt-6">
+               <VideoTourManager listingId={listingId!} />
              </CardContent>
            </Card>
         </div>

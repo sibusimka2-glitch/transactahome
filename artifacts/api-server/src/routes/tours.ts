@@ -1,10 +1,14 @@
 import { Router, type IRouter } from "express";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { db, listingsTable, mediaAssetsTable, tourHotspotsTable, tourRoomsTable } from "@workspace/db";
+import { db, listingsTable, mediaAssetsTable, tourHotspotsTable, tourRoomsTable, tourScenesTable, tourViewsTable, usersTable } from "@workspace/db";
 import { optionalAuth, requireAuth, type AuthRequest } from "../middlewares/auth";
 import { upload } from "./upload";
 import fs from "node:fs/promises";
+import path from "node:path";
+import multer from "multer";
 import { isEquirectangularPanorama, readImageDimensions } from "../lib/panorama-dimensions";
+import { uploadDirectory } from "../lib/upload-storage";
+import { tourProcessingProvider } from "../lib/tour-processing";
 
 const router: IRouter = Router();
 
@@ -24,9 +28,12 @@ async function getListingForManagement(listingId: string, req: AuthRequest, res:
 }
 
 async function refreshHasTour(listingId: string) {
-  const [result] = await db.select({ count: sql<number>`count(*)` }).from(tourRoomsTable)
+  const [panoramaRooms] = await db.select({ count: sql<number>`count(*)` }).from(tourRoomsTable)
     .where(eq(tourRoomsTable.listingId, listingId));
-  await db.update(listingsTable).set({ hasTour: Number(result?.count ?? 0) > 0 }).where(eq(listingsTable.id, listingId));
+  const [splatScenes] = await db.select({ count: sql<number>`count(*)` }).from(tourScenesTable)
+    .where(eq(tourScenesTable.listingId, listingId));
+  const hasTour = Number(panoramaRooms?.count ?? 0) > 0 || Number(splatScenes?.count ?? 0) > 0;
+  await db.update(listingsTable).set({ hasTour }).where(eq(listingsTable.id, listingId));
 }
 
 async function tourPayload(listingId: string) {
@@ -248,6 +255,216 @@ router.delete("/listings/:listingId/tour/rooms/:roomId/hotspots/:hotspotId", req
     sql`EXISTS (SELECT 1 FROM tour_rooms WHERE tour_rooms.id = ${roomId} AND tour_rooms.listing_id = ${listingId})`)).returning();
   if (!hotspot) { res.status(404).json({ error: "Hotspot not found" }); return; }
   res.json({ success: true, message: "Tour hotspot deleted" });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Video-sourced 3D tours (Gaussian splat pipeline)
+//
+// Seller uploads one walkthrough video per room → TourProcessingProvider turns
+// it asynchronously into a navigable .splat scene → verified buyers (Tier 1+)
+// walk the space freely in the browser. The splat file itself is only served
+// through the gated endpoint below — never as a public static file.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const videoStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadDirectory),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname) || ".mp4";
+    cb(null, `tourvideo_${crypto.randomUUID()}${ext}`);
+  },
+});
+
+const videoUpload = multer({
+  storage: videoStorage,
+  limits: { fileSize: 300 * 1024 * 1024 }, // 300MB — 2-4 min of 1080p walkthrough
+  fileFilter: (_req, file, cb) => {
+    const allowed = ["video/mp4", "video/quicktime", "video/webm"];
+    if (allowed.includes(file.mimetype)) cb(null, true);
+    else cb(new Error("Video must be MP4, MOV, or WebM"));
+  },
+});
+
+/** Owner/admin always; buyers need a live listing and Tier 1 verification. */
+async function canViewTour3d(listingId: string, req: AuthRequest):
+  Promise<{ ok: true; listing: typeof listingsTable.$inferSelect } | { ok: false; status: number; error: string }> {
+  const [listing] = await db.select().from(listingsTable).where(eq(listingsTable.id, listingId));
+  if (!listing) return { ok: false, status: 404, error: "Listing not found" };
+  const isOwner = listing.sellerId === req.userId || req.userRole === "admin";
+  if (isOwner) return { ok: true, listing };
+  if (listing.status !== "live") return { ok: false, status: 404, error: "Tour not found" };
+  if ((req.userTier ?? 0) < 1) {
+    return { ok: false, status: 403, error: "Complete identity verification to view the 3D tour." };
+  }
+  return { ok: true, listing };
+}
+
+function formatScene(scene: typeof tourScenesTable.$inferSelect) {
+  return {
+    id: scene.id,
+    roomName: scene.roomName,
+    sortOrder: scene.sortOrder,
+    isStart: scene.isStart,
+    status: scene.status,
+    northHeading: scene.northHeading,
+    errorMessage: scene.errorMessage,
+    splatUrl: scene.status === "ready" && scene.splatFileKey
+      ? `/api/tour3d/scenes/${scene.id}/splat`
+      : null,
+    createdAt: scene.createdAt,
+  };
+}
+
+// POST /listings/:listingId/tour3d/videos — seller uploads a room walkthrough
+router.post("/listings/:listingId/tour3d/videos", requireAuth, videoUpload.single("file"), async (req: AuthRequest, res): Promise<void> => {
+  const listingId = param(req.params.listingId);
+  const listing = await getListingForManagement(listingId, req, res);
+  if (!listing) return;
+  if (!req.file) { res.status(400).json({ error: "A walkthrough video file is required" }); return; }
+  const roomName = typeof req.body.roomName === "string" && req.body.roomName.trim()
+    ? req.body.roomName.trim() : "Room";
+  const northHeading = req.body.northHeading !== undefined && req.body.northHeading !== ""
+    ? Number(req.body.northHeading) : null;
+  if (northHeading !== null && (Number.isNaN(northHeading) || northHeading < 0 || northHeading >= 360)) {
+    res.status(400).json({ error: "northHeading must be a compass bearing between 0 and 359 degrees" });
+    return;
+  }
+
+  const [maxSort] = await db.select({ max: sql<number>`COALESCE(MAX(sort_order), -1)` })
+    .from(tourScenesTable).where(eq(tourScenesTable.listingId, listingId));
+  const [existingStart] = await db.select({ id: tourScenesTable.id }).from(tourScenesTable)
+    .where(and(eq(tourScenesTable.listingId, listingId), eq(tourScenesTable.isStart, true))).limit(1);
+
+  const [scene] = await db.insert(tourScenesTable).values({
+    listingId,
+    roomName,
+    sortOrder: Number(maxSort?.max ?? -1) + 1,
+    isStart: !existingStart,
+    status: "queued",
+    sourceVideoKey: req.file.filename,
+    northHeading,
+  }).returning();
+
+  await tourProcessingProvider.submitScene({
+    sceneId: scene.id, listingId, roomName, sourceVideoKey: req.file.filename,
+  });
+  await refreshHasTour(listingId);
+
+  res.status(202).json({
+    scene: formatScene(scene),
+    message: "Walkthrough received. Your 3D scene is being generated — this usually takes a few minutes.",
+  });
+});
+
+// GET /listings/:listingId/tour3d — scene list with processing status
+router.get("/listings/:listingId/tour3d", optionalAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listingId = param(req.params.listingId);
+  const access = await canViewTour3d(listingId, req);
+  if (!access.ok) { res.status(access.status).json({ error: access.error }); return; }
+  const isOwner = access.listing.sellerId === req.userId || req.userRole === "admin";
+  const scenes = await db.select().from(tourScenesTable)
+    .where(eq(tourScenesTable.listingId, listingId)).orderBy(tourScenesTable.sortOrder);
+  // Buyers only see ready scenes; the seller sees processing status too.
+  const visible = isOwner ? scenes : scenes.filter(scene => scene.status === "ready");
+  if (!isOwner && req.userId && visible.length > 0) {
+    // Fire-and-forget view log — the seller sees who walked through their home
+    void db.insert(tourViewsTable).values({ listingId, viewerId: req.userId }).catch(() => {});
+  }
+  res.json({
+    listingId,
+    startSceneId: visible.find(scene => scene.isStart && scene.status === "ready")?.id
+      ?? visible.find(scene => scene.status === "ready")?.id ?? null,
+    scenes: visible.map(formatScene),
+  });
+});
+
+// GET /listings/:listingId/tour3d/views — seller's view log summary
+router.get("/listings/:listingId/tour3d/views", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listingId = param(req.params.listingId);
+  if (!await getListingForManagement(listingId, req, res)) return;
+  const rows = await db.select({
+    viewerId: tourViewsTable.viewerId,
+    viewedAt: tourViewsTable.createdAt,
+    firstName: usersTable.firstName,
+    lastName: usersTable.lastName,
+    tier: usersTable.verificationTier,
+  }).from(tourViewsTable)
+    .innerJoin(usersTable, eq(tourViewsTable.viewerId, usersTable.id))
+    .where(eq(tourViewsTable.listingId, listingId))
+    .orderBy(sql`${tourViewsTable.createdAt} DESC`).limit(200);
+  const viewers = new Map<string, { name: string; tier: number; views: number; lastViewedAt: Date }>();
+  for (const row of rows) {
+    const existing = viewers.get(row.viewerId);
+    if (existing) { existing.views += 1; }
+    else viewers.set(row.viewerId, { name: `${row.firstName} ${row.lastName.charAt(0)}.`, tier: row.tier, views: 1, lastViewedAt: row.viewedAt });
+  }
+  res.json({
+    totalViews: rows.length,
+    uniqueViewers: viewers.size,
+    viewers: [...viewers.values()],
+  });
+});
+
+// GET /tour3d/scenes/:sceneId/splat — gated splat file download
+router.get("/tour3d/scenes/:sceneId/splat", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const sceneId = param(req.params.sceneId);
+  const [scene] = await db.select().from(tourScenesTable).where(eq(tourScenesTable.id, sceneId));
+  if (!scene || scene.status !== "ready" || !scene.splatFileKey) {
+    res.status(404).json({ error: "Scene not found" });
+    return;
+  }
+  const access = await canViewTour3d(scene.listingId, req);
+  if (!access.ok) { res.status(access.status).json({ error: access.error }); return; }
+  const filePath = path.join(uploadDirectory, path.basename(scene.splatFileKey));
+  try {
+    await fs.access(filePath);
+  } catch {
+    res.status(404).json({ error: "Scene file missing" });
+    return;
+  }
+  res.setHeader("Content-Type", "application/octet-stream");
+  res.setHeader("Cache-Control", "private, max-age=3600");
+  res.sendFile(filePath);
+});
+
+// PATCH /listings/:listingId/tour3d/scenes/:sceneId — rename / reorder / align
+router.patch("/listings/:listingId/tour3d/scenes/:sceneId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listingId = param(req.params.listingId), sceneId = param(req.params.sceneId);
+  if (!await getListingForManagement(listingId, req, res)) return;
+  const { roomName, sortOrder, isStart, northHeading } = req.body;
+  const updates: Partial<typeof tourScenesTable.$inferInsert> = {};
+  if (typeof roomName === "string" && roomName.trim()) updates.roomName = roomName.trim();
+  if (sortOrder !== undefined) updates.sortOrder = Number(sortOrder);
+  if (northHeading !== undefined) {
+    const heading = northHeading === null || northHeading === "" ? null : Number(northHeading);
+    if (heading !== null && (Number.isNaN(heading) || heading < 0 || heading >= 360)) {
+      res.status(400).json({ error: "northHeading must be a compass bearing between 0 and 359 degrees" });
+      return;
+    }
+    updates.northHeading = heading;
+  }
+  if (isStart === true) {
+    await db.update(tourScenesTable).set({ isStart: false }).where(eq(tourScenesTable.listingId, listingId));
+    updates.isStart = true;
+  }
+  const [scene] = await db.update(tourScenesTable).set(updates)
+    .where(and(eq(tourScenesTable.id, sceneId), eq(tourScenesTable.listingId, listingId))).returning();
+  if (!scene) { res.status(404).json({ error: "Scene not found" }); return; }
+  res.json(formatScene(scene));
+});
+
+// DELETE /listings/:listingId/tour3d/scenes/:sceneId
+router.delete("/listings/:listingId/tour3d/scenes/:sceneId", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const listingId = param(req.params.listingId), sceneId = param(req.params.sceneId);
+  if (!await getListingForManagement(listingId, req, res)) return;
+  const [scene] = await db.delete(tourScenesTable)
+    .where(and(eq(tourScenesTable.id, sceneId), eq(tourScenesTable.listingId, listingId))).returning();
+  if (!scene) { res.status(404).json({ error: "Scene not found" }); return; }
+  for (const key of [scene.splatFileKey, scene.sourceVideoKey]) {
+    if (!key) continue;
+    await fs.unlink(path.join(uploadDirectory, path.basename(key))).catch(() => {});
+  }
+  await refreshHasTour(listingId);
+  res.json({ success: true, message: "Tour scene deleted" });
 });
 
 export default router;

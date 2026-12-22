@@ -194,7 +194,9 @@ export async function recheckBondApplicationDocuments(caseId: string, createdBy:
       eq(bondApplicationsTable.caseId, caseId),
     ));
 
-    if (changed) {
+    // changed can only be true when a prior assessment existed (change is
+    // empty otherwise), so the guard also narrows priorAssessment for TS.
+    if (changed && priorAssessment) {
       await tx.insert(auditEventsTable).values({
         caseId,
         eventType: "bond_document_check",

@@ -12,6 +12,7 @@ import marketRouter from "./market";
 import dashboardRouter from "./dashboard";
 import uploadRouter from "./upload";
 import bondRouter from "./bond";
+import lenderRouter from "./lender";
 import capabilitiesRouter from "./capabilities";
 import adminRouter from "./admin";
 import toursRouter from "./tours";
@@ -33,6 +34,7 @@ router.use(marketRouter);
 router.use(dashboardRouter);
 router.use(uploadRouter);
 router.use(bondRouter);
+router.use(lenderRouter);
 router.use(adminRouter);
 
 export default router;

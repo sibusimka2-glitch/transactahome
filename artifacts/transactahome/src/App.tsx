@@ -13,6 +13,8 @@ import LoginPage from '@/pages/Login';
 import RegisterPage from '@/pages/Register';
 import Dashboard from '@/pages/dashboard/Dashboard';
 import ProDashboard from '@/pages/dashboard/ProDashboard';
+import LenderWorkspace from '@/pages/lender/LenderWorkspace';
+import MarketInsights from '@/pages/MarketInsights';
 import CasesList from '@/pages/cases/CasesList';
 import CaseDetail from '@/pages/cases/CaseDetail';
 import ListingsPage from '@/pages/Listings';
@@ -48,6 +50,9 @@ function Router() {
         <Route path="/buyer-dashboard">{() => <Redirect to="/dashboard" />}</Route>
         {/* Professional dashboard */}
         <Route path="/pro-dashboard" component={ProDashboard} />
+        {/* Bank (lender) workspace — access controlled server-side via lender_users */}
+        <Route path="/lender" component={LenderWorkspace} />
+        <Route path="/market-insights" component={MarketInsights} />
 
         <Route path="/cases" component={CasesList} />
         <Route path="/cases/:id" component={CaseDetail} />

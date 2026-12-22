@@ -171,6 +171,25 @@ const SAHomeLoansProvider: LenderProvider = {
   },
 };
 
+/**
+ * Portal-managed lender: this bank has no automated decisioning API. Its
+ * applications land as status "pending" and are worked by the bank's own
+ * consultants in the lender workspace (assessment → credit check → valuation →
+ * decision), which is also how real banks onboard before any API integration.
+ * Deliberately a fictitious brand — never attribute manual decisions to a real
+ * bank.
+ */
+export const PortalManagedLenderProvider: LenderProvider = {
+  code: "UHF",
+  name: "Ubuntu Home Finance",
+  evaluate: async () => ({
+    lenderCode: "UHF",
+    lenderName: "Ubuntu Home Finance",
+    status: "pending",
+    delayMs: 500,
+  }),
+};
+
 // ─── Registry ─────────────────────────────────────────────────────────────────
 
 export const LENDER_PROVIDERS: LenderProvider[] = [
@@ -179,7 +198,14 @@ export const LENDER_PROVIDERS: LenderProvider[] = [
   FNBProvider,
   NedbankProvider,
   SAHomeLoansProvider,
+  PortalManagedLenderProvider,
 ];
+
+/** Bank-side workflow stages while an application is pending with a lender. */
+export const LENDER_PROGRESS_STAGES = [
+  "received", "in_assessment", "credit_check", "valuation", "decision_issued",
+] as const;
+export type LenderProgressStage = (typeof LENDER_PROGRESS_STAGES)[number];
 
 /**
  * Rank offers: approved first, then sort by lowest effective rate, then by monthly payment.

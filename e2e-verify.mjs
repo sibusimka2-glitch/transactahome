@@ -10,6 +10,7 @@ import { pollUntil } from "./e2e-poll.mjs";
 const BASE = "http://localhost:8080";
 const SELLER_TOKEN = "dev-seller-session-token-thabo";
 const BUYER_TOKEN = "dev-buyer-session-token-michael";
+const LENDER_TOKEN = "dev-lender-session-token-uhf";
 const DEFAULT_E2E_TIMEOUT_MS = 180000;
 const configuredTimeout = Number(process.env.E2E_TIMEOUT_MS ?? DEFAULT_E2E_TIMEOUT_MS);
 const E2E_TIMEOUT_MS = Number.isFinite(configuredTimeout) && configuredTimeout > 0
@@ -61,6 +62,104 @@ async function login(email, password = "Password1!") {
   return res.data.token ?? null;
 }
 
+/** Upload a small private staging file as `token`'s user; returns its fileKey. */
+async function uploadStagingFile(token, name) {
+  const form = new FormData();
+  form.append("file", new Blob([`e2e ${name} content`], { type: "application/pdf" }), name);
+  const uploadRes = await fetch(`${BASE}/api/upload`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: form,
+    signal: e2eSignal,
+  });
+  const uploadData = await uploadRes.json().catch(() => ({}));
+  return uploadData.fileKey ?? null;
+}
+
+const MANDATORY_COMPLIANCE_KEYS = [
+  "electrical_coc", "title_deed", "seller_id", "rates_clearance", "marital_status_declaration",
+];
+
+/**
+ * Satisfy the go-live gate for a freshly created listing: upload one photo
+ * and every mandatory compliance document, then publish it live.
+ * Returns true when the listing went live.
+ */
+async function makeListingLive(listingId, label = "listing") {
+  const photoForm = new FormData();
+  photoForm.append("file", new Blob([`e2e photo for ${label}`], { type: "image/jpeg" }), "lounge.jpg");
+  const photoRes = await fetch(`${BASE}/api/listings/${listingId}/upload-photo`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${SELLER_TOKEN}` },
+    body: photoForm,
+    signal: e2eSignal,
+  });
+  if (!photoRes.ok) {
+    check(`Photo uploaded for ${label}`, false, `got ${photoRes.status}`);
+    return false;
+  }
+  for (const itemKey of MANDATORY_COMPLIANCE_KEYS) {
+    const fileKey = await uploadStagingFile(SELLER_TOKEN, `${itemKey}.pdf`);
+    const complianceRes = await api(
+      "POST", `/api/listings/${listingId}/compliance/${itemKey}/upload`,
+      { uploadedFileKey: fileKey }, SELLER_TOKEN,
+    );
+    if (complianceRes.status !== 200 && complianceRes.status !== 201) {
+      check(`Compliance ${itemKey} uploaded for ${label}`, false,
+        `got ${complianceRes.status}: ${JSON.stringify(complianceRes.data)}`);
+      return false;
+    }
+  }
+  const liveRes = await api("PATCH", `/api/listings/${listingId}/status`, { status: "live" }, SELLER_TOKEN);
+  check(`Publish ${label}`, liveRes.status === 200, JSON.stringify(liveRes.data));
+  return liveRes.status === 200;
+}
+
+/** Create a fresh publishable listing and take it live; returns the listing id or null. */
+async function createLiveListing(label) {
+  const newListRes = await api("POST", "/api/listings", {
+    suburb: `${label} Suburb`,
+    city: "Johannesburg",
+    province: "Gauteng",
+    postalCode: "2000",
+    propertyType: "freehold",
+    erfSize: 320,
+    beds: 3,
+    baths: 2,
+    garages: 1,
+    askingPrice: 180000000,
+    maritalStatus: "single",
+    isSectionalTitle: false,
+  }, SELLER_TOKEN);
+  if (newListRes.status !== 201 || !newListRes.data?.id) {
+    check(`Create live listing for ${label}`, false, JSON.stringify(newListRes.data));
+    return null;
+  }
+  const live = await makeListingLive(newListRes.data.id, label);
+  return live ? { id: newListRes.data.id, askingPrice: 180000000 } : null;
+}
+
+
+/**
+ * The portal-managed bank (Ubuntu Home Finance) has no auto-decisioning: its
+ * routed applications sit "pending" until a consultant decides in the lender
+ * workspace. For all-declined paths, act as the bank and decline via the
+ * portal API — which also exercises the lender workflow end-to-end.
+ */
+async function bankDeclinesPendingApplication(caseId, buyerToken, reason) {
+  const status = await api("GET", `/api/cases/${caseId}/bond`, null, buyerToken);
+  const applicationId = status.data?.application?.id;
+  const pending = (status.data?.offers ?? []).find(offer => offer.status === "pending");
+  if (!applicationId || !pending) return false;
+  const stageRes = await api("PATCH", `/api/lender/applications/${applicationId}/progress`,
+    { stage: "in_assessment" }, LENDER_TOKEN);
+  check("Bank advises assessment progress", stageRes.status === 200, JSON.stringify(stageRes.data));
+  const decisionRes = await api("POST", `/api/lender/applications/${applicationId}/decision`,
+    { decision: "decline", declineReason: reason }, LENDER_TOKEN);
+  check("Bank declines via lender workspace", decisionRes.status === 200, JSON.stringify(decisionRes.data));
+  return decisionRes.status === 200;
+}
+
 async function registerFreshBuyer(suffix = "") {
   console.log("\n📋 Registering fresh buyer account…");
   const email = `fresh.buyer.${Date.now()}${suffix}@test.dev`;
@@ -73,13 +172,35 @@ async function registerFreshBuyer(suffix = "") {
   check("Got auth token", !!token);
   if (!token) return { token: null, userId: null, email };
 
+  // Upload real staging files first — submit-id requires owner-stamped
+  // private_<userId>_* keys, and the KYC provider validates that both uploads
+  // are genuine, distinct images.
+  const ID_DOC_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGM4ISeHFTEMLQkAkL9BAbKfPiIAAAAASUVORK5CYII=", "base64");
+  const SELFIE_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGOQkzuBFTEMLQkAO79BAXNTPmcAAAAASUVORK5CYII=", "base64");
+  async function uploadPrivateFile(name) {
+    const bytes = name.includes("selfie") ? SELFIE_PNG : ID_DOC_PNG;
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type: "image/png" }), name.replace(/\.jpg$/, ".png"));
+    const uploadRes = await fetch(`${BASE}/api/upload`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+      signal: e2eSignal,
+    });
+    const uploadData = await uploadRes.json().catch(() => ({}));
+    return uploadData.fileKey ?? null;
+  }
+  const idFileKey = await uploadPrivateFile("mock-id-doc.jpg");
+  const selfieFileKey = await uploadPrivateFile("mock-selfie.jpg");
+  check("Uploaded verification staging files", !!idFileKey && !!selfieFileKey);
+
   // Submit mock verification — auto-approves in ~3s
   console.log("   🪪 Submitting identity verification (mock auto-approve in 3s)…");
   const verRes = await api("POST", "/api/verification/submit-id", {
-    documentType: "sa_id",
-    documentNumber: `E2E-${Date.now()}`,
-    idFileKey: "mock-id-doc.jpg",
-    selfieFileKey: "mock-selfie.jpg",
+    documentType: "passport",
+    documentNumber: `E2E${Date.now()}`,
+    idFileKey,
+    selfieFileKey,
   }, token);
   check("Verification submitted", verRes.status === 200, JSON.stringify(verRes.data));
   // Poll until mock auto-approval updates verificationTier (up to 30 s)
@@ -434,10 +555,11 @@ async function runPathA() {
 
   // Step 20: Upload a certificate document
   console.log("\n📋 Step 20: Upload rates clearance certificate…");
+  const clearanceFileKey = await uploadStagingFile(SELLER_TOKEN, "rates-clearance.pdf");
   const uploadDoc = await api("POST", `/api/cases/${caseId}/documents`, {
     label: "Rates Clearance Certificate",
     documentType: "clearance_certificate",
-    fileKey: "mock-rates-clearance.pdf",
+    fileKey: clearanceFileKey,
     visibleToRoles: "seller,transfer_attorney",
   }, SELLER_TOKEN);
   check("POST document 201", uploadDoc.status === 201, JSON.stringify(uploadDoc.data));
@@ -729,6 +851,9 @@ async function runPathB() {
     const total = s.data?.totalLenders ?? 0;
     return total > 0 && (s.data?.offers?.length ?? 0) >= total;
   }, 10000, 500, "all-decline lender fan-out (Path B)");
+
+  // The portal-managed bank must decline too before the application is fully declined
+  await bankDeclinesPendingApplication(caseId, buyer.token, "Affordability criteria not met (manual review)");
 
   const bondStatus = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
   check("GET /bond (B) 200", bondStatus.status === 200);
@@ -1078,7 +1203,7 @@ async function runPathD() {
   // Step 4: Verify buyer cannot accept a declined offer
   console.log("\n📋 Step 4: Verify buyer cannot accept a declined offer…");
   const reacceptRes = await api("POST", `/api/offers/${offerId}/accept`, {}, buyer.token);
-  check("Accept declined offer rejected 400 (D)", reacceptRes.status === 400,
+  check("Accept declined offer rejected 409 (D)", reacceptRes.status === 409,
     `got ${reacceptRes.status}: ${JSON.stringify(reacceptRes.data)}`);
 
   // Step 5: Verify audit trail contains offer_declined event
@@ -1341,7 +1466,14 @@ async function runPathF() {
   check("firstApplicationId returned (F)", !!firstApplicationId, JSON.stringify(bond1Res.data));
 
   // Poll until all lender responses arrive and application status = 'declined'
-  console.log("   ⏳ Polling for all-decline result…");
+  console.log("   ⏳ Polling for all auto-lender responses, then the bank declines via portal…");
+  await pollUntil(async () => {
+    const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
+    const total = s.data?.totalLenders ?? 0;
+    return total > 0 && (s.data?.offers?.length ?? 0) >= total;
+  }, 15000, 500, "auto-lender fan-out before portal decline (Path F)");
+  await bankDeclinesPendingApplication(caseId, buyer.token, "Insufficient affordability after manual assessment");
+
   const allDeclined = await pollUntil(async () => {
     const s = await api("GET", `/api/cases/${caseId}/bond`, null, buyer.token);
     const total = s.data?.totalLenders ?? 0;
@@ -1488,8 +1620,8 @@ async function runPathM() {
   const listingId = newListRes.data?.id;
   if (!listingId) return;
 
-  const liveRes = await api("PATCH", `/api/listings/${listingId}/status`, { status: "live" }, SELLER_TOKEN);
-  check("Publish listing for PATH M", liveRes.status === 200, JSON.stringify(liveRes.data));
+  const wentLive = await makeListingLive(listingId, "listing for PATH M");
+  check("Publish listing for PATH M", wentLive, "go-live gate not satisfied");
 
   const offerRes = await api("POST", `/api/listings/${listingId}/offers`, {
     offerPrice: askingPrice,
@@ -2241,8 +2373,11 @@ async function runPathK() {
   if (!buyer.token) { console.log("Cannot proceed without buyer token"); return; }
 
   const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
-  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+  let listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
     .find(l => l.status === "live");
+  if (!listing) {
+    listing = await createLiveListing("Path K");
+  }
   if (!listing) { check("Live listing for Path K", false, "no live listings"); return; }
 
   const buyerPrice = Math.round(listing.askingPrice * 0.90);
@@ -2336,8 +2471,11 @@ async function runPathL() {
   }
 
   const myListRes = await api("GET", "/api/listings/mine", null, SELLER_TOKEN);
-  const listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
+  let listing = (Array.isArray(myListRes.data) ? myListRes.data : [])
     .find(l => l.status === "live");
+  if (!listing) {
+    listing = await createLiveListing("Path L");
+  }
   if (!listing) {
     check("L: Live listing available", false, "no live listings");
     return;
@@ -2391,7 +2529,7 @@ async function runPathL() {
     JSON.stringify(notifications.data));
   const clauseNotifications = (notifications.data ?? []).filter(notification =>
     notification.caseId === originalCaseId &&
-    `${notification.title} ${notification.message}`.toLowerCase().includes("72 hour")
+    `${notification.title} ${notification.message}`.toLowerCase().replace(/-/g, " ").includes("72 hour")
   );
   check("L: Original buyer receives one 72-hour warning", clauseNotifications.length === 1,
     `notifications: ${(notifications.data ?? []).map(n => `${n.title}: ${n.message}`).join(" | ")}`);
@@ -2595,7 +2733,7 @@ async function runSuite() {
   console.log("🌱 Reseeding database for clean run…");
   try {
     await execFileAsync("pnpm", ["--filter", "@workspace/api-server", "run", "seed"], {
-      cwd: "/home/runner/workspace",
+      cwd: new URL(".", import.meta.url).pathname,
       encoding: "utf8",
       signal: e2eSignal,
     });
@@ -2638,7 +2776,7 @@ async function runSuite() {
   currentStep = "verifying stale api-zod declarations are caught";
   try {
     await execFileAsync("pnpm", ["run", "verify:api-zod-typecheck"], {
-      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+      cwd: new URL(".", import.meta.url).pathname, encoding: "utf8", signal: e2eSignal,
     });
     check("api-zod stale declaration guard", true);
   } catch (e) {
@@ -2648,7 +2786,7 @@ async function runSuite() {
   currentStep = "rebuilding database types";
   try {
     await execFileAsync("npx", ["tsc", "--build", "lib/db"], {
-      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+      cwd: new URL(".", import.meta.url).pathname, encoding: "utf8", signal: e2eSignal,
     });
   } catch (e) {
     if (e2eSignal.aborted) throw e2eSignal.reason;
@@ -2657,7 +2795,7 @@ async function runSuite() {
   currentStep = "typechecking the API server";
   try {
     await execFileAsync("pnpm", ["--filter", "@workspace/api-server", "run", "typecheck"], {
-      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+      cwd: new URL(".", import.meta.url).pathname, encoding: "utf8", signal: e2eSignal,
     });
     check("tsc --noEmit api-server", true);
   } catch (e) {
@@ -2669,7 +2807,7 @@ async function runSuite() {
     const { stdout } = await execFileAsync("sh", ["-c",
       "sed -n '/router.post(\"\\/cases\\/:caseId\\/regress-stage\"/,/res.json({/p' artifacts/api-server/src/routes/cases.ts",
     ], {
-      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+      cwd: new URL(".", import.meta.url).pathname, encoding: "utf8", signal: e2eSignal,
     });
     check("Deeds rejection alerts select only active, distinct non-actor recipients",
       stdout.includes("selectDistinct({ userId: casePartiesTable.userId })")
@@ -2687,7 +2825,7 @@ async function runSuite() {
       "--filter", "@workspace/api-server", "exec", "vitest", "run",
       "src/routes/cases.createStageTasks.test.ts",
     ], {
-      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+      cwd: new URL(".", import.meta.url).pathname, encoding: "utf8", signal: e2eSignal,
     });
     check("vitest createStageTasks integration", true);
   } catch (e) {
@@ -2697,7 +2835,7 @@ async function runSuite() {
   currentStep = "typechecking the web app";
   try {
     await execFileAsync("pnpm", ["--filter", "@workspace/transactahome", "run", "typecheck"], {
-      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+      cwd: new URL(".", import.meta.url).pathname, encoding: "utf8", signal: e2eSignal,
     });
     check("tsc --noEmit transactahome", true);
   } catch (e) {
@@ -2710,7 +2848,7 @@ async function runSuite() {
       "--filter", "@workspace/transactahome", "exec", "vitest", "run",
       "src/components/listings/VirtualTourViewer.test.ts",
     ], {
-      cwd: "/home/runner/workspace", encoding: "utf8", signal: e2eSignal,
+      cwd: new URL(".", import.meta.url).pathname, encoding: "utf8", signal: e2eSignal,
     });
     check("vitest virtual tour viewer placement", true);
   } catch (e) {

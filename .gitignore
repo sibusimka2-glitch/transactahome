@@ -47,3 +47,7 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+
+# Runtime file storage — never commit uploads (KYC documents live here encrypted)
+uploads/
+artifacts/api-server/uploads/

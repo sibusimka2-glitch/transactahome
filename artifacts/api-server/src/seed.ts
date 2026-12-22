@@ -31,6 +31,7 @@ import {
   auditEventsTable,
   notificationsTable,
   suburbMarketStatsTable,
+  lenderUsersTable,
   sessionsTable,
   otpCodesTable,
 } from "@workspace/db";
@@ -41,7 +42,7 @@ import { ensureTables } from "./lib/ensure-tables";
 const ZAR = (rands: number) => Math.round(rands * 100); // store as cents
 
 type SeedExecutor = Parameters<Parameters<typeof db.transaction>[0]>[0];
-type SeedPreparationExecutor = Pick<typeof db, "execute">;
+type SeedPreparationExecutor = Pick<typeof db, "execute" | "transaction">;
 const PRODUCTION_RESEED_CONFIRMATION = "--confirm-production-data-destruction";
 
 export function assertExplicitReseedAllowed(
@@ -66,6 +67,7 @@ async function wipe(executor: Pick<typeof db, "execute"> = db) {
     audit_events, case_documents, case_tasks, case_parties, cases,
     offers, viewing_requests, favorites, saved_searches,
     verification_records, compliance_items, media_assets, listings,
+    lender_users,
     suburb_market_stats, otp_codes, sessions, users
     CASCADE`);
 }
@@ -186,7 +188,34 @@ async function seedUsers(executor: SeedExecutor) {
     expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
   });
 
-  console.log(`   ✔ ${[seller1, seller2, buyer1, buyer2, attorney1, adminUser].length} users`);
+  // Bank consultant for the portal-managed lender (Ubuntu Home Finance):
+  // works the bank's application queue in the lender workspace.
+  const [lenderUser] = await executor.insert(usersTable).values({
+    email: "bank.consultant@transactahome.dev",
+    passwordHash: pw,
+    firstName: "Naledi",
+    lastName: "Khumalo",
+    phone: "+27831234006",
+    role: "individual",
+    capabilities: ["buyer"],
+    verificationTier: 0,
+    emailVerified: true,
+    popiaConsentAt: now,
+  }).returning();
+  await executor.insert(lenderUsersTable).values({
+    userId: lenderUser.id,
+    lenderCode: "UHF",
+    bankName: "Ubuntu Home Finance",
+  });
+  await executor.insert(sessionsTable).values({
+    userId: lenderUser.id,
+    token: "dev-lender-session-token-uhf",
+    expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000),
+  });
+
+  console.log(`   ✔ ${[seller1, seller2, buyer1, buyer2, attorney1, adminUser, lenderUser].length} users`);
+  console.log("  Bank consultant (UHF):    bank.consultant@transactahome.dev");
+  console.log("  Lender token:  dev-lender-session-token-uhf");
   return { seller1, seller2, buyer1, buyer2, attorney1 };
 }
 
@@ -310,7 +339,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
   const listingData = [
     // ── Alberton ──
     {
-      sellerId: seller1Id, suburb: "Alberton", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller1Id, suburb: "Alberton", latitude: -26.2672, longitude: 28.1219, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 680, floorSize: 210, beds: 3, baths: 2, garages: 2,
       askingPrice: ZAR(1_295_000), monthlyRates: ZAR(1_850),
       description: "Beautifully maintained family home in a quiet Alberton cul-de-sac. Features an open-plan lounge and dining area, a well-equipped kitchen, a covered entertainment braai area, and a sparkling pool. Walking distance to primary schools and shopping centres.",
@@ -318,7 +347,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
       isSectionalTitle: false, status: "live" as const, complianceScore: 60,
     },
     {
-      sellerId: seller1Id, suburb: "Alberton", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller1Id, suburb: "Alberton", latitude: -26.2609, longitude: 28.129, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 450, floorSize: 145, beds: 3, baths: 2, garages: 1,
       askingPrice: ZAR(1_050_000), monthlyRates: ZAR(1_350),
       description: "Move-in ready 3-bedroom home with modern finishes throughout. The open-plan kitchen has granite countertops and a gas hob. Recently tiled living areas, electric fence, and a lock-up garage make this a safe, practical family home.",
@@ -327,7 +356,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
     },
     // ── Germiston ──
     {
-      sellerId: seller2Id, suburb: "Germiston", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller2Id, suburb: "Germiston", latitude: -26.2178, longitude: 28.1672, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 520, floorSize: 165, beds: 3, baths: 2, garages: 2,
       askingPrice: ZAR(1_150_000), monthlyRates: ZAR(1_500),
       description: "Solid brick family home in sought-after Germiston. Large stand with established garden, double garage, and a covered patio. The home has been freshly painted and has new carpets in the bedrooms. Rates and taxes verified. Two minutes from the Germiston Lake Nature Reserve.",
@@ -335,7 +364,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
       isSectionalTitle: false, status: "live" as const, complianceScore: 80,
     },
     {
-      sellerId: seller2Id, suburb: "Germiston", city: "Ekurhuleni", propertyType: "sectional_title" as const,
+      sellerId: seller2Id, suburb: "Germiston", latitude: -26.2115, longitude: 28.1743, city: "Ekurhuleni", propertyType: "sectional_title" as const,
       erfSize: 0, floorSize: 95, beds: 2, baths: 2, garages: 1,
       askingPrice: ZAR(860_000), monthlyLevy: ZAR(2_100), monthlyRates: ZAR(920),
       description: "Lock-up and go sectional title flat in a well-maintained complex in Germiston Central. This 2-bed, 2-bath unit has an enclosed balcony, a built-in braai, and a covered parking bay. The complex has 24-hour access control and a communal pool. Ideal for young professionals or investors.",
@@ -344,7 +373,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
     },
     // ── Bedfordview ──
     {
-      sellerId: seller1Id, suburb: "Bedfordview", city: "Ekurhuleni", propertyType: "estate" as const,
+      sellerId: seller1Id, suburb: "Bedfordview", latitude: -26.1794, longitude: 28.1361, city: "Ekurhuleni", propertyType: "estate" as const,
       erfSize: 950, floorSize: 380, beds: 5, baths: 4.5, garages: 3,
       askingPrice: ZAR(3_200_000), monthlyLevy: ZAR(4_200), monthlyRates: ZAR(5_800),
       description: "Exceptional 5-bed family residence in a prestigious Bedfordview security estate. The home features formal and informal lounge areas, a chef's kitchen with gas hob and scullery, a library study, a home gym, and a luxurious master suite with walk-in closet. The covered entertainment patio overlooks a heated pool and landscaped garden.",
@@ -352,7 +381,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
       isSectionalTitle: false, status: "live" as const, complianceScore: 100,
     },
     {
-      sellerId: seller2Id, suburb: "Bedfordview", city: "Ekurhuleni", propertyType: "cluster" as const,
+      sellerId: seller2Id, suburb: "Bedfordview", latitude: -26.1731, longitude: 28.1432, city: "Ekurhuleni", propertyType: "cluster" as const,
       erfSize: 480, floorSize: 260, beds: 4, baths: 3, garages: 2,
       askingPrice: ZAR(2_495_000), monthlyLevy: ZAR(3_800), monthlyRates: ZAR(3_200),
       description: "Stunning cluster home in Bedfordview with seamless indoor-outdoor flow. Double-volume entrance hall, designer kitchen, and a large covered patio with built-in braai. Solar panels and battery backup ensure uninterrupted power. Within the excellent St Dominic's School catchment area.",
@@ -361,7 +390,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
     },
     // ── Edenvale ──
     {
-      sellerId: seller1Id, suburb: "Edenvale", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller1Id, suburb: "Edenvale", latitude: -26.1411, longitude: 28.1528, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 720, floorSize: 245, beds: 4, baths: 2.5, garages: 2,
       askingPrice: ZAR(1_750_000), monthlyRates: ZAR(2_400),
       description: "Spacious Edenvale family home with a separate cottage — perfect for rental income or extended family. The main house has 4 beds, a large kitchen and scullery, and a covered braai patio. The 1-bed cottage has its own entrance, kitchen, and bathroom. Solar geyser installed. Easy access to Modderfontein Reserve.",
@@ -369,7 +398,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
       isSectionalTitle: false, status: "live" as const, complianceScore: 80,
     },
     {
-      sellerId: seller2Id, suburb: "Edenvale", city: "Ekurhuleni", propertyType: "townhouse" as const,
+      sellerId: seller2Id, suburb: "Edenvale", latitude: -26.1348, longitude: 28.1599, city: "Ekurhuleni", propertyType: "townhouse" as const,
       erfSize: 280, floorSize: 130, beds: 3, baths: 2, garages: 1,
       askingPrice: ZAR(1_380_000), monthlyLevy: ZAR(1_900), monthlyRates: ZAR(1_600),
       description: "Neat 3-bedroom townhouse in a small, managed complex. Features an open-plan lounge and kitchen, a private garden, and a single garage. The complex allows pets and has 24-hour access control. Ideally situated within walking distance of Greenstone Shopping Centre and Edenvale Hospital.",
@@ -378,7 +407,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
     },
     // ── Katlehong ──
     {
-      sellerId: seller1Id, suburb: "Katlehong", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller1Id, suburb: "Katlehong", latitude: -26.3333, longitude: 28.15, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 300, floorSize: 90, beds: 3, baths: 1, garages: 0,
       askingPrice: ZAR(620_000), monthlyRates: ZAR(620),
       description: "Solid and well-kept 3-bedroom face-brick home in a developing Katlehong suburb. The open-plan lounge and dining area leads to a tidy yard. Prepaid electricity meter, tiled throughout, and recently painted. This is an excellent entry-level or buy-to-let property in a high-demand rental area.",
@@ -386,7 +415,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
       isSectionalTitle: false, status: "live" as const, complianceScore: 20,
     },
     {
-      sellerId: seller2Id, suburb: "Katlehong", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller2Id, suburb: "Katlehong", latitude: -26.327, longitude: 28.1571, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 350, floorSize: 115, beds: 3, baths: 2, garages: 1,
       askingPrice: ZAR(795_000), monthlyRates: ZAR(780),
       description: "Attractive family home in a quiet Katlehong street, offering a tiled lounge, a modern kitchen with eye-level oven, and a spacious main bedroom with en-suite. The single lock-up garage is accessed off the main road. An established community of long-term residents makes this a safe and sought-after address.",
@@ -395,7 +424,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
     },
     // ── More Alberton / Edenvale for variety ──
     {
-      sellerId: seller1Id, suburb: "Alberton", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller1Id, suburb: "Alberton", latitude: -26.2546, longitude: 28.1148, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 800, floorSize: 280, beds: 4, baths: 3, garages: 2,
       askingPrice: ZAR(1_680_000), monthlyRates: ZAR(2_200),
       description: "Expansive family home with a swimming pool, built-in braai, and a separate cottage for rental income. Recently renovated throughout with new kitchen fittings, travertine tiles, and a modernised master en-suite. Solar geyser and prepaid electricity. Located in a sought-after part of Alberton with excellent schools nearby.",
@@ -403,7 +432,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
       isSectionalTitle: false, status: "live" as const, complianceScore: 60,
     },
     {
-      sellerId: seller2Id, suburb: "Edenvale", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller2Id, suburb: "Edenvale", latitude: -26.1285, longitude: 28.1457, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 600, floorSize: 190, beds: 3, baths: 2, garages: 2,
       askingPrice: ZAR(1_590_000), monthlyRates: ZAR(2_100),
       description: "Light and airy 3-bedroom home with solid oak kitchen cupboards, an entertainer's patio overlooking a lush garden, and a double garage with direct access. Recently retiled and repainted. The suburb is known for wide tree-lined streets and proximity to Modderfontein Golf Club.",
@@ -412,7 +441,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
     },
     // ── One draft listing for the seller dashboard ──
     {
-      sellerId: seller1Id, suburb: "Germiston", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller1Id, suburb: "Germiston", latitude: -26.2052, longitude: 28.1601, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 550, floorSize: 175, beds: 3, baths: 2, garages: 2,
       askingPrice: ZAR(1_195_000), monthlyRates: ZAR(1_650),
       description: null,
@@ -421,7 +450,7 @@ async function seedListings(executor: SeedExecutor, seller1Id: string, seller2Id
     },
     // ── One under_offer listing to support the active case ──
     {
-      sellerId: seller1Id, suburb: "Bedfordview", city: "Ekurhuleni", propertyType: "freehold" as const,
+      sellerId: seller1Id, suburb: "Bedfordview", latitude: -26.1668, longitude: 28.129, city: "Ekurhuleni", propertyType: "freehold" as const,
       erfSize: 750, floorSize: 290, beds: 4, baths: 3, garages: 2,
       askingPrice: ZAR(2_850_000), monthlyRates: ZAR(4_500),
       description: "Much-admired 4-bedroom home in a top Bedfordview street. Granite kitchen, formal dining room, lounge with fireplace, double-volume entrance, and a sparkling pool. Seller has already arranged attorneys and all COCs are in order.",
@@ -896,5 +925,3 @@ async function main() {
 if (import.meta.url === `file://${process.argv[1]}`) {
   main().catch(err => { console.error("Seed failed:", err); process.exit(1); });
 }
-
-type SeedPreparationExecutor = Pick<typeof db, "execute">;

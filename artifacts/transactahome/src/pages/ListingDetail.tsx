@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useParams, Link } from "wouter"
 import {
   useGetListing, useGetListingPhotos, useGetComparables,
@@ -20,6 +20,9 @@ import {
 import { cn } from "@/lib/utils"
 import { VirtualTourViewer } from "@/components/listings/VirtualTourViewer"
 import { useVirtualTour } from "@/lib/virtual-tour"
+import { SplatTourViewer } from "@/components/listings/SplatTourViewer"
+import { useTour3d } from "@/lib/tour3d"
+import { PropertyMap } from "@/components/listings/PropertyMap"
 import { trackEvent } from "@/lib/analytics"
 
 // ── Time slot options (8 am – 6 pm, 30 min steps) ─────────────────────────────
@@ -152,6 +155,57 @@ function VirtualTourDialog({ listingId, open, onClose }: { listingId: string; op
         </div>
       </DialogContent>
     </Dialog>
+  )
+}
+
+// ── Location map + video-sourced 3D tour (aligned exterior ↔ interior) ─────────
+function LocationAndTour3dSection({
+  listingId, isTier1, latitude, longitude, locationIsApproximate, suburb,
+}: {
+  listingId: string
+  isTier1: boolean
+  latitude: number | null
+  longitude: number | null
+  locationIsApproximate: boolean
+  suburb: string
+}) {
+  const { data: tour3d } = useTour3d(listingId, isTier1)
+  const tourSectionRef = useRef<HTMLDivElement>(null)
+  const readyScenes = (tour3d?.scenes ?? []).filter(scene => scene.status === "ready")
+  const hasSplatTour = readyScenes.length > 0
+
+  if (latitude === null || longitude === null) {
+    if (!hasSplatTour) return null
+  }
+
+  return (
+    <section className="space-y-4">
+      <h2 className="text-xl font-semibold">Location {hasSplatTour ? "& 3D Tour" : ""}</h2>
+      {latitude !== null && longitude !== null && (
+        <PropertyMap
+          latitude={latitude}
+          longitude={longitude}
+          approximate={locationIsApproximate || !isTier1}
+          suburb={suburb}
+          hasTour={hasSplatTour}
+          onEnterTour={() => {
+            trackEvent("tour3d_entered_from_map", { listing_id: listingId })
+            tourSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })
+          }}
+        />
+      )}
+      {isTier1 ? (
+        hasSplatTour && (
+          <div ref={tourSectionRef}>
+            <SplatTourViewer scenes={readyScenes} startSceneId={tour3d?.startSceneId} />
+          </div>
+        )
+      ) : (
+        <div className="rounded-lg border border-dashed px-4 py-6 text-center text-sm text-muted-foreground">
+          Verify your identity to unlock the exact location and the free-walk 3D tour of this property.
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -420,6 +474,16 @@ export default function ListingDetail() {
               </div>
             </section>
           )}
+
+          {/* 3D video tour + aligned location map */}
+          <LocationAndTour3dSection
+            listingId={id!}
+            isTier1={isTier1}
+            latitude={(listing as any).latitude ?? null}
+            longitude={(listing as any).longitude ?? null}
+            locationIsApproximate={Boolean((listing as any).locationIsApproximate)}
+            suburb={listing.suburb}
+          />
 
           {/* Market comparables — always shown */}
           <ComparablesSection listingId={id!} />

@@ -387,13 +387,14 @@ export async function fanOutToLenders(
         const result = await provider.evaluate(app);
         await db.execute(sql`
         INSERT INTO lender_offers (id, application_id, case_id, lender_code, lender_name, status,
-          approved_amount, interest_rate, term_months, monthly_payment, conditions, decline_reason)
+          approved_amount, interest_rate, term_months, monthly_payment, conditions, decline_reason, progress_stage)
         SELECT
           gen_random_uuid()::text, ${applicationId}, ${caseId},
           ${result.lenderCode}, ${result.lenderName}, ${result.status},
           ${result.approvedAmount ?? null}, ${result.interestRate ?? null},
           ${result.termMonths ?? null}, ${result.monthlyPayment ?? null},
-          ${result.conditions ?? null}, ${result.declineReason ?? null}
+          ${result.conditions ?? null}, ${result.declineReason ?? null},
+          ${result.status === "pending" ? "received" : "decision_issued"}
         WHERE NOT EXISTS (
           SELECT 1 FROM lender_offers existing_offer
           WHERE existing_offer.application_id = ${applicationId}
@@ -594,6 +595,25 @@ router.post("/bond/apply", requireAuth, async (req: AuthRequest, res): Promise<v
     return { createdApplication };
   });
 
+  if ("blockedByCaseStatus" in existingApplication) {
+    res.status(409).json({
+      error: existingApplication.blockedByCaseStatus === "missing"
+        ? "Case not found"
+        : `A bond application cannot be submitted on a ${existingApplication.blockedByCaseStatus} case — only an active case accepts applications.`,
+    });
+    return;
+  }
+  if (!("createdApplication" in existingApplication)) {
+    // An active (non-declined) application already exists — do not fan out again.
+    res.status(409).json({
+      applicationId: existingApplication.id,
+      status: existingApplication.status,
+      error: "A bond application is already in progress for this case.",
+      lenderCount: LENDER_PROVIDERS.length,
+    });
+    return;
+  }
+
   const { createdApplication } = existingApplication;
   const assessment = await recheckBondApplicationDocuments(caseId, req.userId!);
   const automaticReasons = createdApplication?.complexityReasons ?? [];
@@ -696,6 +716,7 @@ router.get("/cases/:caseId/bond", requireAuth, async (req: AuthRequest, res): Pr
       termMonths: o.termMonths, monthlyPayment: o.monthlyPayment,
       conditions: o.conditions, declineReason: o.declineReason,
       buyerAccepted: o.buyerAccepted, createdAt: o.createdAt,
+      progressStage: o.progressStage ?? null,
     })),
     rankedOffers: ranked.map((o: any) => o.lender_code ?? o.lenderCode),
     recommendedId,
@@ -783,11 +804,11 @@ router.post("/cases/:caseId/bond/accept/:offerId", requireAuth, async (req: Auth
     return { offer };
   });
   if ("error" in transition) {
-    const status = result.error === "not_found" || result.error === "no_application" ? 404 : 409;
-    const message = result.error === "not_found" ? "Case not found"
-      : result.error === "no_application" ? "No bond application exists for this case"
-      : result.error === "inactive_case" ? "Human assistance can only be resolved for an active case"
-      : "This bond application does not have an active human-assistance escalation";
+    const status = transition.error === "not_found" ? 404 : 409;
+    const message = transition.error === "not_found" ? "Lender offer not found for this case"
+      : transition.error === "cancelled" ? "Lender offers can only be accepted on an active case"
+      : transition.error === "invalid_offer" ? "Only an approved-in-principle offer can be accepted"
+      : "A bond has already been granted for this case";
     res.status(status).json({ error: message }); return;
   }
   const offer = transition.offer;
@@ -1002,6 +1023,3 @@ router.post("/cases/:caseId/bond/messages/:lenderCode", requireAuth, async (req:
 });
 
 export default router;
-
-  const [createdApplication] = await db.select().from(bondApplicationsTable)
-    .where(eq(bondApplicationsTable.id, applicationId));

@@ -8,7 +8,16 @@ const router: IRouter = Router();
 
 const SECTIONAL_TYPES = new Set(["sectional_title", "townhouse"]);
 
-function formatListing(l: typeof listingsTable.$inferSelect) {
+/**
+ * Round coordinates to ~1.1 km so unverified viewers see the area, never the
+ * exact property position (the map counterpart of hiding the street address).
+ */
+function fuzzCoordinate(value: number | null): number | null {
+  return value === null ? null : Math.round(value * 100) / 100;
+}
+
+function formatListing(l: typeof listingsTable.$inferSelect, options: { exactLocation?: boolean } = {}) {
+  const exact = options.exactLocation ?? false;
   return {
     id: l.id,
     title: `${l.beds}-bedroom ${l.propertyType.replace(/_/g, " ")} in ${l.suburb}`,
@@ -17,8 +26,9 @@ function formatListing(l: typeof listingsTable.$inferSelect) {
     city: l.city,
     province: l.province,
     postalCode: l.postalCode ?? null,
-    latitude: l.latitude ?? null,
-    longitude: l.longitude ?? null,
+    latitude: exact ? (l.latitude ?? null) : fuzzCoordinate(l.latitude),
+    longitude: exact ? (l.longitude ?? null) : fuzzCoordinate(l.longitude),
+    locationIsApproximate: !exact,
     propertyType: l.propertyType,
     erfSize: l.erfSize ?? null,
     floorSize: l.floorSize ?? null,
@@ -77,6 +87,10 @@ router.get("/listings", optionalAuth, async (req: AuthRequest, res): Promise<voi
       hasTour: l.hasTour,
       erfSize: l.erfSize ?? null,
       floorSize: l.floorSize ?? null,
+      // Browse map shows area-level positions only — exact coordinates stay
+      // behind identity verification on the listing detail page.
+      latitude: fuzzCoordinate(l.latitude),
+      longitude: fuzzCoordinate(l.longitude),
     })),
     total,
     page: pageNum,
@@ -189,13 +203,13 @@ router.post("/listings", requireAuth, async (req: AuthRequest, res): Promise<voi
   }
 
   req.log.info({ listingId: listing.id }, "Listing created");
-  res.status(201).json(formatListing(listing));
+  res.status(201).json(formatListing(listing, { exactLocation: true }));
 });
 
 // GET /listings/mine
 router.get("/listings/mine", requireAuth, async (req: AuthRequest, res): Promise<void> => {
   const listings = await db.select().from(listingsTable).where(eq(listingsTable.sellerId, req.userId!)).orderBy(sql`${listingsTable.updatedAt} DESC`);
-  res.json(listings.map(formatListing));
+  res.json(listings.map(listing => formatListing(listing, { exactLocation: true })));
 });
 
 // GET /listings/:listingId — detail
@@ -224,7 +238,7 @@ router.get("/listings/:listingId", optionalAuth, async (req: AuthRequest, res): 
   const [seller] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName }).from(usersTable).where(eq(usersTable.id, listing.sellerId));
 
   res.json({
-    ...formatListing(listing),
+    ...formatListing(listing, { exactLocation: canSeeAddress }),
     streetAddress: canSeeAddress ? (listing.streetAddress ?? null) : null,
     sellerName: canSeeAddress ? (seller ? `${seller.firstName} ${seller.lastName}` : null) : null,
     viewerTier,
@@ -268,7 +282,7 @@ router.patch("/listings/:listingId", requireAuth, async (req: AuthRequest, res):
   if (floorSize !== undefined) updates.floorSize = floorSize ? parseInt(floorSize, 10) : null;
 
   const [updated] = await db.update(listingsTable).set(updates).where(eq(listingsTable.id, id)).returning();
-  res.json(formatListing(updated));
+  res.json(formatListing(updated, { exactLocation: true }));
 });
 
 // DELETE /listings/:listingId
@@ -331,7 +345,7 @@ router.patch("/listings/:listingId/status", requireAuth, async (req: AuthRequest
   }
 
   const [updated] = await db.update(listingsTable).set({ status }).where(eq(listingsTable.id, id)).returning();
-  res.json(formatListing(updated));
+  res.json(formatListing(updated, { exactLocation: true }));
 });
 
 // GET /listings/:listingId/photos

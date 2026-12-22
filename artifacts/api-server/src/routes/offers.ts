@@ -61,16 +61,6 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${listingId}, 0))`);
     const [listing] = await tx.select().from(listingsTable).where(eq(listingsTable.id, listingId));
     if (!listing) return { error: "not_found" as const };
-    if (listing.status !== "live") {
-      const activeOffer = await tx.execute(sql`
-        SELECT 1 FROM offers
-        WHERE listing_id = ${listingId} AND status <> 'declined'
-        LIMIT 1
-      `);
-      if ((activeOffer.rows?.length ?? 0) > 0) {
-        return { error: "not_live" as const, status: listing.status };
-      }
-    }
     const existingOffers = await tx.select().from(offersTable).where(eq(offersTable.listingId, listingId));
     const triggeredOffer = existingOffers.find(existing =>
       existing.buyerId !== req.userId &&
@@ -78,6 +68,16 @@ router.post("/listings/:listingId/offers", requireAuth, async (req: AuthRequest,
       ["accepted", "signed_buyer", "signed_seller", "fully_signed"].includes(existing.status) &&
       parsedOfferPrice > existing.offerPrice
     );
+    if (listing.status !== "live") {
+      // A listing that is under offer normally rejects new offers — unless the
+      // accepted offer carries a 72-hour clause and this offer beats its price,
+      // in which case the competing offer must be allowed through to activate
+      // the clause (the whole point of a 72-hour continued-marketing clause).
+      const hasActiveOffer = existingOffers.some(o => o.status !== "declined");
+      if (hasActiveOffer && !triggeredOffer) {
+        return { error: "not_live" as const, status: listing.status };
+      }
+    }
 
     const [offer] = await tx.insert(offersTable).values({
       listingId, buyerId: req.userId!, sellerId: listing.sellerId, version: 1,
@@ -361,12 +361,13 @@ router.post("/offers/:offerId/counter", requireAuth, async (req: AuthRequest, re
     return;
   }
 
-  // Validate required field
+  // Only the new price is mandatory; every omitted term inherits from the
+  // parent offer below, so a price-only counter keeps the other OTP terms.
   const { offerPrice, depositAmount, financeType, bondAmount, occupationDate,
     occupationalRent, suspensiveConditions, fixturesList, has72HourClause, message } = req.body;
 
-  if (!offerPrice || !depositAmount || !financeType || !occupationDate) {
-    res.status(400).json({ error: "offerPrice, depositAmount, financeType, and occupationDate are required" });
+  if (!offerPrice) {
+    res.status(400).json({ error: "offerPrice is required" });
     return;
   }
 

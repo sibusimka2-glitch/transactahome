@@ -170,7 +170,7 @@ export const auditEventsTable = pgTable("audit_events", {
 });
 
 export const bondApplicationsTable = pgTable("bond_applications", {
-  id: text("id").primaryKey(),
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
   buyerId: protectedUserReference("bond-application").notNull(),
   loanAmount: bigint("loan_amount", { mode: "number" }).notNull(),
@@ -208,7 +208,7 @@ export const bondApplicationsTable = pgTable("bond_applications", {
 ]);
 
 export const lenderOffersTable = pgTable("lender_offers", {
-  id: text("id").primaryKey(),
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   applicationId: text("application_id").notNull().references(() => bondApplicationsTable.id, { onDelete: "cascade" }),
   caseId: text("case_id").notNull(),
   lenderCode: text("lender_code").notNull(),
@@ -221,13 +221,16 @@ export const lenderOffersTable = pgTable("lender_offers", {
   conditions: text("conditions"),
   declineReason: text("decline_reason"),
   buyerAccepted: boolean("buyer_accepted").notNull().default(false),
+  // Bank-side workflow stage while the application is pending with this lender:
+  // received → in_assessment → credit_check → valuation → decision_issued.
+  progressStage: text("progress_stage").notNull().default("received"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   uniqueIndex("lender_offers_application_lender_unique").on(table.applicationId, table.lenderCode),
 ]);
 
 export const clearanceRequestsTable = pgTable("clearance_requests", {
-  id: text("id").primaryKey(),
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
   clearanceType: text("clearance_type").notNull(),
   status: text("status").notNull().default("requested"),
@@ -243,7 +246,7 @@ export const clearanceRequestsTable = pgTable("clearance_requests", {
 });
 
 export const caseIssuesTable = pgTable("case_issues", {
-  id: text("id").primaryKey(),
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   caseId: text("case_id").notNull().references(() => casesTable.id, { onDelete: "cascade" }),
   raisedByUserId: protectedUserReference("case-issue").notNull(),
   title: text("title").notNull(),
@@ -266,3 +269,18 @@ export type BondApplication = typeof bondApplicationsTable.$inferSelect;
 export type LenderOffer = typeof lenderOffersTable.$inferSelect;
 export type ClearanceRequest = typeof clearanceRequestsTable.$inferSelect;
 export type CaseIssue = typeof caseIssuesTable.$inferSelect;
+
+/**
+ * Maps a platform user to the lender (bank) whose application queue they work.
+ * This mapping IS the authorisation for the lender workspace — it is granted
+ * by seed/admin, never self-service.
+ */
+export const lenderUsersTable = pgTable("lender_users", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  userId: text("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+  lenderCode: text("lender_code").notNull(),
+  bankName: text("bank_name").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("lender_users_user_lender_unique").on(table.userId, table.lenderCode),
+]);

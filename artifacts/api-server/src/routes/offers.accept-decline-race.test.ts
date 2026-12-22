@@ -194,9 +194,9 @@ describe("offer accept and decline race", () => {
     const seeded = await seedPendingOffer();
     const lock = await holdListingLock(seeded.listingId);
 
-    const acceptance = acceptRequest(seeded.offerId, seeded.sellerToken);
+    const acceptance = Promise.resolve(acceptRequest(seeded.offerId, seeded.sellerToken));
     await waitForLifecycleWaiters(1);
-    const decline = declineRequest(seeded.offerId, seeded.sellerToken);
+    const decline = Promise.resolve(declineRequest(seeded.offerId, seeded.sellerToken));
     await waitForLifecycleWaiters(2);
     lock.release();
 
@@ -231,9 +231,9 @@ describe("offer accept and decline race", () => {
     const seeded = await seedPendingOffer();
     const lock = await holdListingLock(seeded.listingId);
 
-    const decline = declineRequest(seeded.offerId, seeded.sellerToken);
+    const decline = Promise.resolve(declineRequest(seeded.offerId, seeded.sellerToken));
     await waitForLifecycleWaiters(1);
-    const acceptance = acceptRequest(seeded.offerId, seeded.sellerToken);
+    const acceptance = Promise.resolve(acceptRequest(seeded.offerId, seeded.sellerToken));
     await waitForLifecycleWaiters(2);
     lock.release();
 

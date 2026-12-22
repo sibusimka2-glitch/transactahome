@@ -3,6 +3,8 @@ import { db, usersTable, verificationRecordsTable } from "@workspace/db";
 import { eq, and, sql } from "drizzle-orm";
 import { requireAuth, type AuthRequest } from "../middlewares/auth";
 import { isPrivateUploadOwnedBy } from "../lib/upload-storage";
+import { identityVerificationProvider } from "../lib/identity-verification";
+import { encryptUploadInPlace } from "../lib/secure-storage";
 
 const router: IRouter = Router();
 
@@ -61,6 +63,44 @@ router.post("/verification/submit-id", requireAuth, async (req: AuthRequest, res
     return;
   }
 
+  if (documentType !== "sa_id" && documentType !== "passport") {
+    res.status(400).json({ error: "documentType must be 'sa_id' or 'passport'" });
+    return;
+  }
+
+  // The verification check gates the tier upgrade: document number validity,
+  // genuine distinct images, and (with a real provider) liveness + face match
+  // of the selfie against the ID document. No pass, no Tier 1.
+  const checkResult = await identityVerificationProvider.verify({
+    userId: req.userId!,
+    documentType,
+    documentNumber: String(documentNumber),
+    idFileKey,
+    selfieFileKey,
+  });
+
+  if (!checkResult.passed) {
+    await db.delete(verificationRecordsTable).where(and(eq(verificationRecordsTable.userId, req.userId!), eq(verificationRecordsTable.tier, "1")));
+    await db.insert(verificationRecordsTable).values({
+      userId: req.userId!,
+      tier: "1",
+      status: "rejected",
+      provider: identityVerificationProvider.name,
+      documentType,
+      documentNumber,
+      submittedAt: new Date(),
+      completedAt: new Date(),
+      message: checkResult.reason ?? "Verification failed.",
+    });
+    res.status(400).json({ error: checkResult.reason ?? "Verification failed." });
+    return;
+  }
+
+  // Checks passed — encrypt the identity documents at rest (AES-256-GCM)
+  // before anything else happens. POPIA: special personal information.
+  await encryptUploadInPlace(idFileKey);
+  await encryptUploadInPlace(selfieFileKey);
+
   // Remove any existing pending Tier 1 record
   await db.delete(verificationRecordsTable).where(and(eq(verificationRecordsTable.userId, req.userId!), eq(verificationRecordsTable.tier, "1")));
 
@@ -68,22 +108,24 @@ router.post("/verification/submit-id", requireAuth, async (req: AuthRequest, res
     userId: req.userId!,
     tier: "1",
     status: "processing",
-    provider: "MockIdentityProvider",
+    provider: identityVerificationProvider.name,
     documentType,
     documentNumber,
-    idFileKey: `enc_${idFileKey}`,   // simulate encryption
+    idFileKey: `enc_${idFileKey}`,   // content is AES-256-GCM encrypted at rest
     selfieFileKey: `enc_${selfieFileKey}`,
     submittedAt: new Date(),
-    message: "Your identity is being verified. This typically takes a few minutes with our mock provider.",
+    message: checkResult.faceMatchScore !== null
+      ? `Document and selfie checks passed (face match ${(checkResult.faceMatchScore * 100).toFixed(0)}%). Finalising verification…`
+      : "Your identity is being verified.",
   }).returning();
 
-  // Mock auto-approval after short delay (simulate async processing)
+  // Finalise asynchronously (simulates the provider's webhook callback)
   setTimeout(async () => {
     try {
       await db.update(verificationRecordsTable).set({
         status: "approved",
         completedAt: new Date(),
-        message: "Identity verified successfully by MockIdentityProvider.",
+        message: `Identity verified by ${identityVerificationProvider.name}${checkResult.faceMatchScore !== null ? ` (face match ${(checkResult.faceMatchScore * 100).toFixed(0)}%)` : ""}.`,
       }).where(eq(verificationRecordsTable.id, record.id));
 
       // Upgrade user to Tier 1
@@ -111,6 +153,9 @@ router.post("/verification/submit-proof-of-funds", requireAuth, async (req: Auth
     res.status(403).json({ error: "Uploaded file does not belong to this account" });
     return;
   }
+
+  // Proof of funds is financial personal information — encrypt at rest too.
+  await encryptUploadInPlace(fileKey);
 
   await db.delete(verificationRecordsTable).where(and(eq(verificationRecordsTable.userId, req.userId!), eq(verificationRecordsTable.tier, "2")));
 

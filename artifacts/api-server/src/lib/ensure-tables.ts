@@ -280,7 +280,7 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
       ADD COLUMN IF NOT EXISTS lender_retry_attempts INTEGER NOT NULL DEFAULT 0
   `);
 
-  await db.execute(sql`
+  await executor.execute(sql`
     CREATE UNIQUE INDEX IF NOT EXISTS lender_offers_application_lender_unique
     ON lender_offers (application_id, lender_code)
   `);
@@ -345,7 +345,7 @@ export async function ensureTables(executor: TablesDatabase = db): Promise<void>
   await executor.execute(sql`
     ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS retain_until TIMESTAMPTZ
   `);
-  await db.execute(sql`
+  await executor.execute(sql`
     ALTER TABLE case_archives ADD COLUMN IF NOT EXISTS retention_reason TEXT
   `);
 

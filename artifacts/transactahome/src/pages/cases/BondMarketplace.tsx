@@ -66,6 +66,7 @@ interface Offer {
   id: string
   lenderCode: string
   lenderName: string
+  progressStage?: string | null
   status: string
   approvedAmount: number | null
   interestRate: number | null
@@ -236,7 +237,14 @@ export function HistoricalRound({ application, offers, roundNumber }: {
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {offer.status === "declined"
                     ? offer.declineReason || "No decline reason was provided."
-                    : offer.conditions || "No additional feedback was provided."}
+                    : offer.status === "pending"
+                      ? ({
+                          received: "Application received by the bank",
+                          in_assessment: "Being assessed by the bank",
+                          credit_check: "Credit check in progress",
+                          valuation: "Property valuation in progress",
+                        }[offer.progressStage ?? "received"] ?? "Being assessed by the bank")
+                      : offer.conditions || "No additional feedback was provided."}
                 </p>
               </div>
             </div>
@@ -246,7 +254,9 @@ export function HistoricalRound({ application, offers, roundNumber }: {
                 "w-fit",
                 offer.status === "declined"
                   ? "border-red-200 bg-red-50 text-red-700"
-                  : "border-green-200 bg-green-50 text-green-700",
+                  : offer.status === "pending"
+                    ? "border-amber-200 bg-amber-50 text-amber-700"
+                    : "border-green-200 bg-green-50 text-green-700",
               )}
             >
               {statusLabel(offer.status)}
@@ -444,7 +454,7 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
           <p className="text-xs text-muted-foreground">
             {bondData?.application?.status === "declined"
               ? "Your previous details are filled in below. Update what has changed, then resubmit to all lenders."
-              : "Your application will be assessed by 5 lenders simultaneously. Results appear within seconds."}
+              : "Your application is sent to all partner lenders simultaneously. Most respond within minutes; portal-managed banks advise progress as they assess."}
           </p>
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5"><Label>Loan Amount (ZAR)</Label><div className="relative"><span className="absolute left-2.5 top-2.5 text-muted-foreground text-sm">R</span><Input className="pl-6" placeholder="0" value={loanAmount} onChange={e => setLoanAmount(e.target.value)} inputMode="numeric" /></div></div>
@@ -465,7 +475,7 @@ export default function BondMarketplace({ caseId, myRole, offerPrice, caseStatus
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setShowForm(false)}>Cancel</Button>
-          <Button onClick={submitApplication} disabled={submitting}>{submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : bondData?.application?.status === "declined" ? "Resubmit to 5 lenders" : "Submit to 5 lenders"}</Button>
+          <Button onClick={submitApplication} disabled={submitting}>{submitting ? <Loader2 className="h-4 w-4 animate-spin" /> : bondData?.application?.status === "declined" ? "Resubmit to all lenders" : "Submit to all lenders"}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

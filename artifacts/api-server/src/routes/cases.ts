@@ -78,7 +78,21 @@ const privateCaseDocumentUpload = multer({
   },
 });
 
-function qrows(result: any): any[] 
+/**
+ * The case's own buyer and seller (via its accepted offer) are implicit
+ * parties even when their case_parties rows are placeholders (userId null)
+ * or absent entirely.
+ */
+async function getCasePrincipals(caseId: string): Promise<{ buyerId: string; sellerId: string } | null> {
+  const [row] = await db
+    .select({ buyerId: offersTable.buyerId, sellerId: offersTable.sellerId })
+    .from(casesTable)
+    .innerJoin(offersTable, eq(casesTable.offerId, offersTable.id))
+    .where(eq(casesTable.id, caseId));
+  return row ?? null;
+}
+
+function qrows(result: any): any[]
 {
  return (result?.rows ?? []) as any[]
 ;
@@ -408,22 +422,18 @@ router.get("/cases/:caseId", requireAuth, async (req: AuthRequest, res): Promise
 }
 
 
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
-;
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
 
-  if (!party && req.userRole !== "admin") 
-{
- res.status(403).json(
-{
- error: "Access denied" 
-}
-)
-;
- return
-;
- 
-}
+  let isPrincipal = false;
+  if (!party) {
+    const principals = await getCasePrincipals(caseId);
+    isPrincipal = !!principals && (principals.buyerId === req.userId! || principals.sellerId === req.userId!);
+  }
 
+  if (!party && !isPrincipal && req.userRole !== "admin") {
+    res.status(403).json({ error: "Access denied" });
+    return;
+  }
 
   // Check whether this user has archived the case
   const archivedRows = await db.execute(sql`
@@ -604,25 +614,22 @@ router.get("/cases/:caseId/tasks", requireAuth, async (req: AuthRequest, res): P
   const caseId = Array.isArray(req.params.caseId) ? req.params.caseId[0] : req.params.caseId
 ;
 
-  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")))
-;
+  const [party] = await db.select().from(casePartiesTable).where(and(eq(casePartiesTable.caseId, caseId), eq(casePartiesTable.userId, req.userId!), eq(casePartiesTable.status, "active")));
 
-  if (!party && req.userRole !== "admin") 
-{
- res.status(403).json(
-{
- error: "Access denied" 
-}
-)
-;
- return
-;
- 
-}
+  // The case's own buyer and seller are implicit parties even when their
+  // case_parties rows are placeholders (userId null) or absent.
+  let isPrincipal = false;
+  if (!party) {
+    const principals = await getCasePrincipals(caseId);
+    isPrincipal = !!principals && (principals.buyerId === req.userId! || principals.sellerId === req.userId!);
+  }
 
+  if (!party && !isPrincipal && req.userRole !== "admin") {
+    res.status(403).json({ error: "Access denied" });
+    return;
+  }
 
-  const tasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId)).orderBy(caseTasksTable.createdAt)
-;
+  const tasks = await db.select().from(caseTasksTable).where(eq(caseTasksTable.caseId, caseId)).orderBy(caseTasksTable.createdAt);
 
   res.json(tasks.map(t => formatTask(t, tasks)))
 ;

@@ -14,6 +14,7 @@ import {
   Home, Menu, User, Bell, LogOut, ArrowRight, Search,
   Building2, FileText, Heart, ShieldCheck, Settings,
   Calendar, Briefcase, LayoutDashboard, Tag, X, Sparkles, CheckCircle2, ShieldAlert,
+  Landmark as LandmarkIcon, TrendingUp as TrendingUpIcon
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { useToast } from "@/hooks/use-toast"
@@ -311,6 +312,10 @@ function NavDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
             </>
           )}
 
+          <NavLink href="/market-insights" icon={<TrendingUpIcon />} label="Market Insights" onClick={close} active={location.startsWith("/market-insights")} />
+
+          {user && <LenderNavSection close={close} location={location} />}
+
           {/* Transactions section — shown to all logged-in users */}
           {user && (
             <>
@@ -453,6 +458,32 @@ export function Navbar() {
       </header>
 
       <NavDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
+    </>
+  )
+}
+
+
+/**
+ * Bank workspace link — rendered only for accounts mapped to a lender
+ * (server-side lender_users mapping; /api/lender/me reports it).
+ */
+function LenderNavSection({ close, location }: { close: () => void; location: string }) {
+  const [bank, setBank] = React.useState<string | null>(null)
+  React.useEffect(() => {
+    const token = localStorage.getItem("transactahome_token")
+    if (!token) return
+    fetch("/api/lender/me", { headers: { Authorization: `Bearer ${token}` } })
+      .then(response => response.ok ? response.json() : null)
+      .then(data => setBank(data?.bankName ?? null))
+      .catch(() => setBank(null))
+  }, [])
+  if (!bank) return null
+  return (
+    <>
+      <div className="pt-2 pb-1">
+        <p className="px-3 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">{bank}</p>
+      </div>
+      <NavLink href="/lender" icon={<LandmarkIcon />} label="Bond Desk" onClick={close} active={location.startsWith("/lender")} />
     </>
   )
 }

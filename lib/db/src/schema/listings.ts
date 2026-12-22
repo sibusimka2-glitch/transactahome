@@ -101,6 +101,40 @@ export const tourHotspotsTable = pgTable("tour_hotspots", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+/**
+ * Video-sourced 3D tour scenes (Gaussian splat pipeline).
+ * A seller uploads one walkthrough video per room; an asynchronous
+ * TourProcessingProvider turns it into a navigable .splat scene.
+ */
+export const tourScenesTable = pgTable("tour_scenes", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  listingId: text("listing_id").notNull().references(() => listingsTable.id, { onDelete: "cascade" }),
+  roomName: text("room_name").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+  isStart: boolean("is_start").notNull().default(false),
+  status: text("status", { enum: ["queued", "processing", "ready", "failed"] }).notNull().default("queued"),
+  sourceVideoKey: text("source_video_key").notNull(),
+  splatFileKey: text("splat_file_key"),
+  // Compass heading (degrees clockwise from true north) that the scene's
+  // initial camera faces — lets the viewer open aligned with the map view.
+  northHeading: real("north_heading"),
+  errorMessage: text("error_message"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+});
+
+/**
+ * Every view of a listing's 3D tour by a non-owner — the seller sees who has
+ * walked through their home (verified buyers only can), and screen-capture is
+ * deterred by the viewer-identity watermark in the player.
+ */
+export const tourViewsTable = pgTable("tour_views", {
+  id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+  listingId: text("listing_id").notNull().references(() => listingsTable.id, { onDelete: "cascade" }),
+  viewerId: text("viewer_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const savedSearchesTable = pgTable("saved_searches", {
   id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
   userId: text("user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),

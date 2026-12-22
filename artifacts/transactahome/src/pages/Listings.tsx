@@ -14,6 +14,9 @@ import {
   Home, MapPin, BedDouble, Bath, CarFront, SlidersHorizontal, X, Search, ChevronDown,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { BrowseMap } from "@/components/listings/BrowseMap"
+import { SavedSearchesControl, type SavedSearch } from "@/components/listings/SavedSearches"
+import { Map as MapIcon, LayoutGrid } from "lucide-react"
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 
@@ -254,6 +257,7 @@ export default function ListingsPage() {
   // Draft filters (while sheet is open)
   const [draft, setDraft] = useState<Filters>(DEFAULT_FILTERS)
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [view, setView] = useState<"list" | "map">("list")
 
   // Convert formatted ZAR strings to cents for the API
   const priceMinCents = filters.priceMinRaw ? parseInt(filters.priceMinRaw.replace(/\D/g, ""), 10) * 100 : undefined
@@ -350,6 +354,37 @@ export default function ListingsPage() {
           {isLoading ? "Loading…" : `${data?.total ?? 0} properties`}
         </p>
         <div className="flex items-center gap-2">
+          <SavedSearchesControl
+            current={{
+              suburb: filters.suburb || undefined,
+              priceMin: priceMinCents,
+              priceMax: priceMaxCents,
+              bedsMin: filters.bedsMin && filters.bedsMin !== "any" ? parseInt(filters.bedsMin, 10) : undefined,
+              propertyType: filters.propertyType && filters.propertyType !== "any" ? filters.propertyType : undefined,
+            }}
+            onApply={(saved: SavedSearch) => {
+              const applied = {
+                ...DEFAULT_FILTERS,
+                suburb: saved.suburb ?? "",
+                priceMinRaw: saved.priceMin ? String(Math.round(saved.priceMin / 100)) : "",
+                priceMaxRaw: saved.priceMax ? String(Math.round(saved.priceMax / 100)) : "",
+                bedsMin: saved.bedsMin ? String(saved.bedsMin) : "any",
+                propertyType: saved.propertyType ?? "any",
+              }
+              setFilters(applied)
+              setDraft(applied)
+            }}
+          />
+          <div className="flex rounded-md border overflow-hidden">
+            <button
+              className={cn("px-2.5 py-1.5", view === "list" ? "bg-primary text-primary-foreground" : "bg-background")}
+              onClick={() => setView("list")} aria-label="List view" data-testid="view-list"
+            ><LayoutGrid className="h-4 w-4" /></button>
+            <button
+              className={cn("px-2.5 py-1.5", view === "map" ? "bg-primary text-primary-foreground" : "bg-background")}
+              onClick={() => setView("map")} aria-label="Map view" data-testid="view-map"
+            ><MapIcon className="h-4 w-4" /></button>
+          </div>
           <span className="text-sm text-muted-foreground hidden sm:block">Sort:</span>
           <Select value={filters.sort} onValueChange={v => setFilters(f => ({ ...f, sort: v }))}>
             <SelectTrigger className="w-[160px] h-8 text-sm">
@@ -362,11 +397,13 @@ export default function ListingsPage() {
         </div>
       </div>
 
-      {/* Results grid */}
+      {/* Results — grid or map */}
       {isLoading ? (
         <div className="py-20 flex justify-center">
           <div className="h-8 w-8 rounded-full border-4 border-primary border-t-transparent animate-spin" />
         </div>
+      ) : view === "map" ? (
+        <BrowseMap listings={listings as any} />
       ) : listings.length === 0 ? (
         <Card className="border-dashed bg-muted/30">
           <CardContent className="flex flex-col items-center justify-center p-16 text-center">
