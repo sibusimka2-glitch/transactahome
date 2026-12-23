@@ -29,4 +29,6 @@ ENV WEB_DIST_DIR=/app/web
 ENV MIGRATIONS_DIR=/app/migrations
 ENV PORT=8080
 EXPOSE 8080
-CMD ["node", "--enable-source-maps", "dist/index.mjs"]
+# seed-if-empty loads demo fixtures on a brand-new (empty) database only;
+# it never touches a database that already has users.
+CMD ["sh", "-c", "node --enable-source-maps dist/seed-if-empty.mjs && exec node --enable-source-maps dist/index.mjs"]

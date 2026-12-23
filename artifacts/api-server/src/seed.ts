@@ -922,6 +922,14 @@ async function main() {
   process.exit(0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Run main() only when this file is the script that was invoked. The bundler
+// inlines this module into other entry points (e.g. seed-if-empty), where
+// import.meta.url also equals process.argv[1] — so additionally require the
+// invoked script to actually be the seed bundle.
+const invokedScript = process.argv[1] ?? "";
+if (
+  import.meta.url === `file://${invokedScript}` &&
+  /seed(\.mjs|\.ts|\.js)?$/.test(invokedScript)
+) {
   main().catch(err => { console.error("Seed failed:", err); process.exit(1); });
 }
