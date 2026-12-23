@@ -5,7 +5,7 @@ services:
   - type: web
     name: transactahome
     runtime: docker
-    plan: starter
+    plan: free
     healthCheckPath: /api/listings
     envVars:
       - key: DATABASE_URL
@@ -17,13 +17,11 @@ services:
       - key: WEB_DIST_DIR
         value: /app/web
       - key: VERIFICATION_ENCRYPTION_KEY
-        sync: false # paste a 64-hex key: generate one with  openssl rand -hex 32
-    disk:
-      name: uploads
-      mountPath: /app/uploads
-      sizeGB: 10
-
+        generateValue: true # any strong secret works: the app derives the AES key from it
+    # Free tier has no persistent disk: uploads are wiped on each deploy,
+    # which is fine for the demo phase. Before real users: plan: starter +
+    # disk { name: uploads, mountPath: /app/uploads, sizeGB: 10 }.
 databases:
   - name: transactahome-db
-    plan: basic-256mb
+    plan: free # free Postgres expires after 30 days — upgrade before real users
     postgresMajorVersion: "16"

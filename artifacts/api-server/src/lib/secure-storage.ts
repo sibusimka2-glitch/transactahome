@@ -24,6 +24,11 @@ function encryptionKey(): Buffer {
   if (fromEnv && /^[0-9a-fA-F]{64}$/.test(fromEnv)) {
     return Buffer.from(fromEnv, "hex");
   }
+  if (fromEnv && fromEnv.length >= 32) {
+    // Any strong random secret works: derive the 256-bit key from it. This
+    // lets hosts auto-generate the env value with no human handling the key.
+    return crypto.createHash("sha256").update(fromEnv).digest();
+  }
   logger.warn("VERIFICATION_ENCRYPTION_KEY not set — using a development-only derived key");
   return crypto.createHash("sha256").update("transactahome-dev-only-key").digest();
 }
