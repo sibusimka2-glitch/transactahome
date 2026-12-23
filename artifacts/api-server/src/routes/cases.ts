@@ -2053,19 +2053,29 @@ const STAGE_TASKS: Record<string, TaskTemplate[]> =
 ,
     
 {
- title: "Issue bond guarantee", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Issue the bank guarantee for the balance of the purchase price to the transfer attorney.", daysUntilDue: 28 
+ title: "Issue bond guarantee", assignedRole: "bond_attorney", lane: "bond_attorney", description: "Issue the bank guarantee for the balance of the purchase price to the transfer attorney.", daysUntilDue: 28
 }
 ,
-    
+
 {
- title: "Update utilities and municipal accounts", assignedRole: "buyer", lane: "buyer", description: "Transfer municipal account, electricity, and other utilities into your name.", daysUntilDue: 30 
+ title: "Request bond cancellation figures from your bank", assignedRole: "seller", lane: "seller", description: "If the property is bonded, ask your bank for cancellation figures. The bank appoints a cancellation attorney to cancel your existing bond; penalty interest is reduced by giving the bank the required notice early.", daysUntilDue: 14
+}
+,
+
+{
+ title: "Coordinate bond cancellation attorney", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "Liaise with the cancellation attorney appointed by the seller's bank: obtain the title deed and cancellation figures, and arrange that the cancellation set is ready to lodge together with the transfer and new bond.", daysUntilDue: 28, dependsOnTitles: ["Request bond cancellation figures from your bank"]
+}
+,
+
+{
+ title: "Update utilities and municipal accounts", assignedRole: "buyer", lane: "buyer", description: "Transfer municipal account, electricity, and other utilities into your name.", daysUntilDue: 30
 }
 ,
   ],
   lodgement: [
     
 {
- title: "Lodge transfer documents at deeds office", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "The transfer attorney lodges the signed transfer and bond documents at the Deeds Office.", daysUntilDue: 7 
+ title: "Lodge transfer documents at deeds office", assignedRole: "transfer_attorney", lane: "transfer_attorney", description: "The transfer attorney lodges the linked sets at the Deeds Office simultaneously: the transfer, the buyer's new bond, and (where applicable) the cancellation of the seller's existing bond.", daysUntilDue: 7
 }
 ,
     

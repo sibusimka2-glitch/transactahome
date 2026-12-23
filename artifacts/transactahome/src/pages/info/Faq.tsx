@@ -25,8 +25,8 @@ const FAQS: Array<{ q: string; a: string }> = [
     a: "One application fans out to multiple lenders at the same time. You watch each bank's progress — received, in assessment, credit check, valuation — and compare approved offers on interest rate and instalment before accepting one. Declines show reasons.",
   },
   {
-    q: "Who appoints the transfer attorney?",
-    a: "The seller, as is standard in South Africa. The platform opens the transaction file with your chosen conveyancer and tracks their milestones — FICA, clearance figures, transfer duty, lodgement — with automatic reminders.",
+    q: "Who appoints the attorneys — and why are there three?",
+    a: "A bonded transfer involves up to three conveyancers: the seller appoints the transfer attorney (who moves ownership), the buyer's bank appoints the bond attorney (who registers the new bond), and the seller's bank appoints the cancellation attorney (who cancels the existing bond). All three sets lodge at the Deeds Office together. The platform tracks each leg on one case file, with automatic reminders.",
   },
   {
     q: "What does the 72-hour clause mean?",
