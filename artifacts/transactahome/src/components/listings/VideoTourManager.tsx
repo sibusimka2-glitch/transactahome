@@ -5,7 +5,7 @@
  * and an optional compass heading so the tour aligns with the map view.
  */
 import { useRef, useState } from "react"
-import { Loader2, Video, Trash2, CheckCircle2, AlertTriangle, Clock, Compass, Play } from "lucide-react"
+import { Loader2, Video, Camera, Trash2, CheckCircle2, AlertTriangle, Clock, Compass, Play } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -34,6 +34,7 @@ export function VideoTourManager({ listingId }: { listingId: string }) {
   const update = useUpdateTourScene(listingId)
   const remove = useDeleteTourScene(listingId)
   const fileRef = useRef<HTMLInputElement>(null)
+  const cameraRef = useRef<HTMLInputElement>(null)
   const [roomName, setRoomName] = useState("")
   const [northHeading, setNorthHeading] = useState("")
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -131,13 +132,37 @@ export function VideoTourManager({ listingId }: { listingId: string }) {
             event.target.value = ""
           }}
         />
-        <Button
-          onClick={() => fileRef.current?.click()}
-          disabled={upload.isPending}
-          data-testid="upload-tour-video"
-        >
-          {upload.isPending ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Uploading…</> : <><Video className="h-4 w-4 mr-2" /> Upload room walkthrough video</>}
-        </Button>
+        {/* capture="environment" opens the rear camera directly on phones;
+            on desktop browsers it behaves like a normal file picker. */}
+        <input
+          ref={cameraRef}
+          type="file"
+          accept="video/*"
+          capture="environment"
+          className="hidden"
+          onChange={event => {
+            const file = event.target.files?.[0]
+            if (file) void onUpload(file)
+            event.target.value = ""
+          }}
+        />
+        <div className="flex flex-wrap gap-2">
+          <Button
+            onClick={() => cameraRef.current?.click()}
+            disabled={upload.isPending}
+            data-testid="record-tour-video"
+          >
+            {upload.isPending ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Uploading…</> : <><Camera className="h-4 w-4 mr-2" /> Record room now</>}
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => fileRef.current?.click()}
+            disabled={upload.isPending}
+            data-testid="upload-tour-video"
+          >
+            <Video className="h-4 w-4 mr-2" /> Upload existing video
+          </Button>
+        </div>
         {uploadError && <p className="text-sm text-red-600">{uploadError}</p>}
       </div>
 
