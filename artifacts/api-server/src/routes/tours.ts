@@ -418,7 +418,17 @@ router.get("/tour3d/scenes/:sceneId/splat", requireAuth, async (req: AuthRequest
   try {
     await fs.access(filePath);
   } catch {
-    res.status(404).json({ error: "Scene file missing" });
+    // Self-heal: the file vanished (ephemeral storage reset on redeploy).
+    // Flip the scene to failed with a clear message so the owner sees a
+    // re-upload prompt instead of a silently broken viewer.
+    await db.update(tourScenesTable)
+      .set({
+        status: "failed",
+        errorMessage: "The tour file was lost when server storage was reset. Please re-upload this room's video.",
+      })
+      .where(eq(tourScenesTable.id, scene.id));
+    await refreshHasTour(scene.listingId);
+    res.status(404).json({ error: "The tour file was lost when server storage was reset. Please re-upload this room's video." });
     return;
   }
   res.setHeader("Content-Type", "application/octet-stream");
