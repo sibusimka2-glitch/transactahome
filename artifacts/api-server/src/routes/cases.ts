@@ -33,6 +33,7 @@ import path from "path"
 
 import fs from "fs"
 import { filePathFor, isPrivateUploadOwnedBy } from "../lib/upload-storage"
+import { persistFileAt, ensureLocalFileAt, ensureLocalCopy } from "../lib/object-storage";
 ;
 
 import 
@@ -1055,10 +1056,13 @@ router.get("/cases/:caseId/documents/:docId/download", requireAuth, async (req: 
 ;
   }
 
-  if (!fs.existsSync(filePath)) 
+  const fileAvailable = isPrivateCaseDocument
+    ? await ensureLocalFileAt(fileKey, filePath)
+    : (await ensureLocalCopy(fileKey)) !== null;
+  if (!fileAvailable) 
 {
 
-    // File not found on disk — return a meaningful error (in dev, mock files may not exist)
+    // File not found on disk or in object storage — return a meaningful error (in dev, mock files may not exist)
     res.status(404).json(
 {
  error: "File not found on storage. The document reference exists but the file was not uploaded to this server." 
@@ -1124,6 +1128,7 @@ router.post(
       }
 
       const storageKey = `case-documents/${req.file.filename}`;
+      await persistFileAt(storageKey, req.file.path);
       const [doc] = await db.insert(caseDocumentsTable).values({
         caseId,
         label: requirement.label,

@@ -13,6 +13,7 @@ import fs from "node:fs/promises";
 import { db, tourScenesTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { uploadDirectory } from "./upload-storage";
+import { persistUpload } from "./object-storage";
 import { generateSyntheticRoomSplat } from "./splat-generator";
 import { logger } from "./logger";
 
@@ -57,6 +58,7 @@ export class MockTourProcessingProvider implements TourProcessingProvider {
     const splat = generateSyntheticRoomSplat(job.sceneId, job.roomName);
     const splatFileKey = `tourscene_${job.sceneId}.splat`;
     await fs.writeFile(path.join(uploadDirectory, splatFileKey), splat);
+    await persistUpload(splatFileKey);
     await db.update(tourScenesTable)
       .set({ status: "ready", splatFileKey, errorMessage: null })
       .where(eq(tourScenesTable.id, job.sceneId));

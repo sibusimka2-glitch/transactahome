@@ -16,6 +16,7 @@
     "verify:test-database-isolation": "node scripts/verify-test-database-isolation.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1195.0",
     "@workspace/api-zod": "workspace:*",
     "@workspace/db": "workspace:*",
     "bcryptjs": "^3.0.3",

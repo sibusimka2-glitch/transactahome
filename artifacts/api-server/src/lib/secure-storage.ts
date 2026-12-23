@@ -13,6 +13,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { uploadDirectory, filePathFor } from "./upload-storage";
+import { persistUpload, ensureLocalCopy } from "./object-storage";
 import { logger } from "./logger";
 
 const MAGIC = Buffer.from("THENC1"); // TransactaHome ENCrypted v1
@@ -63,10 +64,13 @@ export async function encryptUploadInPlace(fileKey: string): Promise<void> {
   const plain = await fs.readFile(filePath);
   if (isEncryptedBuffer(plain)) return;
   await fs.writeFile(filePath, encryptBuffer(plain));
+  // Overwrite the bucket copy too, so only ciphertext remains in object storage.
+  await persistUpload(fileKey);
 }
 
 /** Read an upload, transparently decrypting when it is encrypted at rest. */
 export async function readUploadDecrypted(fileKey: string): Promise<Buffer> {
+  await ensureLocalCopy(fileKey);
   const data = await fs.readFile(filePathFor(fileKey));
   return isEncryptedBuffer(data) ? decryptBuffer(data) : data;
 }

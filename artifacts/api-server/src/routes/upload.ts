@@ -14,6 +14,7 @@ import {
 import { and, eq, or, sql } from "drizzle-orm";
 import { visionService } from "../lib/vision-service";
 import { filePathFor, uploadDirectory } from "../lib/upload-storage";
+import { persistUpload, ensureLocalCopy } from "../lib/object-storage";
 
 const router: IRouter = Router();
 
@@ -68,6 +69,7 @@ router.post("/upload", requireAuth, privateUpload.single("file"), async (req: Au
 
   const fileKey = req.file.filename;
   const fileUrl = `/api/private-files/${fileKey}`;
+  await persistUpload(fileKey);
 
   req.log.info({ fileKey, size: req.file.size }, "File uploaded");
   res.json({ fileKey, url: fileUrl, originalName: req.file.originalname, size: req.file.size, mimeType: req.file.mimetype });
@@ -108,11 +110,12 @@ router.get("/private-files/:fileKey", requireAuth, async (req: AuthRequest, res)
     res.status(400).json({ error: "Invalid file key" });
     return;
   }
-  if (!fs.existsSync(filePath)) {
+  const localPath = await ensureLocalCopy(fileKey);
+  if (!localPath) {
     res.status(404).json({ error: "File not found" });
     return;
   }
-  res.sendFile(filePath);
+  res.sendFile(localPath);
 });
 
 // POST /listings/:listingId/upload-photo — photo upload with VisionService analysis
@@ -125,6 +128,7 @@ router.post("/listings/:listingId/upload-photo", requireAuth, upload.single("fil
 
   const fileKey = req.file.filename;
   const fileUrl = `/api/files/${fileKey}`;
+  await persistUpload(fileKey);
   const roomLabel = req.body.roomLabel ?? null;
 
   // VisionService — analyse the photo via the active provider
@@ -183,12 +187,12 @@ router.get("/files/:fileKey", async (req, res): Promise<void> => {
     res.status(404).json({ error: "File not found" });
     return;
   }
-  const filePath = path.join(uploadDir, safeName);
-  if (!fs.existsSync(filePath)) {
+  const localPath = await ensureLocalCopy(safeName);
+  if (!localPath) {
     res.status(404).json({ error: "File not found" });
     return;
   }
-  res.sendFile(filePath);
+  res.sendFile(localPath);
 });
 
 export default router;

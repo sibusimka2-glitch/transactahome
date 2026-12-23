@@ -8,6 +8,7 @@ import path from "node:path";
 import multer from "multer";
 import { isEquirectangularPanorama, readImageDimensions } from "../lib/panorama-dimensions";
 import { uploadDirectory } from "../lib/upload-storage";
+import { persistUpload, ensureLocalCopy, deleteRemote } from "../lib/object-storage";
 import { tourProcessingProvider } from "../lib/tour-processing";
 
 const router: IRouter = Router();
@@ -90,6 +91,7 @@ router.post("/listings/:listingId/tour/panorama", requireAuth, upload.single("fi
     });
     return;
   }
+  await persistUpload(req.file.filename);
   const [asset] = await db.insert(mediaAssetsTable).values({
     listingId, url: `/api/files/${req.file.filename}`, storageKey: req.file.filename,
     assetType: "panorama", roomLabel: req.body.roomLabel ?? null, isCover: false,
@@ -329,6 +331,7 @@ router.post("/listings/:listingId/tour3d/videos", requireAuth, videoUpload.singl
     return;
   }
 
+  await persistUpload(req.file.filename);
   const [maxSort] = await db.select({ max: sql<number>`COALESCE(MAX(sort_order), -1)` })
     .from(tourScenesTable).where(eq(tourScenesTable.listingId, listingId));
   const [existingStart] = await db.select({ id: tourScenesTable.id }).from(tourScenesTable)
@@ -414,7 +417,8 @@ router.get("/tour3d/scenes/:sceneId/splat", requireAuth, async (req: AuthRequest
   }
   const access = await canViewTour3d(scene.listingId, req);
   if (!access.ok) { res.status(access.status).json({ error: access.error }); return; }
-  const filePath = path.join(uploadDirectory, path.basename(scene.splatFileKey));
+  const filePath = await ensureLocalCopy(scene.splatFileKey)
+    ?? path.join(uploadDirectory, path.basename(scene.splatFileKey));
   try {
     await fs.access(filePath);
   } catch {
@@ -472,6 +476,7 @@ router.delete("/listings/:listingId/tour3d/scenes/:sceneId", requireAuth, async 
   for (const key of [scene.splatFileKey, scene.sourceVideoKey]) {
     if (!key) continue;
     await fs.unlink(path.join(uploadDirectory, path.basename(key))).catch(() => {});
+    await deleteRemote(key);
   }
   await refreshHasTour(listingId);
   res.json({ success: true, message: "Tour scene deleted" });

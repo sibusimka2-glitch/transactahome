@@ -1,6 +1,7 @@
 import { db } from "@workspace/db";
 import { sql } from "drizzle-orm";
 import { deleteUploadedFile } from "../lib/upload-storage";
+import { deleteRemote } from "../lib/object-storage";
 import { USER_REFERENCE_TARGETS } from "../lib/user-reference-constraints";
 
 export type AccountReferencePolicy =
@@ -154,6 +155,7 @@ export async function removeOrphanedUserReference(input: {
     for (const key of keys) {
       try {
         storageObjects.push({ key, result: await deleteFile(key, { sensitive }), sensitive });
+        await deleteRemote(key);
       } catch (cause) {
         throw new OrphanStorageCleanupError({
           target: input.target,
