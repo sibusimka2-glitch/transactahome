@@ -5,3 +5,4 @@ export * from "./transactions";
 export * from "./notifications";
 export * from "./market";
 export * from "./user-reference-constraints";
+export * from "./contact";

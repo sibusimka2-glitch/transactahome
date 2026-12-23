@@ -32,6 +32,15 @@ import ViewingsPage from '@/pages/Viewings';
 import MyOffersPage from '@/pages/MyOffers';
 import ProfilePage from '@/pages/Profile';
 import AdminCases from '@/pages/admin/AdminCases';
+import HowItWorks from '@/pages/info/HowItWorks';
+import Pricing from '@/pages/info/Pricing';
+import BondCalculator from '@/pages/info/BondCalculator';
+import BuyerGuide from '@/pages/info/BuyerGuide';
+import ComplianceGuide from '@/pages/info/ComplianceGuide';
+import Faq from '@/pages/info/Faq';
+import Contact from '@/pages/info/Contact';
+import Terms from '@/pages/info/Terms';
+import Privacy from '@/pages/info/Privacy';
 
 const queryClient = new QueryClient();
 
@@ -73,6 +82,17 @@ function Router() {
         <Route path="/offers" component={MyOffersPage} />
         <Route path="/profile" component={ProfilePage} />
         <Route path="/admin/cases" component={AdminCases} />
+
+        {/* Public info pages (footer links) */}
+        <Route path="/how-it-works" component={HowItWorks} />
+        <Route path="/pricing" component={Pricing} />
+        <Route path="/bond-calculator" component={BondCalculator} />
+        <Route path="/buyer-guide" component={BuyerGuide} />
+        <Route path="/compliance" component={ComplianceGuide} />
+        <Route path="/faq" component={Faq} />
+        <Route path="/contact" component={Contact} />
+        <Route path="/terms" component={Terms} />
+        <Route path="/privacy" component={Privacy} />
 
         {/* Fallback */}
         <Route component={NotFound} />

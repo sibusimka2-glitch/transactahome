@@ -16,6 +16,7 @@ import lenderRouter from "./lender";
 import capabilitiesRouter from "./capabilities";
 import adminRouter from "./admin";
 import toursRouter from "./tours";
+import contactRouter from "./contact";
 
 const router: IRouter = Router();
 
@@ -36,5 +37,6 @@ router.use(uploadRouter);
 router.use(bondRouter);
 router.use(lenderRouter);
 router.use(adminRouter);
+router.use(contactRouter);
 
 export default router;
