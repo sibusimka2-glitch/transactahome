@@ -1,6 +1,8 @@
 import app from "./app";
 import { logger } from "./lib/logger";
 import { ensureTables } from "./lib/ensure-tables";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
+import { db } from "@workspace/db";
 import {
   ESCALATION_CHASER_REPEATED_SKIP_THRESHOLD,
   ESCALATION_CHASER_SCHEDULE_INTERVAL_MS,
@@ -39,7 +41,15 @@ if (INVALID_CHASER_TIMING_ENVIRONMENT_VARIABLES.length > 0) {
 // Ensure DB schema additions exist before accepting requests.
 // Awaited so that the partial unique index on case_tasks is guaranteed to be in
 // place before any route that calls createStageTasks can be reached.
-ensureTables()
+// Production bootstrap: apply committed SQL migrations to a fresh database
+// before ensureTables runs its incremental DDL. Dev environments use
+// `drizzle-kit push` instead and leave MIGRATIONS_DIR unset.
+const migrationsFolder = process.env["MIGRATIONS_DIR"];
+const bootstrap = migrationsFolder
+  ? migrate(db, { migrationsFolder }).then(() => ensureTables())
+  : ensureTables();
+
+bootstrap
   .then(() => {
     app.listen(port, (err) => {
       if (err) {

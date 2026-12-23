@@ -1,0 +1,29 @@
+# Render Blueprint — deploys TransactaHome as one web service + managed Postgres.
+# In Render: New → Blueprint → point at this repository. First deploy: run the
+# seed once from the service Shell:  node dist/seed-entry.mjs  (or see DEPLOYMENT.md)
+services:
+  - type: web
+    name: transactahome
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/listings
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: transactahome-db
+          property: connectionString
+      - key: NODE_ENV
+        value: production
+      - key: WEB_DIST_DIR
+        value: /app/web
+      - key: VERIFICATION_ENCRYPTION_KEY
+        sync: false # paste a 64-hex key: generate one with  openssl rand -hex 32
+    disk:
+      name: uploads
+      mountPath: /app/uploads
+      sizeGB: 10
+
+databases:
+  - name: transactahome-db
+    plan: basic-256mb
+    postgresMajorVersion: "16"

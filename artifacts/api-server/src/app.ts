@@ -31,6 +31,17 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use("/api", router);
 
+// In production the API serves the built web app from the same origin, so one
+// hosted service runs the whole platform. WEB_DIST_DIR points at the Vite
+// build output; non-/api routes fall back to index.html for the SPA router.
+const webDistDir = process.env.WEB_DIST_DIR;
+if (webDistDir) {
+  app.use(express.static(webDistDir, { index: "index.html", maxAge: "1h" }));
+  app.get(/^\/(?!api\/).*/, (_req: Request, res: Response) => {
+    res.sendFile("index.html", { root: webDistDir });
+  });
+}
+
 // Global error handler — catches any unhandled errors from async route handlers
 // Must have 4 parameters for Express to recognise it as an error handler.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
