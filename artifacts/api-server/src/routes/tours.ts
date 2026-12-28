@@ -4,6 +4,7 @@ import { db, listingsTable, mediaAssetsTable, tourHotspotsTable, tourRoomsTable,
 import { optionalAuth, requireAuth, type AuthRequest } from "../middlewares/auth";
 import { upload } from "./upload";
 import fs from "node:fs/promises";
+import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import multer from "multer";
 import { isEquirectangularPanorama, readImageDimensions } from "../lib/panorama-dimensions";
@@ -480,6 +481,62 @@ router.delete("/listings/:listingId/tour3d/scenes/:sceneId", requireAuth, async 
   }
   await refreshHasTour(listingId);
   res.json({ success: true, message: "Tour scene deleted" });
+});
+
+// POST /tour3d/processing-callback — the GPU worker reports a scene's outcome.
+// Authenticated by the shared TOUR_CALLBACK_SECRET (Bearer), not a user session.
+router.post("/tour3d/processing-callback", async (req, res) => {
+  const secret = process.env["TOUR_CALLBACK_SECRET"];
+  if (!secret) {
+    res.status(503).json({ error: "Processing callback not configured" });
+    return;
+  }
+  const presented = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+  const a = Buffer.from(presented);
+  const b = Buffer.from(secret);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  const { sceneId, status, splatFileKey, errorMessage } = (req.body ?? {}) as Record<string, unknown>;
+  if (typeof sceneId !== "string" || (status !== "ready" && status !== "failed")) {
+    res.status(400).json({ error: "sceneId and status (ready|failed) are required" });
+    return;
+  }
+
+  const [scene] = await db.select().from(tourScenesTable).where(eq(tourScenesTable.id, sceneId));
+  if (!scene) {
+    res.status(404).json({ error: "Scene not found" });
+    return;
+  }
+
+  if (status === "ready") {
+    const key = typeof splatFileKey === "string" && splatFileKey ? splatFileKey : `tourscene_${sceneId}.splat`;
+    // Integrity check: the worker claims it uploaded the splat to object
+    // storage — pull it down before telling anyone the scene is ready.
+    const localPath = await ensureLocalCopy(key);
+    if (!localPath) {
+      await db.update(tourScenesTable)
+        .set({ status: "failed", errorMessage: "Processing finished but the scene file is missing. Please re-upload the room video." })
+        .where(eq(tourScenesTable.id, sceneId));
+      res.status(409).json({ error: "Splat file not found in object storage" });
+      return;
+    }
+    await db.update(tourScenesTable)
+      .set({ status: "ready", splatFileKey: key, errorMessage: null })
+      .where(eq(tourScenesTable.id, sceneId));
+  } else {
+    const message = typeof errorMessage === "string" && errorMessage
+      ? errorMessage.slice(0, 500)
+      : "Processing failed. Please re-upload the room video.";
+    await db.update(tourScenesTable)
+      .set({ status: "failed", errorMessage: message })
+      .where(eq(tourScenesTable.id, sceneId));
+  }
+
+  await refreshHasTour(scene.listingId);
+  res.json({ ok: true });
 });
 
 export default router;

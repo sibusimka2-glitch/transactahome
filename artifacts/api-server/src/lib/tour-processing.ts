@@ -67,25 +67,77 @@ export class MockTourProcessingProvider implements TourProcessingProvider {
 }
 
 /**
- * Stub for a real Gaussian-splat generation service. Reads credentials from
- * the environment; implement upload-video → poll-job → download-splat here.
+ * Self-hosted pipeline on a RunPod serverless GPU endpoint running our
+ * worker/tour-processing container (ffmpeg → COLMAP → splatfacto → .splat).
+ *
+ * Configuration:
+ *   RUNPOD_API_KEY       RunPod API key
+ *   RUNPOD_ENDPOINT_ID   serverless endpoint id running the worker image
+ *   TOUR_CALLBACK_SECRET shared secret; the worker presents it as a Bearer
+ *                        token on POST /api/tour3d/processing-callback
+ *   PUBLIC_BASE_URL      optional; where the worker calls back
+ *                        (default https://transactahome.onrender.com)
+ *
+ * The worker reads the video straight from R2 and writes the finished splat
+ * straight back to R2 — only metadata travels through this process, so the
+ * flow also works when a job outlives an API container.
  */
-export class CloudTourProcessingProvider implements TourProcessingProvider {
+export class SelfHostedTourProcessingProvider implements TourProcessingProvider {
   constructor(
-    private readonly apiKey = process.env["TOUR_PROCESSING_API_KEY"],
-    private readonly apiBaseUrl = process.env["TOUR_PROCESSING_API_URL"],
+    private readonly apiKey = process.env["RUNPOD_API_KEY"] ?? "",
+    private readonly endpointId = process.env["RUNPOD_ENDPOINT_ID"] ?? "",
+    private readonly callbackBaseUrl = process.env["PUBLIC_BASE_URL"] ?? "https://transactahome.onrender.com",
   ) {
-    if (!this.apiKey) {
-      throw new Error("TOUR_PROCESSING_API_KEY is not set — CloudTourProcessingProvider unavailable");
+    if (!this.apiKey || !this.endpointId) {
+      throw new Error("RUNPOD_API_KEY / RUNPOD_ENDPOINT_ID not set — SelfHostedTourProcessingProvider unavailable");
     }
   }
 
   async submitScene(job: TourSceneJob): Promise<void> {
-    throw new Error(
-      `CloudTourProcessingProvider not implemented yet (would submit scene ${job.sceneId} to ${this.apiBaseUrl}).`,
-    );
+    await db.update(tourScenesTable)
+      .set({ status: "processing" })
+      .where(eq(tourScenesTable.id, job.sceneId));
+
+    try {
+      const response = await fetch(`https://api.runpod.ai/v2/${this.endpointId}/run`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${this.apiKey}`,
+        },
+        body: JSON.stringify({
+          input: {
+            sceneId: job.sceneId,
+            videoKey: job.sourceVideoKey,
+            callbackUrl: `${this.callbackBaseUrl}/api/tour3d/processing-callback`,
+          },
+        }),
+      });
+      if (!response.ok) {
+        throw new Error(`RunPod enqueue failed: ${response.status} ${await response.text()}`);
+      }
+      const body = (await response.json()) as { id?: string };
+      logger.info({ sceneId: job.sceneId, runpodJobId: body.id }, "Tour scene submitted to GPU worker");
+    } catch (error) {
+      logger.error({ err: error, sceneId: job.sceneId }, "Failed to submit tour scene to GPU worker");
+      await db.update(tourScenesTable)
+        .set({
+          status: "failed",
+          errorMessage: "Could not start 3D processing. Please try re-uploading the room video.",
+        })
+        .where(eq(tourScenesTable.id, job.sceneId));
+    }
   }
 }
 
-/** Active provider — one line to swap for the real pipeline. */
-export const tourProcessingProvider: TourProcessingProvider = new MockTourProcessingProvider();
+function selectProvider(): TourProcessingProvider {
+  if (process.env["RUNPOD_API_KEY"] && process.env["RUNPOD_ENDPOINT_ID"] && process.env["TOUR_CALLBACK_SECRET"]) {
+    logger.info("Tour processing: self-hosted GPU pipeline (RunPod)");
+    return new SelfHostedTourProcessingProvider();
+  }
+  logger.info("Tour processing: mock provider (set RUNPOD_* + TOUR_CALLBACK_SECRET for the real pipeline)");
+  return new MockTourProcessingProvider();
+}
+
+/** Active provider — chosen from the environment at boot. */
+export const tourProcessingProvider: TourProcessingProvider = selectProvider();

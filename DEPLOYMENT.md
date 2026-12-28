@@ -53,7 +53,11 @@ DATABASE_URL=... PORT=8080 NODE_ENV=production \
   `artifacts/api-server/src/services/bond-marketplace.ts` with fictitious
   brands until actual lender agreements exist.
 - Swap mock providers via env/config as contracts land: identity verification
-  (biometric KYC), tour processing (Gaussian splat generation), market data
-  (deeds data), e-signature.
-- Point uploads at object storage (S3-compatible) instead of the local disk
-  once volumes grow.
+  (biometric KYC), market data (deeds data), e-signature.
+- Tour processing (video → 3D Gaussian splat) is self-hosted: deploy the GPU
+  worker per `worker/tour-processing/README.md`, then set `RUNPOD_API_KEY`,
+  `RUNPOD_ENDPOINT_ID` and `TOUR_CALLBACK_SECRET` on the web service. Without
+  them the mock demo-room generator runs.
+- DONE — uploads go to Cloudflare R2 (S3-compatible) when `R2_ACCOUNT_ID`,
+  `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` are set; files
+  survive redeploys and the local disk acts as a cache.
