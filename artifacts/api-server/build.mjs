@@ -64,7 +64,8 @@ async function buildAll() {
       "@mikro-orm/*",
       "@grpc/*",
       "@swc/*",
-      "@aws-sdk/*",
+      // "@aws-sdk/*" is NOT external: the runtime image ships dist/ only, and
+      // the v3 SDK (pure JS) must be bundled or the server crashes at boot.
       "@azure/*",
       "@opentelemetry/*",
       "@google-cloud/*",
