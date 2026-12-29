@@ -11,7 +11,8 @@ ENV PIP_NO_CACHE_DIR=1
 
 WORKDIR /worker
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+# The base image exposes python3 but not a bare `pip` on PATH.
+RUN python3 -m pip install --no-cache-dir -r requirements.txt
 
 COPY ply_to_splat.py pipeline.py handler.py ./
 
