@@ -13,6 +13,7 @@ message is safe to show the seller.
 from __future__ import annotations
 
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -21,6 +22,11 @@ import time
 from pathlib import Path
 
 from ply_to_splat import ply_to_splat
+
+CAPTURE_ADVICE = (
+    "Re-film in daylight with the curtains open and the TV off: walk slowly around the room, "
+    "keep furniture and doorways in frame (not blank walls), and allow 60-90 seconds."
+)
 
 
 class TourPipelineError(Exception):
@@ -44,8 +50,8 @@ def process_video(
     *,
     max_iterations: int = 15000,
     num_frames_target: int = 300,
-) -> str:
-    """Run the full pipeline. Returns the path of the generated .splat file."""
+) -> tuple[str, dict]:
+    """Run the full pipeline. Returns (path of the generated .splat, stats dict)."""
     work = Path(work_dir)
     data_dir = work / "data"
     train_dir = work / "train"
@@ -68,12 +74,25 @@ def process_video(
         ) from error
 
     # COLMAP can succeed overall while registering too few frames for a usable
-    # scene — catch that before burning GPU time on training.
-    registered = len(glob.glob(str(data_dir / "images" / "*")))
-    if registered < 30:
+    # scene — catch that before burning GPU time on training. The images/ dir
+    # holds every EXTRACTED frame; only transforms.json lists the frames whose
+    # camera pose was actually solved (registered).
+    extracted = len(glob.glob(str(data_dir / "images" / "*")))
+    transforms_path = data_dir / "transforms.json"
+    registered = 0
+    if transforms_path.exists():
+        with open(transforms_path) as fh:
+            registered = len(json.load(fh).get("frames", []))
+    ratio = registered / extracted if extracted else 0.0
+    print(f"[pipeline] frames: extracted={extracted} registered={registered} ({ratio:.0%})", flush=True)
+    if registered < 40:
         raise TourPipelineError(
-            "Too little of the video could be used to reconstruct the room. Film a slower pass "
-            "with more overlap between views and avoid blank walls filling the frame."
+            "Too little of the video could be used to reconstruct the room. " + CAPTURE_ADVICE
+        )
+    if ratio < 0.4:
+        raise TourPipelineError(
+            "The camera's path could only be followed through part of the video — usually from "
+            "turning too fast, blank walls filling the frame, or dim lighting. " + CAPTURE_ADVICE
         )
 
     # 3. Train the splat.
@@ -112,12 +131,29 @@ def process_video(
     splat_path = str(work / "scene.splat")
     count = ply_to_splat(plys[-1], splat_path)
     print(f"[pipeline] converted {count} splats → {splat_path}", flush=True)
-    return splat_path
+
+    # A healthy room scan lands in the hundreds of thousands of gaussians.
+    # Far below that, the tour renders as unrecognisable smears — refuse to
+    # publish it and tell the seller how to reshoot instead.
+    if count < 150_000:
+        raise TourPipelineError(
+            "The video didn't carry enough visual detail for a usable 3D tour. " + CAPTURE_ADVICE
+        )
+
+    stats = {
+        "framesExtracted": extracted,
+        "framesRegistered": registered,
+        "registrationRatio": round(ratio, 2),
+        "gaussians": count,
+        "iterations": max_iterations,
+    }
+    return splat_path, stats
 
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("usage: pipeline.py <video> [workdir]", file=sys.stderr)
         sys.exit(2)
-    out = process_video(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "/tmp/tour-work")
+    out, stats = process_video(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "/tmp/tour-work")
     print(out)
+    print(json.dumps(stats))

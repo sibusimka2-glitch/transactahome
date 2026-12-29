@@ -73,16 +73,18 @@ def handle(job):
         print(f"[handler] downloading {video_key}", flush=True)
         s3.download_file(bucket, video_key, video_path)
 
-        splat_path = process_video(
+        splat_path, stats = process_video(
             video_path, work, max_iterations=int(inp.get("maxIterations", 15000))
         )
 
         splat_key = f"tourscene_{scene_id}.splat"
-        print(f"[handler] uploading {splat_key}", flush=True)
+        print(f"[handler] uploading {splat_key} (stats: {stats})", flush=True)
         s3.upload_file(splat_path, bucket, splat_key)
 
-        _callback(callback_url, {"sceneId": scene_id, "status": "ready", "splatFileKey": splat_key})
-        return {"status": "ready", "splatFileKey": splat_key}
+        _callback(callback_url, {
+            "sceneId": scene_id, "status": "ready", "splatFileKey": splat_key, "stats": stats,
+        })
+        return {"status": "ready", "splatFileKey": splat_key, "stats": stats}
 
     except TourPipelineError as error:
         _callback(callback_url, {"sceneId": scene_id, "status": "failed", "errorMessage": str(error)})

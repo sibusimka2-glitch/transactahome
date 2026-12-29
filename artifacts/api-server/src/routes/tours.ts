@@ -499,10 +499,13 @@ router.post("/tour3d/processing-callback", async (req, res) => {
     return;
   }
 
-  const { sceneId, status, splatFileKey, errorMessage } = (req.body ?? {}) as Record<string, unknown>;
+  const { sceneId, status, splatFileKey, errorMessage, stats } = (req.body ?? {}) as Record<string, unknown>;
   if (typeof sceneId !== "string" || (status !== "ready" && status !== "failed")) {
     res.status(400).json({ error: "sceneId and status (ready|failed) are required" });
     return;
+  }
+  if (stats && typeof stats === "object") {
+    req.log.info({ sceneId, status, stats }, "Tour processing stats");
   }
 
   const [scene] = await db.select().from(tourScenesTable).where(eq(tourScenesTable.id, sceneId));

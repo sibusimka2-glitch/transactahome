@@ -146,6 +146,14 @@ export function VideoTourManager({ listingId }: { listingId: string }) {
             event.target.value = ""
           }}
         />
+        <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground space-y-1" data-testid="capture-tips">
+          <p className="font-medium text-foreground">Filming tips — these make or break the 3D result:</p>
+          <ul className="list-disc pl-5 space-y-0.5">
+            <li><span className="font-medium">Walk, don't just turn</span> — move slowly around the room's edge for 60–90 seconds</li>
+            <li>Film in <span className="font-medium">daylight</span> with curtains open; switch the TV off</li>
+            <li>Keep furniture and doorways in frame — don't let blank walls or mirrors fill the screen</li>
+          </ul>
+        </div>
         <div className="flex flex-wrap gap-2">
           <Button
             onClick={() => cameraRef.current?.click()}
