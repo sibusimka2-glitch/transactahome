@@ -44,6 +44,64 @@ def _run(cmd: list[str], cwd: str | None = None, timeout: int = 3600) -> None:
         raise subprocess.CalledProcessError(proc.returncode, cmd, proc.stdout, proc.stderr)
 
 
+def _probe_video(path: str) -> dict:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=codec_name,width,height,color_transfer,pix_fmt:stream_side_data=rotation",
+         "-of", "json", path],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    streams = json.loads(out).get("streams", [])
+    return streams[0] if streams else {}
+
+
+def normalize_video(video_path: str, work: Path) -> str:
+    """Transcode to canonical SDR h264 ≤1920px with rotation baked in."""
+    info = _probe_video(video_path)
+    transfer = (info.get("color_transfer") or "").lower()
+    is_hdr = transfer in ("smpte2084", "arib-std-b67")  # PQ / HLG
+    w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+    print(f"[pipeline] input video: codec={info.get('codec_name')} {w}x{h} "
+          f"pix_fmt={info.get('pix_fmt')} transfer={transfer or 'sdr'}", flush=True)
+
+    out_path = str(work / "normalized.mp4")
+    filters = []
+    if is_hdr:
+        # Tone-map HDR to SDR so frame contrast survives extraction.
+        filters.append(
+            "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+            "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+        )
+    # Cap the long side at 1920 (keeps aspect, never upscales).
+    filters.append("scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease")
+    filters.append("format=yuv420p")
+    cmd = [
+        "ffmpeg", "-y", "-v", "error", "-i", video_path,
+        "-vf", ",".join(filters),
+        "-r", "30", "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+        "-an", out_path,
+    ]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, text=True)
+    except subprocess.CalledProcessError as exc:
+        print(f"[pipeline] normalize (full) failed: {exc.stderr[-300:]}", flush=True)
+        if is_hdr:
+            # The tone-mapping chain needs ffmpeg's zscale filter; without it,
+            # still fix codec/rotation/size — that alone rescues most inputs.
+            cmd[cmd.index("-vf") + 1] = ",".join(filters[1:])
+            try:
+                subprocess.run(cmd, check=True, capture_output=True, text=True)
+                print("[pipeline] normalized without tone-mapping", flush=True)
+                return out_path
+            except subprocess.CalledProcessError as exc2:
+                print(f"[pipeline] normalize (basic) failed too: {exc2.stderr[-300:]}", flush=True)
+        # Normalisation is a robustness step — fall back to the original
+        # rather than failing the whole job over an exotic input.
+        return video_path
+    print(f"[pipeline] normalized → {out_path} ({os.path.getsize(out_path)} bytes)", flush=True)
+    return out_path
+
+
 def process_video(
     video_path: str,
     work_dir: str,
@@ -56,6 +114,13 @@ def process_video(
     data_dir = work / "data"
     train_dir = work / "train"
     data_dir.mkdir(parents=True, exist_ok=True)
+
+    # 0. Normalise the video into a canonical form before anything touches it.
+    # Phone originals are often HEVC, 10-bit HDR (arib-std-b67/smpte2084) or
+    # carry rotation metadata — any of which leaves the extracted frames
+    # washed out or mis-rotated and starves feature matching (seen in prod:
+    # the same capture solved 100% of frames once transcoded, <25% raw).
+    video_path = normalize_video(video_path, work)
 
     # 1+2. Frame extraction + COLMAP via nerfstudio's wrapper. The sequential
     # matcher exploits the fact that walkthrough video frames are ordered.
