@@ -133,14 +133,27 @@ def process_video(
 
     # 1+2. Frame extraction + COLMAP via nerfstudio's wrapper. The sequential
     # matcher exploits the fact that walkthrough video frames are ordered.
+    # --no-gpu: run COLMAP's SIFT + matching on CPU. GPU SIFT inside the
+    # serverless container silently produced near-zero registrations
+    # (2/319 frames in prod) on footage that CPU solving registers 100%,
+    # so trade ~10 min of extra CPU time for correct geometry.
+    base_cmd = [
+        "ns-process-data", "video",
+        "--data", video_path,
+        "--output-dir", str(data_dir),
+        "--num-frames-target", str(num_frames_target),
+        "--matching-method", "sequential",
+    ]
     try:
-        _run([
-            "ns-process-data", "video",
-            "--data", video_path,
-            "--output-dir", str(data_dir),
-            "--num-frames-target", str(num_frames_target),
-            "--matching-method", "sequential",
-        ], timeout=5400)
+        try:
+            _run(base_cmd + ["--no-gpu"], timeout=5400)
+        except subprocess.CalledProcessError as error:
+            stderr = (error.stderr or "") + (error.stdout or "")
+            if "unrecognized" not in stderr and "no-gpu" not in stderr:
+                raise
+            # Older/newer nerfstudio without the flag: run with defaults.
+            print("[pipeline] --no-gpu not supported; retrying with defaults", flush=True)
+            _run(base_cmd, timeout=5400)
     except subprocess.CalledProcessError as error:
         raise TourPipelineError(
             "We couldn't map the camera's path through this video. Film a slower, steadier "
