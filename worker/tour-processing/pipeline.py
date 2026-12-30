@@ -81,8 +81,11 @@ def normalize_video(video_path: str, work: Path) -> str:
             "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
             "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
         )
-    # Cap the long side at 1920 (keeps aspect, never upscales).
-    filters.append("scale=w='min(1920,iw)':h='min(1920,ih)':force_original_aspect_ratio=decrease")
+    # Cap the long side at 1280 (keeps aspect, never upscales). Beyond
+    # cost, this is a hard requirement: CPU feature extraction on ~320
+    # frames of 1920px footage was OOM-killed in the serverless container,
+    # while the identical footage at sub-1280px solves 100% of frames.
+    filters.append("scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease")
     filters.append("format=yuv420p")
     cmd = [
         "ffmpeg", "-y", "-v", "error", "-i", video_path,
