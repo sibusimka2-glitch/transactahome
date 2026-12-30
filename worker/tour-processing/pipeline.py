@@ -45,14 +45,23 @@ def _run(cmd: list[str], cwd: str | None = None, timeout: int = 3600) -> None:
 
 
 def _probe_video(path: str) -> dict:
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=codec_name,width,height,color_transfer,pix_fmt:stream_side_data=rotation",
-         "-of", "json", path],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    streams = json.loads(out).get("streams", [])
-    return streams[0] if streams else {}
+    # Keep the probe minimal: older ffprobe builds (like the one in the
+    # nerfstudio base image) reject fancier -show_entries sections, and a
+    # probe failure must never kill the job — it only loses HDR detection.
+    # Rotation needs no probing: ffmpeg applies rotation metadata when
+    # transcoding.
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=codec_name,width,height,color_transfer,pix_fmt",
+             "-of", "json", path],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        streams = json.loads(out).get("streams", [])
+        return streams[0] if streams else {}
+    except Exception as exc:  # noqa: BLE001 — diagnostics only
+        print(f"[pipeline] ffprobe failed ({exc}); continuing without probe", flush=True)
+        return {}
 
 
 def normalize_video(video_path: str, work: Path) -> str:
