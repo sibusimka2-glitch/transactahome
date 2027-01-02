@@ -30,7 +30,14 @@ export interface Tour3dScene {
  * target + R*(sin(a)cos(b), -sin(b), -cos(a)cos(b)); solving for
  * camera == pose position and target == path centroid:
  */
-function orbitParamsForPath(path: { p: [number, number, number]; f: [number, number, number] }[]) {
+/** nerfstudio exports scenes Z-up; the viewer's orbit is Y-up. Rotate
+ * -90° about X: (x, y, z) → (x, z, -y). Applied to the splat object and
+ * to the filming-path coordinates alike so they stay in lockstep. */
+const Z_UP_TO_Y_UP = SPLAT.Quaternion.FromAxisAngle(new SPLAT.Vector3(1, 0, 0), -Math.PI / 2)
+const toYUp = (v: [number, number, number]): [number, number, number] => [v[0], v[2], -v[1]]
+
+function orbitParamsForPath(rawPath: { p: [number, number, number]; f: [number, number, number] }[]) {
+  const path = rawPath.map(e => ({ p: toYUp(e.p), f: toYUp(e.f) }))
   const n = path.length
   const c = path.reduce(
     (acc, e) => [acc[0] + e.p[0] / n, acc[1] + e.p[1] / n, acc[2] + e.p[2] / n],
@@ -103,7 +110,8 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
             return c
           })()
         : new SPLAT.OrbitControls(camera, canvas, 0.4, 0.3, 4.5)
-      SPLAT.Loader.LoadFromArrayBuffer(buffer, splatScene)
+      const splat = SPLAT.Loader.LoadFromArrayBuffer(buffer, splatScene)
+      if (path.length) splat.rotation = Z_UP_TO_Y_UP
 
       const resize = () => {
         const parent = canvas.parentElement
