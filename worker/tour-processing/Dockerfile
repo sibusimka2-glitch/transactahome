@@ -14,6 +14,6 @@ COPY requirements.txt .
 # The base image exposes python3 but not a bare `pip` on PATH.
 RUN python3 -m pip install --no-cache-dir -r requirements.txt
 
-COPY ply_to_splat.py pipeline.py handler.py ./
+COPY ply_to_splat.py pipeline.py handler.py solve.py ./
 
 CMD ["python", "-u", "handler.py"]
