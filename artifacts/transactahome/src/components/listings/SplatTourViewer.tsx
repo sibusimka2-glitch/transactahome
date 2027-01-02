@@ -25,16 +25,31 @@ export interface Tour3dScene {
 /**
  * A gaussian splat only renders correctly from viewpoints near the filming
  * path, so when the worker supplies the path we start the buyer standing on
- * it, looking where the phone looked. gsplat's OrbitControls places the
- * camera at target + R*(sin(a)cos(b), -sin(b), -cos(a)cos(b)); solving for
- * camera==pose position with target one unit ahead along forward f gives:
+ * it, looking at the centre of the walked loop — which for a room scan is
+ * the middle of the room. gsplat's OrbitControls places the camera at
+ * target + R*(sin(a)cos(b), -sin(b), -cos(a)cos(b)); solving for
+ * camera == pose position and target == path centroid:
  */
-function orbitParamsForPose(pose: { p: [number, number, number]; f: [number, number, number] }) {
-  const [fx, fy, fz] = pose.f
-  const alpha = Math.atan2(-fx, fz)
-  const beta = Math.asin(Math.max(-1, Math.min(1, fy)))
-  const target = new SPLAT.Vector3(pose.p[0] + fx, pose.p[1] + fy, pose.p[2] + fz)
-  return { alpha, beta, radius: 1, target }
+function orbitParamsForPath(path: { p: [number, number, number]; f: [number, number, number] }[]) {
+  const n = path.length
+  const c = path.reduce(
+    (acc, e) => [acc[0] + e.p[0] / n, acc[1] + e.p[1] / n, acc[2] + e.p[2] / n],
+    [0, 0, 0],
+  )
+  // Stand at the pose farthest from the centre — the widest, most
+  // room-revealing vantage on the walked loop.
+  let pose = path[0]
+  let best = -1
+  for (const e of path) {
+    const d = (e.p[0] - c[0]) ** 2 + (e.p[1] - c[1]) ** 2 + (e.p[2] - c[2]) ** 2
+    if (d > best) { best = d; pose = e }
+  }
+  const off = [pose.p[0] - c[0], pose.p[1] - c[1], pose.p[2] - c[2]]
+  const radius = Math.max(0.3, Math.hypot(off[0], off[1], off[2]))
+  const alpha = Math.atan2(off[0], -off[2])
+  const beta = Math.asin(Math.max(-1, Math.min(1, -off[1] / radius)))
+  const target = new SPLAT.Vector3(c[0], c[1], c[2])
+  return { alpha, beta, radius, target }
 }
 
 function authHeaders(): HeadersInit {
@@ -76,15 +91,15 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
       const renderer = new SPLAT.WebGLRenderer(canvas)
       const splatScene = new SPLAT.Scene()
       const camera = new SPLAT.Camera()
-      const startPose = scene.cameraPath?.[0] ?? null
-      const controls = startPose
+      const path = scene.cameraPath ?? []
+      const controls = path.length
         ? (() => {
-            const { alpha, beta, radius, target } = orbitParamsForPose(startPose)
+            const { alpha, beta, radius, target } = orbitParamsForPath(path)
             const c = new SPLAT.OrbitControls(camera, canvas, alpha, beta, radius, true, target)
             // Standing inside a room: keep zoom close so the buyer can't fly
             // out through the walls into the "shattered" outside view.
             c.minZoom = 0.05
-            c.maxZoom = 4
+            c.maxZoom = Math.max(2, radius * 2.5)
             return c
           })()
         : new SPLAT.OrbitControls(camera, canvas, 0.4, 0.3, 4.5)
