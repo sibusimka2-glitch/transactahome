@@ -167,7 +167,7 @@ def process_video(
     work_dir: str,
     *,
     max_iterations: int = 15000,
-    num_frames_target: int = 300,
+    num_frames_target: int = 150,
 ) -> tuple[str, dict]:
     """Run the full pipeline. Returns (path of the generated .splat, stats dict)."""
     work = Path(work_dir)
@@ -182,45 +182,19 @@ def process_video(
     # the same capture solved 100% of frames once transcoded, <25% raw).
     video_path = normalize_video(video_path, work)
 
-    # 1+2. Frame extraction + COLMAP via nerfstudio's wrapper. The sequential
-    # matcher exploits the fact that walkthrough video frames are ordered.
-    # --no-gpu: run COLMAP's SIFT + matching on CPU. GPU SIFT inside the
-    # serverless container silently produced near-zero registrations
-    # (2/319 frames in prod) on footage that CPU solving registers 100%,
-    # so trade ~10 min of extra CPU time for correct geometry.
-    base_cmd = [
-        "ns-process-data", "video",
-        "--data", video_path,
-        "--output-dir", str(data_dir),
-        "--num-frames-target", str(num_frames_target),
-        "--matching-method", "sequential",
-    ]
+    # 1+2. Frame extraction + COLMAP, run directly with pinned settings (see
+    # solve.py — ns-process-data's wrapper solved the same video at 100% on
+    # one host and 1% on another; these settings solved it 100% repeatedly).
+    from solve import solve_cameras
+
     try:
-        try:
-            _run(base_cmd + ["--no-gpu"], timeout=5400)
-        except subprocess.CalledProcessError as error:
-            stderr = (error.stderr or "") + (error.stdout or "")
-            if "unrecognized" not in stderr and "no-gpu" not in stderr:
-                raise
-            # Older/newer nerfstudio without the flag: run with defaults.
-            print("[pipeline] --no-gpu not supported; retrying with defaults", flush=True)
-            _run(base_cmd, timeout=5400)
+        extracted, registered = solve_cameras(video_path, data_dir, num_frames_target)
     except subprocess.CalledProcessError as error:
         raise TourPipelineError(
             "We couldn't map the camera's path through this video. Film a slower, steadier "
             "walkthrough with good lighting and plenty of overlap between views, then re-upload."
         ) from error
 
-    # COLMAP can succeed overall while registering too few frames for a usable
-    # scene — catch that before burning GPU time on training. The images/ dir
-    # holds every EXTRACTED frame; only transforms.json lists the frames whose
-    # camera pose was actually solved (registered).
-    extracted = len(glob.glob(str(data_dir / "images" / "*")))
-    transforms_path = data_dir / "transforms.json"
-    registered = 0
-    if transforms_path.exists():
-        with open(transforms_path) as fh:
-            registered = len(json.load(fh).get("frames", []))
     ratio = registered / extracted if extracted else 0.0
     print(f"[pipeline] frames: extracted={extracted} registered={registered} ({ratio:.0%})", flush=True)
     if registered < 40:

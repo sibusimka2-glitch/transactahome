@@ -44,7 +44,15 @@ def _s3():
 
 
 def _callback(url: str, payload: dict) -> None:
+    """POST the result to the API, patiently.
+
+    The API runs on a free tier that sleeps when idle: the first request can
+    take ~50s to wake it and may answer 502 from the gateway meanwhile. A
+    lost callback leaves the scene stuck on "processing" forever, so retry
+    with generous waits before giving up.
+    """
     import json
+    import time
 
     request = urllib.request.Request(
         url,
@@ -55,8 +63,17 @@ def _callback(url: str, payload: dict) -> None:
         },
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        print(f"[handler] callback → {response.status}", flush=True)
+    attempts = 6
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=75) as response:
+                print(f"[handler] callback → {response.status} (attempt {attempt})", flush=True)
+                return
+        except Exception as exc:  # noqa: BLE001 — retried below
+            print(f"[handler] callback attempt {attempt}/{attempts} failed: {exc}", flush=True)
+            if attempt == attempts:
+                raise
+            time.sleep(20)
 
 
 def handle(job):
