@@ -368,7 +368,12 @@ router.post("/tour3d/scenes/:sceneId/reprocess", requireAuth, async (req: AuthRe
   if (!scene) { res.status(404).json({ error: "Scene not found" }); return; }
   const listing = await getListingForManagement(scene.listingId, req, res);
   if (!listing) return;
-  if (scene.status === "processing" || scene.status === "queued") {
+  // Block double-submission only while a run is plausibly still going; a
+  // lost callback (e.g. the worker died) must not wedge the scene forever.
+  const staleMs = 15 * 60 * 1000;
+  const busy = (scene.status === "processing" || scene.status === "queued")
+    && Date.now() - new Date(scene.updatedAt).getTime() < staleMs;
+  if (busy) {
     res.status(409).json({ error: "This scene is already being processed" });
     return;
   }
