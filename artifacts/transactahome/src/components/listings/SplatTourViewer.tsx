@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react"
 import * as SPLAT from "gsplat"
-import { Loader2, Compass, Maximize2 } from "lucide-react"
+import { Loader2, Compass, Maximize2, RefreshCcw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useAuth } from "@/hooks/use-auth"
 
@@ -34,10 +34,17 @@ export interface Tour3dScene {
  * -90° about X: (x, y, z) → (x, z, -y). Applied to the splat object and
  * to the filming-path coordinates alike so they stay in lockstep. */
 const Z_UP_TO_Y_UP = SPLAT.Quaternion.FromAxisAngle(new SPLAT.Vector3(1, 0, 0), -Math.PI / 2)
-const toYUp = (v: [number, number, number]): [number, number, number] => [v[0], v[2], -v[1]]
+// When a capture's orientation fooled the solver's auto-levelling the whole
+// scene comes out inverted; +90° about X is the upside-down counterpart.
+const Z_UP_TO_Y_UP_FLIPPED = SPLAT.Quaternion.FromAxisAngle(new SPLAT.Vector3(1, 0, 0), Math.PI / 2)
+const toYUp = (v: [number, number, number], flipped: boolean): [number, number, number] =>
+  flipped ? [v[0], -v[2], v[1]] : [v[0], v[2], -v[1]]
 
-function orbitParamsForPath(rawPath: { p: [number, number, number]; f: [number, number, number] }[]) {
-  const path = rawPath.map(e => ({ p: toYUp(e.p), f: toYUp(e.f) }))
+function orbitParamsForPath(
+  rawPath: { p: [number, number, number]; f: [number, number, number] }[],
+  flipped: boolean,
+) {
+  const path = rawPath.map(e => ({ p: toYUp(e.p, flipped), f: toYUp(e.f, flipped) }))
   const n = path.length
   const c = path.reduce(
     (acc, e) => [acc[0] + e.p[0] / n, acc[1] + e.p[1] / n, acc[2] + e.p[2] / n],
@@ -73,6 +80,7 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [compassDeg, setCompassDeg] = useState<number | null>(null)
+  const [flipped, setFlipped] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const cleanupRef = useRef<(() => void) | null>(null)
@@ -101,7 +109,7 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
       const path = scene.cameraPath ?? []
       const controls = path.length
         ? (() => {
-            const { alpha, beta, radius, target } = orbitParamsForPath(path)
+            const { alpha, beta, radius, target } = orbitParamsForPath(path, flipped)
             const c = new SPLAT.OrbitControls(camera, canvas, alpha, beta, radius, true, target)
             // Standing inside a room: keep zoom close so the buyer can't fly
             // out through the walls into the "shattered" outside view.
@@ -111,7 +119,7 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
           })()
         : new SPLAT.OrbitControls(camera, canvas, 0.4, 0.3, 4.5)
       const splat = SPLAT.Loader.LoadFromArrayBuffer(buffer, splatScene)
-      if (path.length) splat.rotation = Z_UP_TO_Y_UP
+      if (path.length) splat.rotation = flipped ? Z_UP_TO_Y_UP_FLIPPED : Z_UP_TO_Y_UP
 
       const resize = () => {
         const parent = canvas.parentElement
@@ -154,7 +162,7 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
       setLoading(false)
       setError(loadError instanceof Error ? loadError.message : "Could not load the 3D scene")
     }
-  }, [])
+  }, [flipped])
 
   useEffect(() => {
     if (activeScene) void loadScene(activeScene)
@@ -163,7 +171,7 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
       cleanupRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeScene?.id])
+  }, [activeScene?.id, flipped])
 
   const goFullscreen = () => {
     void containerRef.current?.requestFullscreen?.().catch(() => {})
@@ -212,6 +220,16 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
       >
         <Maximize2 className="h-4 w-4" />
       </button>
+      {(activeScene?.cameraPath?.length ?? 0) > 0 && (
+        <button
+          onClick={() => setFlipped(f => !f)}
+          className="absolute top-3 right-16 h-10 w-10 rounded-full bg-black/60 flex items-center justify-center text-white"
+          title="Flip view upright"
+          data-testid="flip-tour-view"
+        >
+          <RefreshCcw className="h-4 w-4" />
+        </button>
+      )}
 
       <div className="absolute bottom-3 left-3 right-3 flex gap-2 overflow-x-auto">
         {readyScenes.map(scene => (
