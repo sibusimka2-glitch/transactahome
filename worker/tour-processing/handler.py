@@ -74,7 +74,7 @@ def handle(job):
         s3.download_file(bucket, video_key, video_path)
 
         splat_path, stats = process_video(
-            video_path, work, max_iterations=int(inp.get("maxIterations", 15000))
+            video_path, work, max_iterations=int(inp.get("maxIterations", 30000))
         )
 
         splat_key = f"tourscene_{scene_id}.splat"

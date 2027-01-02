@@ -41,6 +41,28 @@ def ply_to_splat(ply_path: str, splat_path: str) -> int:
     rgb = np.clip(rgb * SH_C0 + 0.5, 0.0, 1.0)
     alpha = 1.0 / (1.0 + np.exp(-v["opacity"].astype(np.float32)))
 
+    # Floater/needle cull. "Crystals" in the viewer are gaussians that are
+    # nearly transparent, absurdly large, or extremely elongated; drop them
+    # before export. Thresholds are relative to the scene so ordinary
+    # gaussians survive: keep at least 90% of splats no matter what.
+    max_axis = scales.max(axis=1)
+    min_axis = scales.min(axis=1)
+    med = float(np.median(max_axis)) + 1e-12
+    elongation = max_axis / (min_axis + 1e-12)
+    bad = (alpha < 0.04) | (max_axis > 20.0 * med) | ((elongation > 60.0) & (max_axis > 5.0 * med))
+    if bad.mean() > 0.10:
+        # Safety valve: only ever trim the worst 10%.
+        score = (max_axis / med) + np.where(alpha < 0.04, 1e3, 0.0)
+        cutoff = np.quantile(score[bad], 1.0 - 0.10 / max(bad.mean(), 1e-9))
+        bad = bad & (score >= cutoff)
+    if bad.any():
+        keep = ~bad
+        position, scales, rot, rgb, alpha = (
+            position[keep], scales[keep], rot[keep], rgb[keep], alpha[keep]
+        )
+        print(f"[ply_to_splat] culled {int(bad.sum())} floater/needle splats "
+              f"of {n} ({bad.mean():.1%})", flush=True)
+
     # Sort: biggest, most opaque splats first.
     volume = scales[:, 0] * scales[:, 1] * scales[:, 2]
     order = np.argsort(-(volume * alpha))

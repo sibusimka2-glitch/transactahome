@@ -194,6 +194,9 @@ def process_video(
             "--max-num-iterations", str(max_iterations),
             "--viewer.quit-on-train-completion", "True",
             "--pipeline.model.cull-alpha-thresh", "0.1",
+            # Penalise needle-shaped gaussians — the "crystal" spikes that
+            # otherwise litter indoor scenes with reflective surfaces.
+            "--pipeline.model.use-scale-regularization", "True",
         ], timeout=5400)
     except subprocess.CalledProcessError as error:
         raise TourPipelineError(
