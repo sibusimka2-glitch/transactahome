@@ -360,6 +360,28 @@ router.post("/listings/:listingId/tour3d/videos", requireAuth, videoUpload.singl
   });
 });
 
+// POST /tour3d/scenes/:sceneId/reprocess — owner re-runs processing on the
+// already-uploaded video (pipeline improvements land without a re-upload).
+router.post("/tour3d/scenes/:sceneId/reprocess", requireAuth, async (req: AuthRequest, res): Promise<void> => {
+  const sceneId = param(req.params.sceneId);
+  const [scene] = await db.select().from(tourScenesTable).where(eq(tourScenesTable.id, sceneId));
+  if (!scene) { res.status(404).json({ error: "Scene not found" }); return; }
+  const listing = await getListingForManagement(scene.listingId, req, res);
+  if (!listing) return;
+  if (scene.status === "processing" || scene.status === "queued") {
+    res.status(409).json({ error: "This scene is already being processed" });
+    return;
+  }
+  await db.update(tourScenesTable)
+    .set({ status: "queued", errorMessage: null })
+    .where(eq(tourScenesTable.id, sceneId));
+  await tourProcessingProvider.submitScene({
+    sceneId: scene.id, listingId: scene.listingId,
+    roomName: scene.roomName, sourceVideoKey: scene.sourceVideoKey,
+  });
+  res.status(202).json({ ok: true, message: "Re-generating the 3D scene from your original video." });
+});
+
 // GET /listings/:listingId/tour3d — scene list with processing status
 router.get("/listings/:listingId/tour3d", optionalAuth, async (req: AuthRequest, res): Promise<void> => {
   const listingId = param(req.params.listingId);
