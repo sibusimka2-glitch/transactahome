@@ -17,8 +17,24 @@ export interface Tour3dScene {
   isStart: boolean
   status: string
   northHeading: number | null
+  cameraPath: { p: [number, number, number]; f: [number, number, number] }[] | null
   errorMessage: string | null
   splatUrl: string | null
+}
+
+/**
+ * A gaussian splat only renders correctly from viewpoints near the filming
+ * path, so when the worker supplies the path we start the buyer standing on
+ * it, looking where the phone looked. gsplat's OrbitControls places the
+ * camera at target + R*(sin(a)cos(b), -sin(b), -cos(a)cos(b)); solving for
+ * camera==pose position with target one unit ahead along forward f gives:
+ */
+function orbitParamsForPose(pose: { p: [number, number, number]; f: [number, number, number] }) {
+  const [fx, fy, fz] = pose.f
+  const alpha = Math.atan2(-fx, fz)
+  const beta = Math.asin(Math.max(-1, Math.min(1, fy)))
+  const target = new SPLAT.Vector3(pose.p[0] + fx, pose.p[1] + fy, pose.p[2] + fz)
+  return { alpha, beta, radius: 1, target }
 }
 
 function authHeaders(): HeadersInit {
@@ -60,7 +76,18 @@ export function SplatTourViewer({ scenes, startSceneId }: { scenes: Tour3dScene[
       const renderer = new SPLAT.WebGLRenderer(canvas)
       const splatScene = new SPLAT.Scene()
       const camera = new SPLAT.Camera()
-      const controls = new SPLAT.OrbitControls(camera, canvas, 0.4, 0.3, 4.5)
+      const startPose = scene.cameraPath?.[0] ?? null
+      const controls = startPose
+        ? (() => {
+            const { alpha, beta, radius, target } = orbitParamsForPose(startPose)
+            const c = new SPLAT.OrbitControls(camera, canvas, alpha, beta, radius, true, target)
+            // Standing inside a room: keep zoom close so the buyer can't fly
+            // out through the walls into the "shattered" outside view.
+            c.minZoom = 0.05
+            c.maxZoom = 4
+            return c
+          })()
+        : new SPLAT.OrbitControls(camera, canvas, 0.4, 0.3, 4.5)
       SPLAT.Loader.LoadFromArrayBuffer(buffer, splatScene)
 
       const resize = () => {

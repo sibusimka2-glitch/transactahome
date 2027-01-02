@@ -1,0 +1,1 @@
+ALTER TABLE "tour_scenes" ADD COLUMN "camera_path" jsonb;

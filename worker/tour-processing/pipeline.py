@@ -114,6 +114,54 @@ def normalize_video(video_path: str, work: Path) -> str:
     return out_path
 
 
+def _camera_path(data_dir: Path, train_dir: Path, max_samples: int = 24) -> list[dict]:
+    """Sampled filming-camera poses in the exported splat's coordinate space.
+
+    transforms.json holds each registered frame's camera-to-world matrix in
+    COLMAP/nerfstudio input space; dataparser_transforms.json holds the
+    transform + scale nerfstudio applied before training, which is also the
+    space ns-export writes the .ply in. A splat only renders correctly from
+    viewpoints near the real camera path, so the viewer needs these poses.
+    Returns [{"p": [x,y,z], "f": [fx,fy,fz]}, ...] (position, unit forward).
+    Best-effort: any failure returns [] rather than failing the job.
+    """
+    try:
+        import numpy as np
+
+        with open(data_dir / "transforms.json") as fh:
+            frames = json.load(fh).get("frames", [])
+        if not frames:
+            return []
+        dp_files = sorted(glob.glob(str(train_dir / "**" / "dataparser_transforms.json"), recursive=True))
+        if not dp_files:
+            return []
+        with open(dp_files[-1]) as fh:
+            dp = json.load(fh)
+        T = np.array(dp["transform"], dtype=np.float64)  # 3x4
+        scale = float(dp["scale"])
+
+        frames = sorted(frames, key=lambda f: f.get("file_path", ""))
+        step = max(1, len(frames) // max_samples)
+        path = []
+        for fr in frames[::step][:max_samples]:
+            c2w = np.array(fr["transform_matrix"], dtype=np.float64)  # 4x4, OpenGL
+            pos = scale * (T[:, :3] @ c2w[:3, 3] + T[:, 3])
+            # OpenGL camera looks down -Z; rotate into export space.
+            fwd = T[:, :3] @ (-c2w[:3, 2])
+            norm = np.linalg.norm(fwd)
+            if norm < 1e-9 or not np.isfinite(pos).all():
+                continue
+            fwd = fwd / norm
+            path.append({
+                "p": [round(float(v), 4) for v in pos],
+                "f": [round(float(v), 4) for v in fwd],
+            })
+        return path
+    except Exception as exc:  # noqa: BLE001 — never fail the job over this
+        print(f"[pipeline] camera path extraction failed: {exc}", flush=True)
+        return []
+
+
 def process_video(
     video_path: str,
     work_dir: str,
@@ -233,12 +281,16 @@ def process_video(
             "The video didn't carry enough visual detail for a usable 3D tour. " + CAPTURE_ADVICE
         )
 
+    camera_path = _camera_path(data_dir, train_dir)
+    print(f"[pipeline] camera path: {len(camera_path)} poses", flush=True)
+
     stats = {
         "framesExtracted": extracted,
         "framesRegistered": registered,
         "registrationRatio": round(ratio, 2),
         "gaussians": count,
         "iterations": max_iterations,
+        "cameraPath": camera_path,
     }
     return splat_path, stats
 

@@ -118,6 +118,11 @@ export const tourScenesTable = pgTable("tour_scenes", {
   // Compass heading (degrees clockwise from true north) that the scene's
   // initial camera faces — lets the viewer open aligned with the map view.
   northHeading: real("north_heading"),
+  // Sampled filming-camera poses in splat-file coordinates, from the worker:
+  // [{p:[x,y,z], f:[fx,fy,fz]}, ...] (position + unit forward vector). The
+  // viewer starts the buyer on this path — a splat only looks right from
+  // viewpoints near where the camera actually walked.
+  cameraPath: jsonb("camera_path").$type<{ p: [number, number, number]; f: [number, number, number] }[]>(),
   errorMessage: text("error_message"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),

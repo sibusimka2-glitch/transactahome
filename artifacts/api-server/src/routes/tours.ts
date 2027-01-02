@@ -309,6 +309,7 @@ function formatScene(scene: typeof tourScenesTable.$inferSelect) {
     isStart: scene.isStart,
     status: scene.status,
     northHeading: scene.northHeading,
+    cameraPath: scene.cameraPath ?? null,
     errorMessage: scene.errorMessage,
     splatUrl: scene.status === "ready" && scene.splatFileKey
       ? `/api/tour3d/scenes/${scene.id}/splat`
@@ -526,8 +527,24 @@ router.post("/tour3d/processing-callback", async (req, res) => {
       res.status(409).json({ error: "Splat file not found in object storage" });
       return;
     }
+    // Filming-camera poses from the worker: validated, capped, then stored so
+    // the viewer can start buyers on the real camera path.
+    const rawPath = (stats as Record<string, unknown> | undefined)?.cameraPath;
+    const isVec3 = (v: unknown): v is [number, number, number] =>
+      Array.isArray(v) && v.length === 3 && v.every(n => typeof n === "number" && Number.isFinite(n));
+    const cameraPath = Array.isArray(rawPath)
+      ? rawPath.slice(0, 32).filter(
+          (e): e is { p: [number, number, number]; f: [number, number, number] } =>
+            !!e && typeof e === "object"
+            && isVec3((e as Record<string, unknown>).p)
+            && isVec3((e as Record<string, unknown>).f),
+        ).map(e => ({ p: e.p, f: e.f }))
+      : [];
     await db.update(tourScenesTable)
-      .set({ status: "ready", splatFileKey: key, errorMessage: null })
+      .set({
+        status: "ready", splatFileKey: key, errorMessage: null,
+        cameraPath: cameraPath.length ? cameraPath : null,
+      })
       .where(eq(tourScenesTable.id, sceneId));
   } else {
     const message = typeof errorMessage === "string" && errorMessage
